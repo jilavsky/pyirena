@@ -76,6 +76,7 @@ def read_nxcansas_with_picker(
     path: str,
     filename: str,
     status_cb: Optional[Callable[[str], None]] = None,
+    choose_dataset: Optional[Callable[[QWidget, str, list], Optional[str]]] = None,
 ) -> Optional[dict]:
     """Load NXcanSAS data, prompting when the file holds several datasets.
 
@@ -85,6 +86,10 @@ def read_nxcansas_with_picker(
     path      : Directory containing the file.
     filename  : File name.
     status_cb : Optional callable to receive status-text updates.
+    choose_dataset : Replaces the picker dialog for multi-dataset files; same
+                signature and return as :func:`prompt_dataset_choice`. The
+                Series walker passes one that asks once and then reuses the
+                choice for every file of the series.
 
     Returns
     -------
@@ -101,7 +106,8 @@ def read_nxcansas_with_picker(
     selectable = _filter_smr(datasets)
     data_path = None
     if len(selectable) > 1:
-        data_path = prompt_dataset_choice(parent, filename, selectable)
+        chooser = choose_dataset or prompt_dataset_choice
+        data_path = chooser(parent, filename, selectable)
         if data_path is None:
             if status_cb:
                 status_cb("Load cancelled — no data set selected.")
@@ -154,6 +160,7 @@ def load_data_file(
     file_path: str,
     error_fraction: float = 0.05,
     q_unit: str = '1/A',
+    choose_dataset: Optional[Callable[[QWidget, str, list], Optional[str]]] = None,
 ) -> Optional[tuple]:
     """Load one SAS file for use by a fitting tool.
 
@@ -167,6 +174,8 @@ def load_data_file(
     file_path      : Path to the data file (text or HDF5).
     error_fraction : Fractional uncertainty to synthesize when absent.
     q_unit         : Assumed Q unit of text files; converted to 1/Å on load.
+    choose_dataset : Optional replacement for the multi-dataset picker dialog
+                     (see :func:`read_nxcansas_with_picker`).
 
     Returns
     -------
@@ -185,13 +194,15 @@ def load_data_file(
                 fp, error_fraction=error_fraction, q_unit=q_unit,
                 confirm_rebuild=sibling_rebuild_prompt(parent))
             data = read_nxcansas_with_picker(
-                parent, str(h5_path.parent), h5_path.name
+                parent, str(h5_path.parent), h5_path.name,
+                choose_dataset=choose_dataset,
             )
             if data is None:
                 return None
             return data, str(h5_path), fp.stem + h5_path.suffix
         else:
-            data = read_nxcansas_with_picker(parent, str(fp.parent), fp.name)
+            data = read_nxcansas_with_picker(parent, str(fp.parent), fp.name,
+                                             choose_dataset=choose_dataset)
             if data is None:
                 return None
             return data, str(fp), fp.name
@@ -258,6 +269,7 @@ class DataFileLoaderRow(QWidget):
         )
         btn.clicked.connect(self._on_open_clicked)
         row.addWidget(btn)
+        self._row = row
 
         # Dropping a file anywhere on this row loads it — every fit panel
         # embeds this widget, so they all gain drag-and-drop from here.
@@ -268,6 +280,10 @@ class DataFileLoaderRow(QWidget):
     def set_filename(self, name: str) -> None:
         """Update the display field (call from set_data when data arrives externally)."""
         self._edit.setText(name)
+
+    def add_widget(self, widget: QWidget) -> None:
+        """Append *widget* to the right end of the row (e.g. the Series toggle)."""
+        self._row.addWidget(widget)
 
     def set_error_fraction(self, value: float) -> None:
         """Override the default 5 % fractional uncertainty used for text files."""
@@ -302,15 +318,17 @@ class DataFileLoaderRow(QWidget):
             return
         self.load_path(path)
 
-    def load_path(self, path: str) -> bool:
+    def load_path(self, path: str, choose_dataset=None) -> bool:
         """Load one data file and announce it, as if it had been picked in the dialog.
 
-        Shared by the Open button and by dropping a file onto the panel, so a
-        dropped file goes through exactly the same loading, unit handling and
-        error reporting as one chosen from the dialog.
+        Shared by the Open button, by dropping a file onto the panel and by
+        the Series walker, so every one of them goes through exactly the same
+        loading, unit handling and error reporting.
 
         Args:
             path: File to load.
+            choose_dataset: Optional replacement for the multi-dataset picker
+                (see :func:`read_nxcansas_with_picker`).
 
         Returns:
             True when the file loaded and ``data_loaded`` was emitted.
@@ -329,7 +347,8 @@ class DataFileLoaderRow(QWidget):
                 'data_selector', 'q_unit', '1/A'
             )
 
-        res = load_data_file(self, path, error_fraction=self._error_fraction, q_unit=self._q_unit)
+        res = load_data_file(self, path, error_fraction=self._error_fraction,
+                             q_unit=self._q_unit, choose_dataset=choose_dataset)
         if res is None:
             return False
         data, hdf5_path, display_name = res
