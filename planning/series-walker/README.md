@@ -2,8 +2,9 @@
 
 Started 30-11-2026. Decisions taken 30-11-2026 (§7). **Status:** P−1 (three
 stale-result fixes) merged to `main` 30-11-2026. P0–P5 implemented on branch
-`feature/series-walker` (§8); manual testing on macOS and Windows is still to
-do (§5 item 6).
+`feature/series-walker` (§8). Manual testing done by Jan on macOS, Windows
+and Linux (§5 item 6); merged to `main` 30-11-2026. Afterwards the drawer was
+made to open whenever the Data Selector hands over more than one file.
 
 ## 1. The problem
 
