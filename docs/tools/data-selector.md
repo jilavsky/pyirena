@@ -147,7 +147,7 @@ The steps use a folder named `unified` holding copies of the three files in
 
 | Control | Meaning | Default | Tips |
 |---|---|---|---|
-| ***Tool* (GUI)** | Open the tool's panel for the first selected file; the whole selection is listed in the tool's [Series drawer](../guides/series.md), ready to step through | | Hold **Shift** while clicking to reset the tool's window position (see below) |
+| ***Tool* (GUI)** | Open the tool's panel for the first selected file; with several files selected, the tool's [Series drawer](../guides/series.md) opens with the whole selection listed, ready to step through | | Hold **Shift** while clicking to reset the tool's window position (see below) |
 | ***Tool* (script)** | Batch-fit all selected files with the tool using `pyirena_config.json`; results are saved into each file's NXcanSAS record | | See [Batch API](../guides/batch-api.md) for the config file |
 | **Data Merge**, **Data Manipulation**, **Scattering Contrast Calculator**, **Fractals** | Open that tool | | |
 | **Import Igor Experiment…** | Open an Igor Pro packed experiment (.pxp or .h5xp) and export each reduced USAXS/SAXS/WAXS sample into a NeXus (.h5) file | | See [Igor experiment import](../guides/igor-pxp-import.md) |

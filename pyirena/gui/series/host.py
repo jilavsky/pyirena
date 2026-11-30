@@ -189,10 +189,19 @@ class SeriesHostMixin:
         Called by the Data Selector when it opens the tool, so the drawer
         shows the files selected there, sorted the way the Data Selector
         sorts them (*sort_index*, an index into ``core.file_sorting``).
+
+        With more than one file the drawer is opened too: a selection
+        handed to a closed drawer is invisible, and the user would not know
+        it is there. With one file the drawer is left as the user had it.
         """
         drawer = getattr(self, "_series_drawer", None)
-        if drawer is not None:
-            drawer.set_files(folder, list(names), sort_index=sort_index)
+        if drawer is None:
+            return
+        names = list(names)
+        drawer.set_files(folder, names, sort_index=sort_index)
+        toggle = getattr(self, "_series_toggle", None)
+        if len(names) > 1 and toggle is not None and not toggle.isChecked():
+            toggle.setChecked(True)
 
 
 def attach_series_drawer(panel, splitter) -> QWidget:

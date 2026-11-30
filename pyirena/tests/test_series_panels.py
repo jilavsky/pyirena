@@ -460,3 +460,23 @@ def test_drawer_toggle_returns_the_window_to_its_width(qapp, make_panel):
         assert panel.width() == start
     finally:
         panel.close()
+
+
+def test_hand_off_of_several_files_opens_the_drawer(qapp, tmp_path, make_panel):
+    """A selection sent to a closed drawer would be invisible: open it for
+    more than one file; leave it as it was for a single file."""
+    folder = tmp_path / "open"
+    folder.mkdir()
+    for name in ("s_01.h5", "s_02.h5", "s_03.h5"):
+        (folder / name).write_bytes(b"")
+    panel = make_panel(TOOLS["unified"])
+    try:
+        assert not panel._series_toggle.isChecked()
+        panel.set_series_files(str(folder), ["s_02.h5"], sort_index=6)
+        assert not panel._series_toggle.isChecked()
+        assert panel._series_drawer.isHidden()
+        panel.set_series_files(str(folder), ["s_01.h5", "s_03.h5"], sort_index=6)
+        assert panel._series_toggle.isChecked()
+        assert not panel._series_drawer.isHidden()
+    finally:
+        panel.close()

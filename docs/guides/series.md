@@ -22,8 +22,9 @@ closes it again. The tool remembers whether the drawer was open, along with
 the folder and options.
 
 If you open the tool from the Data Selector with several files selected, the
-drawer lists that folder with those files already selected, in the Data
-Selector's sort order, ready for **Run selected**.
+drawer opens and lists that folder with those files already selected, in the
+Data Selector's sort order, ready for **Run selected**. With a single file
+selected the drawer stays as you left it.
 
 ## The file list
 
