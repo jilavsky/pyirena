@@ -29,6 +29,7 @@ The Size Distribution window after a regularization fit of
 ```
 
 1. **Data file**: the loaded file; **Open…** picks another (or drop a file on the panel).
+   **« Series** opens the [Series drawer](../guides/series.md) to step through a folder of files.
 2. **Slit smeared** and slit length **SL**: see [Slit smearing](#size-distribution-slit-smearing).
 3. **Sizes / Background tabs**: the inversion setup, and the background terms.
 4. **Particle Shape**: particle type (sphere, spheroid with aspect ratio) and contrast (Δρ)².

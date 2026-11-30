@@ -39,6 +39,7 @@ The Carbon model window after **Fit all** on the synthetic carbon curve describe
 A **left control panel** with five tabs, and a **right graph area**.
 
 1. **Data file**: the loaded file; **Open…** picks another.
+   **« Series** opens the [Series drawer](../guides/series.md) to step through a folder of files.
 2. **Tabs**: Background, SAXS region, WAXS region, Material, Results.
 3. **Q range for fit**: the same two values as cursors A and B.
 4. **Show components**, **WAXS zoom** (with **⟲**) and **Auto-update**.

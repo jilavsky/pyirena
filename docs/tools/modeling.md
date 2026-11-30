@@ -43,6 +43,7 @@ P1 log-normal spheres, P2 a Unified Fit Level, flat background.
 ```
 
 1. **Data file**: the loaded file; **Open…** picks another (or drop a file on the panel).
+   **« Series** opens the [Series drawer](../guides/series.md) to step through a folder of files.
 2. **Slit smeared** and slit length **SL**: see [Slit smearing](#modeling-slit-smearing).
 3. **Q fit range**: Q min and Q max, the same values as the two cursors in the graph.
 4. **No limits?**: unconstrained fitting.

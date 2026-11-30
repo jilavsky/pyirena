@@ -38,6 +38,7 @@ and **Diffraction Lines** — theoretical stick-pattern overlay for phase identi
 [Diffraction Lines tab](#diffraction-lines-tab)).
 
 1. **Data file**: the loaded file; **Open…** picks another.
+   **« Series** opens the [Series drawer](../guides/series.md) to step through a folder of files.
 2. **Fit Q range** (set by the two cursors) and **No limits?**.
 3. **Background** shape and its parameters.
 4. **Peak Finding** parameters and **Find Peaks**.

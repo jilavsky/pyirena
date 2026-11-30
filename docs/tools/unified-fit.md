@@ -31,6 +31,7 @@ The Unified Fit window after a two-level fit of `validationData/unified/unified_
 The panel uses a split-screen layout: controls on the left, graphs on the right.
 
 1. **Data file**: the loaded file; **Open…** picks another (or drop a file on the panel).
+   **« Series** opens the [Series drawer](../guides/series.md) to step through a folder of files.
 2. **Slit smeared** and slit length **SL**: see [Slit smearing](#unified-fit-slit-smearing).
 3. **Q range for fit**: the same two values as cursors A and B; type a Q to move a cursor.
 4. **Number of levels** (1–5), **No limits?** and **Identify Features…**.

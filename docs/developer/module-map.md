@@ -31,6 +31,7 @@ shared ones** — those are what gets reimplemented by accident.
 | adds the "Copy results / Save report…" buttons | `gui/report_buttons.py` |
 | shows the fit-quality summary line | `gui/quality_display.py` |
 | runs a fit / Monte-Carlo off the GUI thread (progress, Cancel) | `gui/fit_worker.py` |
+| steps a fitting panel through a folder (Series drawer: load / fit / store) | `gui/series/` (`controller.py` state machine, `host.py` panel mixin, `drawer.py` widget) |
 | estimates Monte-Carlo parameter uncertainties (shared plumbing) | `core/mc_uncertainty.py` |
 | imports Qt (the only place allowed to) | `gui/_qt.py` |
 | persists panel settings between sessions | `state/state_manager.py` |

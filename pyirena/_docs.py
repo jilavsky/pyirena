@@ -31,6 +31,7 @@ HELP_TARGETS: dict[str, str] = {
     "scattering_contrast": "tools/scattering-contrast",
     "data_explorer": "tools/data-explorer",
     "data_selector": "tools/data-selector",
+    "series": "guides/series",
 }
 
 # Explicit MyST labels, "(label)=", that the code links to with an anchor.

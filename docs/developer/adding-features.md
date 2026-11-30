@@ -592,6 +592,30 @@ anything the GUI may redraw from meanwhile, and apply the result in `on_done`
 second click start a second fit inside the first.
 `pyirena/tests/test_gui_fit_worker_contract.py` enforces both rules.
 
+**Every fit panel** — can be driven by the Series drawer (`gui/series/`):
+
+```python
+from pyirena.gui.series import SeriesHostMixin, attach_series_drawer
+
+class MyToolPanel(SeriesHostMixin, QWidget):        # mixin first
+    _series_tool_key = "my_tool"
+    _series_fit_method = "run_fit"                  # what the Fit button runs
+    _series_store_method = "store_results_to_file"  # must return True / False
+    _series_result_attr = "fit_result"
+    ...
+    attach_series_drawer(self, main_splitter)       # end of __init__
+```
+
+Two rules make the drawer work without hooks in the fit code: `set_data`
+clears the result attribute (a new dataset invalidates the old fit), and only
+a successful fit sets it. The drawer loads through the panel's
+`DataFileLoaderRow.load_path`, so loading needs nothing. Override a hook
+(`series_fit_busy`, `series_restore`, `_series_result_ok`, …) only where the
+panel differs; see `gui/series/host.py`. `pyirena/tests/test_gui_series_contract.py`
+enforces the wiring; add the panel there and to `TOOLS` in
+`pyirena/tests/test_series_panels.py`, which checks that a Series run stores
+exactly what Fit + Store by hand stores.
+
 **Every panel** — state methods use one naming convention, so a helper can call
 them and a reader of one panel knows the next:
 

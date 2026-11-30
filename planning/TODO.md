@@ -41,6 +41,13 @@ open is the **plain single-file load**.
    peak setup ("Use stored peaks / Keep current setup").
 4. A remembered preference (checkbox "Restore stored peaks on load").
 
+**Related, found while building the Series drawer.** `plot_data` also moves
+the Q cursors to the full data range on every load, unlike the other tools,
+which keep the current Q range. The stored-peak restore had been hiding it:
+it puts the stored Q range back. A Series run keeps the current Q range (see
+`WAXSPeakFitPanel.series_load`). Whatever is decided for the peaks should
+probably decide the Q range too.
+
 **Things to check before deciding.** What Igor Irena's WAXS tool did; how
 users actually use stored peaks (review, or as a starting point); whether the
 known stored-results background bug (`fit-runner/README.md`, "Remaining"

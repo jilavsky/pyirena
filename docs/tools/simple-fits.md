@@ -36,6 +36,7 @@ The Simple Fits window after a Guinier fit of `validationData/simple_fits/simple
 ```
 
 1. **Data file**: the loaded file; **Open…** picks another (or drop a file on the panel).
+   **« Series** opens the [Series drawer](../guides/series.md) to step through a folder of files.
 2. **Slit smeared** and slit length **SL**: see [Slit smearing](#simple-fits-slit-smearing).
 3. **Model**: the analytical model (see [Models](#simple-fits-models)).
 4. **Q range for fit**: Q min and Q max, the same values as cursors A and B.
