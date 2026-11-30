@@ -92,6 +92,7 @@ from pyirena.gui.sas_plot import (
     set_robust_y_range,
     track_user_view,
 )
+from pyirena.gui.series import SeriesHostMixin, attach_series_drawer
 from pyirena.gui.shortcuts import install_standard_shortcuts
 from pyirena.gui.slit_smearing_ui import SlitSmearingMixin
 from pyirena.gui.theme import apply_theme, set_button_role
@@ -2321,7 +2322,14 @@ class _MCWorker(QThread):
 # Main panel
 # ──────────────────────────────────────────────────────────────────────────────
 
-class ModelingPanel(SlitSmearingMixin, QWidget):
+class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
+    # Series drawer (gui/series/). Modeling runs its own fit thread, so it
+    # reports "busy" itself (series_fit_busy below).
+    _series_tool_key = "modeling"
+    _series_fit_method = "run_fit"
+    _series_store_method = "save_results"
+    _series_result_attr = "_last_result"
+
     """Main Modeling tool panel: left controls + right graph in a QSplitter."""
 
     def __init__(self, parent=None):
@@ -2334,6 +2342,7 @@ class ModelingPanel(SlitSmearingMixin, QWidget):
         self._data_dI: Optional[np.ndarray] = None
         self._file_path: Optional[Path] = None
         self._last_result: Optional[ModelingResult] = None
+        self._fit_pending = False     # fit started, result not yet delivered
 
         self._engine = ModelingEngine()
         self._state = StateManager()
@@ -2378,6 +2387,8 @@ class ModelingPanel(SlitSmearingMixin, QWidget):
                              splitters={'main': splitter})
         # ⌘W / Ctrl+W to close, F1 for help (GitHub issue #16).
         install_standard_shortcuts(self, on_help=self._help_btn)
+        # Series drawer (hidden until its button on the loader row is pressed).
+        attach_series_drawer(self, splitter)
 
     def _build_left_panel(self) -> QWidget:
         panel = QWidget()
@@ -3169,6 +3180,24 @@ class ModelingPanel(SlitSmearingMixin, QWidget):
         self.btn_fit.setEnabled(True)
         self.btn_fix_limits.setEnabled(not self.no_limits_cb.isChecked())
 
+    # ── Series drawer hooks (see gui/series/host.py) ─────────────────────────
+
+    def series_fit_busy(self) -> bool:
+        return bool(self._fit_pending)
+
+    def series_has_data(self) -> bool:
+        return self._data_q is not None
+
+    def series_restore(self, state: dict) -> None:
+        # Same path as Load Setup from File: load_state reads the manager.
+        # The Q range in *state* is applied by set_data when the file loads.
+        import copy as _copy
+        self._state.update('modeling', _copy.deepcopy(state))
+        self.load_state()
+
+    def _series_status_text(self) -> str:
+        return self.status_lbl.text()
+
     def load_file(self, file_path: Path):
         """Load SAS data from a file (HDF5 or text). Used by __main__."""
         from pyirena.gui.data_loading import load_data_file
@@ -3370,6 +3399,7 @@ class ModelingPanel(SlitSmearingMixin, QWidget):
         )
         self._fit_worker.finished.connect(self._on_fit_done)
         self._fit_worker.error.connect(self._on_fit_error)
+        self._fit_pending = True
         self._fit_worker.start()
 
     def _restore_fit_button(self):
@@ -3378,6 +3408,7 @@ class ModelingPanel(SlitSmearingMixin, QWidget):
         set_button_role(self.btn_fit, 'primary')
 
     def _on_fit_done(self, result):
+        self._fit_pending = False
         self._restore_fit_button()
         self._last_result = result
 
@@ -3457,6 +3488,7 @@ class ModelingPanel(SlitSmearingMixin, QWidget):
         self.save_state()
 
     def _on_fit_error(self, msg: str):
+        self._fit_pending = False
         self._restore_fit_button()
         self.graph.set_status(f'Fit error: {msg}', 'error')
         self.btn_fit.setEnabled(True)
@@ -3589,13 +3621,13 @@ class ModelingPanel(SlitSmearingMixin, QWidget):
     def save_results(self):
         """Save ModelingResult to the current HDF5 file."""
         if self._last_result is None:
-            return
+            return False
         if self._file_path is None:
             self._file_path = Path(QFileDialog.getSaveFileName(
                 self, 'Save HDF5', '', 'HDF5 (*.hdf5 *.h5);;All (*)'
             )[0])
             if not self._file_path.name:
-                return
+                return False
         # Snapshot the full GUI state for round-trip restore via
         # "Load Setup from File…".  We rebuild the same dict that
         # _save_state() persists so the embedded setup matches what
@@ -3609,8 +3641,10 @@ class ModelingPanel(SlitSmearingMixin, QWidget):
                                   setup_state=setup_state,
                                   fit_quality=getattr(self, '_last_quality_metrics', None))
             self.graph.set_status(f'Results saved to {self._file_path.name}', 'success')
+            return True
         except Exception as e:
             QMessageBox.critical(self, 'Save error', str(e))
+        return False
 
     def _get_data_folder(self) -> str:
         """Return folder of the currently loaded file, or home dir."""

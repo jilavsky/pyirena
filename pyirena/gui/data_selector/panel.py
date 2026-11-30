@@ -2065,6 +2065,22 @@ class DataSelectorPanel(QWidget):
         q_unit = self.state_manager.get('data_selector', 'q_unit', '1/A')
         return _load_data_file_fn(self, file_path, error_fraction=error_fraction, q_unit=q_unit)
 
+    def _hand_selection_to_series(self, window, selected_items) -> None:
+        """Show the Data Selector's selection in the tool's Series drawer.
+
+        The drawer lists the folder with these files selected, in the order
+        the Data Selector sorts them, ready for "Run selected". A tool
+        without a Series drawer is skipped.
+        """
+        if not hasattr(window, "set_series_files") or not self.current_folder:
+            return
+        try:
+            window.set_series_files(self.current_folder,
+                                    [item.text() for item in selected_items],
+                                    sort_index=self.sort_combo.currentIndex())
+        except Exception:
+            log.debug("Series hand-off failed", exc_info=True)
+
     def launch_unified_fit(self):
         """Launch the Unified Fit model panel with selected data."""
         selected_items = self.file_list.selectedItems()
@@ -2095,6 +2111,7 @@ class DataSelectorPanel(QWidget):
             # Shift-click on the tool button = forget this window's remembered
             # position and open it centred at its default size (Irena's gesture).
             reset_window_if_shift(self.unified_fit_window)
+            self._hand_selection_to_series(self.unified_fit_window, selected_items)
             self.unified_fit_window.show()
             self.unified_fit_window.raise_()
             self.unified_fit_window.activateWindow()
@@ -2135,6 +2152,7 @@ class DataSelectorPanel(QWidget):
             # Shift-click on the tool button = forget this window's remembered
             # position and open it centred at its default size (Irena's gesture).
             reset_window_if_shift(self.sizes_fit_window)
+            self._hand_selection_to_series(self.sizes_fit_window, selected_items)
             self.sizes_fit_window.show()
             self.sizes_fit_window.raise_()
             self.sizes_fit_window.activateWindow()
@@ -2176,6 +2194,7 @@ class DataSelectorPanel(QWidget):
             # Shift-click on the tool button = forget this window's remembered
             # position and open it centred at its default size (Irena's gesture).
             reset_window_if_shift(self.modeling_window)
+            self._hand_selection_to_series(self.modeling_window, selected_items)
             self.modeling_window.show()
             self.modeling_window.raise_()
             self.modeling_window.activateWindow()
@@ -2231,6 +2250,7 @@ class DataSelectorPanel(QWidget):
             # Shift-click on the tool button = forget this window's remembered
             # position and open it centred at its default size (Irena's gesture).
             reset_window_if_shift(self.simple_fits_window)
+            self._hand_selection_to_series(self.simple_fits_window, selected_items)
             self.simple_fits_window.show()
             self.simple_fits_window.raise_()
             self.simple_fits_window.activateWindow()
@@ -2274,6 +2294,7 @@ class DataSelectorPanel(QWidget):
             # Shift-click on the tool button = forget this window's remembered
             # position and open it centred at its default size (Irena's gesture).
             reset_window_if_shift(self.waxs_peakfit_window)
+            self._hand_selection_to_series(self.waxs_peakfit_window, selected_items)
             self.waxs_peakfit_window.show()
             self.waxs_peakfit_window.raise_()
             self.waxs_peakfit_window.activateWindow()
@@ -2317,6 +2338,7 @@ class DataSelectorPanel(QWidget):
             # Shift-click on the tool button = forget this window's remembered
             # position and open it centred at its default size (Irena's gesture).
             reset_window_if_shift(self.carbon_fit_window)
+            self._hand_selection_to_series(self.carbon_fit_window, selected_items)
             self.carbon_fit_window.show()
             self.carbon_fit_window.raise_()
             self.carbon_fit_window.activateWindow()

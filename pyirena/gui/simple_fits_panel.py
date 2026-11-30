@@ -71,6 +71,7 @@ from pyirena.gui.sas_plot import (
     track_user_view,
     user_view_active,
 )
+from pyirena.gui.series import SeriesHostMixin, attach_series_drawer
 from pyirena.gui.shortcuts import install_standard_shortcuts
 from pyirena.gui.sizes_panel import ScrubbableLineEdit
 from pyirena.gui.slit_smearing_ui import SlitSmearingMixin
@@ -614,7 +615,13 @@ class SimpleFitsGraphWindow(QWidget):
 # SimpleFitsPanel
 # ===========================================================================
 
-class SimpleFitsPanel(SlitSmearingMixin, QWidget):
+class SimpleFitsPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
+    # Series drawer (gui/series/).
+    _series_tool_key = "simple_fits"
+    _series_fit_method = "_run_fit"
+    _series_store_method = "_store_results"
+    _series_result_attr = "fit_result"
+
     """
     Simple Fits interactive panel.
 
@@ -684,6 +691,8 @@ class SimpleFitsPanel(SlitSmearingMixin, QWidget):
                              splitters={'main': splitter})
         # ⌘W / Ctrl+W to close, F1 for help (GitHub issue #16).
         install_standard_shortcuts(self, on_help=self._help_btn)
+        # Series drawer (hidden until its button on the loader row is pressed).
+        attach_series_drawer(self, splitter)
 
     def _create_control_panel(self) -> QWidget:
         panel = QWidget()
@@ -1954,15 +1963,15 @@ class SimpleFitsPanel(SlitSmearingMixin, QWidget):
     def _store_results(self):
         if self.data is None:
             QMessageBox.warning(self, 'No data', 'Load data first.')
-            return
+            return False
         if self.fit_result is None:
             QMessageBox.warning(self, 'No fit', 'Run Fit first.')
-            return
+            return False
         if not self.data.get('is_nxcansas') or not self.data.get('filepath'):
             QMessageBox.warning(self, 'Text file',
                                 'Results can only be stored in HDF5 (NXcanSAS) files.\n'
                                 'The current data was loaded from a text file.')
-            return
+            return False
 
         from pyirena.io.nxcansas_simple_fits import save_simple_fit_results
         filepath = Path(self.data['filepath'])
@@ -1983,8 +1992,10 @@ class SimpleFitsPanel(SlitSmearingMixin, QWidget):
                 setup_state=setup_state,
             )
             self.status_label.setText(f'Results saved to {filepath.name}')
+            return True
         except Exception as exc:
             QMessageBox.critical(self, 'Save error', f'Could not save results:\n{exc}')
+        return False
 
     # ── Plot update ───────────────────────────────────────────────────────────
 
@@ -2375,6 +2386,12 @@ class SimpleFitsPanel(SlitSmearingMixin, QWidget):
             on_status=lambda msg: self.status_label.setText(msg),
             suggested_path=suggested,
         )
+
+    def series_restore(self, state: dict) -> None:
+        """Series drawer hook: same path as Load Setup from File."""
+        import copy as _copy
+        self.state_manager.update('simple_fits', _copy.deepcopy(state))
+        self.load_state()
 
     def closeEvent(self, event):
         self._jobs.shutdown()

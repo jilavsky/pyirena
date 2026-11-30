@@ -76,6 +76,7 @@ from pyirena.gui.sas_plot import (
     _LimitedAxisItem,
     add_slope_line_menu,
 )
+from pyirena.gui.series import SeriesHostMixin, attach_series_drawer
 from pyirena.gui.shortcuts import install_standard_shortcuts
 from pyirena.gui.slit_smearing_ui import SlitSmearingMixin
 from pyirena.gui.theme import apply_theme, set_button_role
@@ -2009,7 +2010,7 @@ def _level_state_to_panel_params(level_state: dict) -> dict:
     return params
 
 
-class UnifiedFitPanel(SlitSmearingMixin, QWidget):
+class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
     """
     Main Unified Fit panel for pyIrena with state management.
 
@@ -2018,7 +2019,15 @@ class UnifiedFitPanel(SlitSmearingMixin, QWidget):
     hook (pushed onto the held :class:`UnifiedFitModel`) and a
     ``_reload_data_with_smearing`` implementation for the desmeared/smeared
     dataset toggle.
+
+    :class:`SeriesHostMixin` lets the Series drawer (``gui/series/``) step the
+    panel through a folder of files with its own Fit and Store in File.
     """
+
+    _series_tool_key = "unified_fit"
+    _series_fit_method = "run_fit"
+    _series_store_method = "store_results_to_file"
+    _series_result_attr = "fit_result"
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2116,6 +2125,8 @@ class UnifiedFitPanel(SlitSmearingMixin, QWidget):
                              splitters={'main': main_splitter})
         # ⌘W / Ctrl+W to close, F1 for help (GitHub issue #16).
         install_standard_shortcuts(self, on_help=self._help_btn)
+        # Series drawer (hidden until its button on the loader row is pressed).
+        attach_series_drawer(self, main_splitter)
 
     def format_value_3sig(self, value: float) -> str:
         """Format a value to 3 significant digits for display."""
@@ -4119,7 +4130,7 @@ class UnifiedFitPanel(SlitSmearingMixin, QWidget):
 
         if self.data is None:
             self.graph_window.show_error_message("No data loaded. Please load data first.")
-            return
+            return False
 
         if not hasattr(self, 'fit_result') or self.fit_result is None:
             # No fit results yet - ask user if they want to just save current state
@@ -4132,7 +4143,7 @@ class UnifiedFitPanel(SlitSmearingMixin, QWidget):
             if reply == QMessageBox.StandardButton.Yes:
                 self.graph_unified()  # Calculate model
             else:
-                return
+                return False
 
         try:
             # Get source filepath
@@ -4144,7 +4155,7 @@ class UnifiedFitPanel(SlitSmearingMixin, QWidget):
                 self.graph_window.show_error_message(
                     "Cannot determine output file. Please load data from a file first."
                 )
-                return
+                return False
 
             # Automatically determine output path
             # For NXcanSAS: use same file
@@ -4221,6 +4232,7 @@ class UnifiedFitPanel(SlitSmearingMixin, QWidget):
 
             self.status_label.setText(f"Saved results to {output_path.name}")
             self.graph_window.show_success_message(f"Unified Fit results saved to: {output_path}")
+            return True
 
         except OSError as e:
             # errno 35 / errno 11 = resource temporarily unavailable (file locked)
@@ -4239,6 +4251,7 @@ class UnifiedFitPanel(SlitSmearingMixin, QWidget):
             self.graph_window.show_error_message(f"Error saving results: {str(e)}")
             import traceback
             traceback.print_exc()
+        return False
 
     def _get_data_folder(self) -> str:
         """Return the folder of the currently loaded data file, or cwd."""

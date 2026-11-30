@@ -75,6 +75,7 @@ from pyirena.gui.sas_plot import (
     track_user_view,
     user_view_active,
 )
+from pyirena.gui.series import SeriesHostMixin, attach_series_drawer
 from pyirena.gui.shortcuts import install_standard_shortcuts
 from pyirena.gui.sizes_panel import ScrubbableLineEdit
 from pyirena.gui.table_utils import (
@@ -583,7 +584,13 @@ def _grid_header(grid: QGridLayout) -> None:
 # The panel
 # ===========================================================================
 
-class CarbonFitPanel(QWidget):
+class CarbonFitPanel(SeriesHostMixin, QWidget):
+    # Series drawer (gui/series/): "Fit" without Monte Carlo.
+    _series_tool_key = "carbon_fit"
+    _series_fit_method = "_on_fit"
+    _series_store_method = "_on_save_to_file"
+    _series_result_attr = "fit_result"
+
     """Interactive Carbon model panel — four control tabs beside one graph.
 
     Tabs follow the model's own sections, which are the three Q regions plus
@@ -650,6 +657,8 @@ class CarbonFitPanel(QWidget):
         # ⌘W / Ctrl+W to close, F1 for help (GitHub issue #16).
 
         install_standard_shortcuts(self, on_help=self._help_btn)
+        # Series drawer (hidden until its button on the loader row is pressed).
+        attach_series_drawer(self, splitter)
 
     def _create_control_panel(self) -> QWidget:
         panel = QWidget()
@@ -2067,16 +2076,16 @@ class CarbonFitPanel(QWidget):
 
     # ── File and config actions ─────────────────────────────────────────────
 
-    def _on_save_to_file(self) -> None:
+    def _on_save_to_file(self) -> bool:
         if self.fit_result is None:
             QMessageBox.information(self, 'Carbon model',
                                     'Fit the data before storing results.')
-            return
+            return False
         path = (self.data or {}).get('filepath', '')
         if not path:
             QMessageBox.information(self, 'Carbon model',
                                     'No HDF5 file is associated with this data.')
-            return
+            return False
         try:
             from pyirena.io.nxcansas_carbon_fit import save_carbon_fit_results
             save_carbon_fit_results(Path(path), self.fit_result, self.model,
@@ -2084,8 +2093,9 @@ class CarbonFitPanel(QWidget):
         except Exception as exc:
             log.error('carbon_fit: save failed', exc_info=True)
             QMessageBox.critical(self, 'Carbon model', f'Could not save:\n{exc}')
-            return
+            return False
         self._set_status(f'Stored in {Path(path).name}:entry/carbon_fit_results')
+        return True
 
     def _on_load_setup(self) -> None:
         from pyirena.gui.setup_loader import prompt_and_load_setup

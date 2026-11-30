@@ -80,6 +80,7 @@ from pyirena.gui.sas_plot import (
     track_user_view,
     user_view_active,
 )
+from pyirena.gui.series import SeriesHostMixin, attach_series_drawer
 from pyirena.gui.shortcuts import install_standard_shortcuts
 from pyirena.gui.theme import set_button_role
 from pyirena.gui.window_state import install_window_state
@@ -1142,7 +1143,15 @@ class _FixLimitsDialog(QDialog):
 # WAXSPeakFitPanel — main panel
 # ===========================================================================
 
-class WAXSPeakFitPanel(QWidget):
+class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
+    # Series drawer (gui/series/). A series always refits with the current
+    # peaks: set_data skips the stored-peak restore while the drawer loads
+    # (decision Q5, planning/series-walker/README.md §7).
+    _series_tool_key = "waxs_peakfit"
+    _series_fit_method = "_run_fit"
+    _series_store_method = "_store_in_file"
+    _series_result_attr = "_last_fit_result"
+
     """Main WAXS Peak-Fitting GUI: left controls + right graph."""
 
     def __init__(self, parent=None):
@@ -1226,6 +1235,8 @@ class WAXSPeakFitPanel(QWidget):
                              splitters={'main': splitter})
         # ⌘W / Ctrl+W to close, F1 for help (GitHub issue #16).
         install_standard_shortcuts(self, on_help=self._help_btn)
+        # Series drawer (hidden until its button on the loader row is pressed).
+        attach_series_drawer(self, splitter)
 
     # ===========================================================================
     # Left panel construction
@@ -2382,12 +2393,12 @@ class WAXSPeakFitPanel(QWidget):
     def _store_in_file(self):
         if self._filepath is None:
             QMessageBox.warning(self, "No file", "No data file is open.")
-            return
+            return False
         # Need a fit result to store; run model evaluation first
         I_model, I_bg, _ = self._compute_model()
         if I_model is None:
             self._set_status("Compute model first.", error=True)
-            return
+            return False
         bg_shape  = self._bg_combo.currentText()
         bg_params = self._get_bg_params()
         peaks     = self._get_peaks()
@@ -2439,8 +2450,10 @@ class WAXSPeakFitPanel(QWidget):
                 setup_state=setup_state,
             )
             self._set_status(f"Saved to {self._filepath.name}.")
+            return True
         except Exception as exc:
             self._set_status(f"Save error: {exc}", error=True)
+        return False
 
     def _results_to_graphs(self):
         """Replace annotation with key fit results on the graph."""
@@ -2694,9 +2707,41 @@ class WAXSPeakFitPanel(QWidget):
         except Exception:
             log.debug("suppressed exception", exc_info=True)   # diffraction overlay is non-critical
 
-        # Load stored results if the file has them
-        if is_nxcansas and filepath is not None:
+        # Load stored results if the file has them, except during a Series
+        # run, which refits every file with the current peaks (Q5).
+        if (is_nxcansas and filepath is not None
+                and not getattr(self, '_series_loading', False)):
             self._try_load_stored_results(Path(filepath))
+
+    # ── Series drawer hooks (see gui/series/host.py) ─────────────────────────
+
+    def series_load(self, path: str) -> bool:
+        """Load for the Series drawer, keeping the current Q range.
+
+        plot_data moves the cursors to the full data range on every load (a
+        plain Open… still does). A series refits every file with the current
+        setup (Q5), and the Q range is part of that setup, so it is put back,
+        clamped to the new file's data.
+        """
+        keep = self._graph.get_q_range() if self._q is not None else None
+        ok = super().series_load(path)
+        if ok and keep is not None and self._q is not None:
+            qv = self._q[np.isfinite(self._q)]
+            if qv.size:
+                lo, hi = max(keep[0], float(qv.min())), min(keep[1], float(qv.max()))
+                if lo < hi:
+                    self._graph.set_q_range(lo, hi)
+        return ok
+
+    def _series_result_ok(self, result) -> bool:
+        # _finish_fit caches failed fits too.
+        return bool(result.get('success', False))
+
+    def series_has_data(self) -> bool:
+        return self._q is not None
+
+    def _series_status_text(self) -> str:
+        return self._status.text()
 
     def _try_load_stored_results(self, filepath: Path):
         try:

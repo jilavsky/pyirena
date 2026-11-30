@@ -86,6 +86,8 @@ EMBEDDED: dict[str, str] = {
     "saxs_morph_3d.py::Voxel3DViewer": "3-D view pane; pops out via _PopoutDialog",
     "saxs_morph_panel.py::SaxsMorphGraphWindow": "splitter pane of SaxsMorphPanel",
     "simple_fits_panel.py::SimpleFitsGraphWindow": "splitter pane of SimpleFitsPanel",
+    "series/drawer.py::SeriesDrawer":
+        "drawer beside the splitter of each fitting panel (gui/series/host.py)",
     "sizes_panel.py::SizesFitGraphWindow": "splitter pane of SizesFitPanel",
     "unified_fit.py::LevelParametersWidget": "one level's parameter rows",
     "unified_fit.py::UnifiedFitGraphWindow": "splitter pane of UnifiedFitPanel",

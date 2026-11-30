@@ -57,6 +57,7 @@ from pyirena.gui.sas_plot import (
     track_user_view,
     user_view_active,
 )
+from pyirena.gui.series import SeriesHostMixin, attach_series_drawer
 from pyirena.gui.shortcuts import install_standard_shortcuts
 from pyirena.gui.slit_smearing_ui import SlitSmearingMixin
 from pyirena.gui.theme import READONLY_FIELD_CSS, set_button_role
@@ -892,7 +893,14 @@ def _style_axes(plot_item):
 # SizesFitPanel
 # ─────────────────────────────────────────────────────────────────────────────
 
-class SizesFitPanel(SlitSmearingMixin, QWidget):
+class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
+    # Series drawer (gui/series/): "Fit" is Fit Cmplx. Bckg. & Sizes, which runs
+    # the checked power-law/background pre-fits first, as batch does (fit-runner D4).
+    _series_tool_key = "sizes"
+    _series_fit_method = "fit_all_action"
+    _series_store_method = "store_results_to_file"
+    _series_result_attr = "fit_result"
+
     """
     Main Sizes Distribution panel for pyIrena.
 
@@ -964,6 +972,8 @@ class SizesFitPanel(SlitSmearingMixin, QWidget):
                              splitters={'main': main_splitter})
         # ⌘W / Ctrl+W to close, F1 for help (GitHub issue #16).
         install_standard_shortcuts(self, on_help=self._help_btn)
+        # Series drawer (hidden until its button on the loader row is pressed).
+        attach_series_drawer(self, main_splitter)
 
     def _open_feature_identifier(self):
         """Open the Feature Identifier dialog (non-modal) for the loaded data."""
@@ -3104,12 +3114,12 @@ class SizesFitPanel(SlitSmearingMixin, QWidget):
 
         if self.data is None:
             self.graph_window.show_error_message("No data loaded.")
-            return
+            return False
         if self.fit_result is None:
             self.graph_window.show_error_message(
                 "No fit results yet — run a fit first."
             )
-            return
+            return False
 
         try:
             source_path = self.data.get('filepath')
@@ -3119,7 +3129,7 @@ class SizesFitPanel(SlitSmearingMixin, QWidget):
                 self.graph_window.show_error_message(
                     "Cannot determine output file — load data from a file first."
                 )
-                return
+                return False
 
             from pyirena.io.nxcansas_unified import get_output_filepath
             output_path = get_output_filepath(Path(source_path), is_nxcansas)
@@ -3187,11 +3197,13 @@ class SizesFitPanel(SlitSmearingMixin, QWidget):
                 f"Results stored to: {output_path.name}"
             )
             self.status_label.setText(f"Stored to {output_path.name}")
+            return True
 
         except Exception as exc:
             self.graph_window.show_error_message(f"Error storing results: {exc}")
             import traceback
             traceback.print_exc()
+        return False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
