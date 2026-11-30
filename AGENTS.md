@@ -213,7 +213,7 @@ These are the pages that change how you should work.
 | Adding a docs page, or wiring a Help button | `pyirena/_docs.py` (`HELP_TARGETS`, `docs_url()`; `tools/` page names are frozen once released), `docs/conf.py` (edit only its PER-PACKAGE block; the rest is the family template in `jilavsky-docs`), `pyirena/tests/test_help_targets.py` |
 | Working on the HDF5 Data Explorer | `docs/tools/data-explorer.md` |
 | Reading scattering data through the stable io API | `docs/reference/scattering-io-api.md` |
-| Looking for design intent on unfinished work | `planning/` (`unfinished/`, `fit-runner/`, `feature-candidates/`, `zmq-service/`, `ai-agent/`) and `PLAN.md` (open items + decisions against). `config-dialects/` and `carbon-fitting/` are finished, kept as the design records the code cites by section |
+| Looking for design intent on unfinished work | `planning/` (`unfinished/`, `fit-runner/`, `feature-candidates/`, `zmq-service/`, `ai-agent/`, `series-walker/`), `planning/TODO.md` (open questions about what users expect, to decide before coding) and `PLAN.md` (open items + decisions against). `config-dialects/` and `carbon-fitting/` are finished, kept as the design records the code cites by section |
 | Asking "is this feature actually finished?" | `planning/unfinished/README.md` — work started and left half-built, where the tree and the docs disagree |
 
 `docs/tools/data-selector.md`, `docs/getting-started/quickstart.md`, `docs/getting-started/python-quickstart.md` and
