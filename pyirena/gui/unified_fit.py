@@ -2650,6 +2650,14 @@ class UnifiedFitPanel(SlitSmearingMixin, QWidget):
             'is_slit_smeared': is_slit_smeared,
         }
 
+        # New data invalidate the previous fit. Without this, Store in File
+        # after loading another file (without fitting it) wrote the previous
+        # file's χ², MC uncertainties and fit-quality metrics into the new
+        # file, silently. The parameters stay: the next fit starts from them.
+        self.fit_result = None
+        self.reset_uncertainties()
+        self._last_quality_metrics = None
+
         # Update slit-smearing UI + model from the loaded data.
         self._refresh_slit_ui_from_data(slit_length, is_slit_smeared, filepath)
 

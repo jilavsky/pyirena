@@ -3124,6 +3124,17 @@ class ModelingPanel(SlitSmearingMixin, QWidget):
         self._data_q = q
         self._data_I = I
         self._data_dI = dI
+
+        # New data invalidate the previous fit. Without this, Store in File
+        # after loading another file wrote the previous file's result (its
+        # model curve, parameters and χ²) into the new file, silently. The
+        # parameters stay in the tabs: the next fit starts from them.
+        self._last_result = None
+        self._last_quality_metrics = None
+        self.btn_save.setEnabled(False)
+        if self._mc_worker is None or not self._mc_worker.isRunning():
+            self.btn_mc.setEnabled(False)
+
         self._refresh_slit_ui_from_data(slit_length, is_slit_smeared, filepath)
 
         self.data_loader.set_filename(filename)

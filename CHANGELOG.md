@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **pyIrena has its own icon in the Dock, taskbar and window title bars.** Until now every pyIrena tool showed the generic Python icon. The icon (a scattering curve with a Guinier knee) is part of one family with pyIrena, Matilda, Anisa, Bernardyn and AIDA: the same tile shape and line weight, a colour per tool. It is set in `theme.apply_theme`, which every GUI entry point already calls, so all tools get it, including with `PYIRENA_NATIVE_THEME=1`. Files: `pyirena/gui/icon.py`, `pyirena/gui/assets/app_icon.png`; the source SVG, `.icns`, `.ico` and the generator for all five icons (`icons/build_icons.py`) are in `icons/`. `pyIrena.icns` at the repo root is replaced with the new design.
 
+### Fixed
+
+- **Modeling: Store in File could write the previous file's fit into a newly loaded file.** After you fitted file A and then loaded file B, *Store in File* stayed enabled and wrote A's model curve, parameters and χ² into B. Loading data now clears the previous result and disables *Store in File* and *Calc. Uncertainty (MC)* until B is fitted. The parameters stay in the tabs, so the next fit still starts from them.
+- **Unified Fit: Store in File could write the previous file's χ² and Monte-Carlo uncertainties into a newly loaded file.** Loading data now clears the previous fit result, the MC uncertainties and the fit-quality metrics. Store before fitting asks "no fit yet, calculate the model first?" again, as it does for the first file. The level parameters are kept.
+
 ## [1.3.1] - 2026-11-23
 
 ### Changed
