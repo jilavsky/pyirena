@@ -2669,6 +2669,11 @@ class WAXSPeakFitPanel(QWidget):
         self._filepath   = Path(filepath) if filepath else None
         self._is_nxcansas = is_nxcansas
 
+        # New data invalidate the previous fit. Store in File takes the
+        # parameter σ from the cached result, so without this it wrote the
+        # previous file's uncertainties into the new file, silently.
+        self._last_fit_result = None
+
         if hasattr(self, 'data_loader'):
             self.data_loader.set_filename(label)
 

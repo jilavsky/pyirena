@@ -1,8 +1,8 @@
 """Loading new data into a fit panel must drop the previous file's fit.
 
 Found while planning the Series walker (30-11-2026,
-``planning/series-walker/README.md`` §2). Two panels kept per-fit state across
-``set_data``:
+``planning/series-walker/README.md`` §2). Three panels kept per-fit state
+across ``set_data``:
 
 * **Modeling** kept ``_last_result`` and left *Store in File* enabled, so
   load A → Fit → load B → Store wrote A's model curve, parameters and χ²
@@ -10,6 +10,8 @@ Found while planning the Series walker (30-11-2026,
 * **Unified Fit** kept ``fit_result``, the Monte-Carlo uncertainties and the
   fit-quality metrics, so Store after loading another file skipped the "no fit
   yet" question and wrote A's χ² and σ into B's file.
+* **WAXS Peak Fit** kept the cached last fit, from which Store takes the
+  peak and background σ, so B's file got A's uncertainties.
 
 Both wrote wrong numbers silently. The parameters themselves must *stay*: the
 next fit starts from them, which is what a user stepping through a series
@@ -144,5 +146,36 @@ def test_modeling_new_data_drops_previous_result(qapp, tmp_path):
 
         panel.save_results()                                # no result → no-op
         assert not _has_group(b, "entry/modeling_results")
+    finally:
+        panel.close()
+
+
+# ── WAXS Peak Fit ────────────────────────────────────────────────────────────
+
+WAXS_A = ROOT / "validationData" / "waxs" / "waxs_three_gauss.h5"
+WAXS_B = ROOT / "validationData" / "waxs" / "waxs_pseudovoigt.h5"
+
+
+@pytest.mark.skipif(not (WAXS_A.is_file() and WAXS_B.is_file()),
+                    reason="validationData not present")
+def test_waxs_new_data_drops_cached_uncertainties(qapp, tmp_path):
+    """Store in File takes peak/background σ from the cached last fit."""
+    from pyirena.gui.waxs_peakfit_panel import WAXSPeakFitPanel
+
+    a = Path(shutil.copy(WAXS_A, tmp_path / WAXS_A.name))
+    b = Path(shutil.copy(WAXS_B, tmp_path / WAXS_B.name))
+    da, db = _read(a), _read(b)
+
+    panel = WAXSPeakFitPanel()
+    try:
+        panel.set_data(da["Q"], da["Intensity"], da.get("Error"), label="A",
+                       filepath=a, is_nxcansas=True)
+        panel._last_fit_result = {"success": True, "chi2": 1.0,
+                                  "peaks_std": [{"A": 0.5}], "bg_params_std": {"bg0": 0.1}}
+
+        panel.set_data(db["Q"], db["Intensity"], db.get("Error"), label="B",
+                       filepath=b, is_nxcansas=True)
+
+        assert panel._last_fit_result is None
     finally:
         panel.close()
