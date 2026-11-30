@@ -7,7 +7,9 @@ import os
 import pytest
 
 # Skip cleanly when no Qt binding is installed (headless / core-only environments).
-pytest.importorskip("pyirena.gui._qt")
+# Probe PySide6 itself, not the shim: the shim re-raises a plain ImportError, and
+# since pytest 9.1 importorskip only skips on ModuleNotFoundError.
+pytest.importorskip("PySide6")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from pyirena.gui._qt import QApplication, QIcon  # noqa: E402
