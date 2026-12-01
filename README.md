@@ -60,6 +60,8 @@ pip install -e ".[gui]"
 
 **With conda:**
 
+For conda I suggest using https://github.com/conda-forge/miniforge 
+
 ```bash
 git clone https://github.com/jilavsky/pyirena.git
 cd pyirena
