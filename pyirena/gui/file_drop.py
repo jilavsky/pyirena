@@ -38,6 +38,8 @@ from pathlib import Path
 from typing import Callable, Iterable, List, Optional, Sequence
 from urllib.request import url2pathname
 
+from pyirena.io.paths import resolve_path
+
 log = logging.getLogger(__name__)
 
 __all__ = [
@@ -96,7 +98,7 @@ def collect_dropped_paths(
             if path.is_dir():
                 found.extend(_scan_folder(path, accepted, folder_depth))
             elif path.is_file() and _matches(path, accepted):
-                found.append(str(path.resolve()))
+                found.append(str(resolve_path(path)))
         except OSError:
             log.debug("could not inspect dropped path %s", raw, exc_info=True)
 
@@ -128,7 +130,7 @@ def _scan_folder(folder: Path, accepted: set, depth: int) -> List[str]:
     try:
         for entry in sorted(folder.iterdir()):
             if entry.is_file() and _matches(entry, accepted):
-                out.append(str(entry.resolve()))
+                out.append(str(resolve_path(entry)))
             elif entry.is_dir() and depth > 1:
                 out.extend(_scan_folder(entry, accepted, depth - 1))
     except OSError:

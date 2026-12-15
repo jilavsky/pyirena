@@ -327,6 +327,18 @@ def environment_lines() -> List[str]:
     return lines
 
 
+def _realpath(path: str) -> str:
+    """os.path.realpath, falling back to abspath where the drive can't resolve.
+
+    Kept local (not pyirena.io.paths) so diagnostics imports nothing that might
+    be broken. See pyirena/io/paths.py for the FUSE-drive WinError 1005 story.
+    """
+    try:
+        return os.path.realpath(path)
+    except OSError:
+        return os.path.abspath(path)
+
+
 def _launcher_mismatch() -> Optional[str]:
     """Detect the classic 'pip and the launcher use different Pythons' bug.
 
@@ -353,7 +365,7 @@ def _launcher_mismatch() -> Optional[str]:
     # "#!/usr/bin/env python" tells us nothing definite.
     if not interpreter or interpreter.endswith("env python"):
         return None
-    if os.path.realpath(interpreter) == os.path.realpath(sys.executable):
+    if _realpath(interpreter) == _realpath(sys.executable):
         return None
     return (
         "The 'pyirena-gui' launcher runs a DIFFERENT Python than the one you "

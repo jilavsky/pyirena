@@ -22,6 +22,7 @@ from pyirena.io.hdf5 import (
     readGenericNXcanSAS,
     readTextFile,
 )
+from pyirena.io.paths import resolve_path
 
 
 def _decode(value: Any) -> Any:
@@ -42,7 +43,7 @@ def _decode(value: Any) -> Any:
 
 def _fingerprint(path: Path) -> str:
     stat = path.stat()
-    value = f"{path.resolve()}:{stat.st_size}:{stat.st_mtime_ns}".encode()
+    value = f"{resolve_path(path)}:{stat.st_size}:{stat.st_mtime_ns}".encode()
     return hashlib.sha256(value).hexdigest()
 
 
@@ -57,7 +58,7 @@ class ScatteringLocation:
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        path = Path(self.path).expanduser().resolve()
+        path = resolve_path(Path(self.path).expanduser())
         object.__setattr__(self, "path", path)
         object.__setattr__(self, "display_name", self.display_name or path.name)
         object.__setattr__(self, "metadata", dict(self.metadata))
@@ -81,7 +82,7 @@ class ScatteringRecord:
 
 def discover_scattering(path: str | Path) -> list[ScatteringLocation]:
     """Discover loadable curves without reading their numeric arrays."""
-    source = Path(path).expanduser().resolve()
+    source = resolve_path(Path(path).expanduser())
     if not source.is_file():
         raise FileNotFoundError(source)
     if source.suffix.lower() in (".txt", ".dat", ".csv"):
