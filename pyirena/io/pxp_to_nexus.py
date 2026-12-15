@@ -347,21 +347,23 @@ def _load_pxp_filesystem(pxp_path: Path) -> tuple[dict, int]:
     Requires ``igor2 >= 0.5.16`` (see :func:`_require_igor2`).
     """
     _require_igor2()
+    # Public names only, from the module that defines each. igor2.packed's
+    # private re-exports (_RECORD_TYPE, _byte_order, ...) are not API:
+    # igor2 0.5.17 dropped _byte_order and broke this import.
     try:
-        from igor2.packed import (
-            _RECORD_TYPE,
-            PACKEDRECTYPE_MASK,
-            _byte_order,
-            _need_to_reorder_bytes,
-            _UnknownRecord,
-            setup_packed_file_record_header,
-        )
+        from igor2.packed import PACKEDRECTYPE_MASK, setup_packed_file_record_header
+        from igor2.record import RECORD_TYPE
+        from igor2.record.base import UnknownRecord
         from igor2.record.folder import FolderEndRecord, FolderStartRecord
         from igor2.record.wave import WaveRecord
+        from igor2.util import need_to_reorder_bytes
     except ImportError as e:
+        import igor2
+
         raise ImportError(
-            "The 'igor2' package is required to import Igor packed experiments. "
-            'Install it with:  pip install "igor2>=0.5.16"'
+            f"igor2 {getattr(igor2, '__version__', '?')} is installed but its API "
+            f"differs from what pyIrena's .pxp import expects ({e}). Please report "
+            "this to the pyIrena developers."
         ) from e
 
     records: list[Any] = []
@@ -405,11 +407,17 @@ def _load_pxp_filesystem(pxp_path: Path) -> tuple[dict, int]:
             if len(b) < header_struct.size:
                 break
             header = header_struct.unpack_from(b)
-            # Refine byte-order detection if the first record carries a
-            # non-zero version field (matches upstream igor2 behaviour).
+            # Refine the byte order when a record carries a non-zero version
+            # field. need_to_reorder_bytes() answers relative to the order the
+            # header was just read with, not the machine's native order, so a
+            # big-endian file on a little-endian PC stays big-endian. (Before
+            # this used igor2.util.byte_order, which assumes native order and
+            # flipped such files; igor2 0.5.17 fixed the same bug upstream.)
             if header["version"]:
-                need = _need_to_reorder_bytes(header["version"])
-                refined = _byte_order(need)
+                if need_to_reorder_bytes(header["version"]):
+                    refined = ">" if byte_order == "<" else "<"
+                else:
+                    refined = byte_order
                 if refined != byte_order:
                     byte_order = refined
                     header_struct = setup_packed_file_record_header(byte_order=byte_order)
@@ -436,7 +444,7 @@ def _load_pxp_filesystem(pxp_path: Path) -> tuple[dict, int]:
                 logger.warning("truncated record in %s — stopping", pxp_path)
                 break
             rtype_id = header["recordType"] & PACKEDRECTYPE_MASK
-            rtype = _RECORD_TYPE.get(rtype_id, _UnknownRecord)
+            rtype = RECORD_TYPE.get(rtype_id, UnknownRecord)
             try:
                 rec = rtype(header, data, byte_order=byte_order)
                 records.append(rec)

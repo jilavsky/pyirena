@@ -109,47 +109,60 @@ def test_technique_folders_table_is_data_driven():
     assert _classify_folder("Saxs") == "SAXS"
 
 
-def _pxp_record(record_type: int, payload: bytes, order: str) -> bytes:
+def _pxp_record(record_type: int, payload: bytes, order: str, version: int = 0) -> bytes:
     """One packed-file record: 8-byte header (type, version, size) + payload."""
     import struct
-    return struct.pack(order + "Hhl", record_type, 0, len(payload)) + payload
+    return struct.pack(order + "Hhl", record_type, version, len(payload)) + payload
 
 
-def _long_folder_pxp(tmp_path: Path, order: str) -> tuple[Path, list[str]]:
+def _long_folder_pxp(
+    tmp_path: Path, order: str, version: int = 0
+) -> tuple[Path, list[str]]:
     """Write a folder-only .pxp the way Igor Pro 8 lays out long names:
     type-9 start for short names, type-101 (uint32 length + bytes) for
     names over 31 chars, each followed by a type-33 folder id, closed by
-    type 10. Names are taken from the experiment in AFM-analysis/igor2#28."""
+    type 10. Names are taken from the experiment in AFM-analysis/igor2#28.
+
+    *version* goes into every record header. Non-zero makes the loader
+    refine its byte-order guess from it, which version 0 never exercises."""
     import struct
+    from functools import partial
+
+    rec = partial(_pxp_record, order=order, version=version)
     long_names = [
         "AMC_25_crystalline_04_07_26_10min_0036",
         "X6_This is very_long_object_name_which_is_allowed_"
         "AMC_25_crystalline_04_02_26_0030",
     ]
     short_name = "AMC_04_07_26_3min_0033"
-    parts = [_pxp_record(9, b"USAXS".ljust(32, b"\x00"), order),
-             _pxp_record(33, struct.pack(order + "I", 1), order)]
+    parts = [rec(9, b"USAXS".ljust(32, b"\x00")),
+             rec(33, struct.pack(order + "I", 1))]
     for name in long_names:
         raw = name.encode()
-        parts.append(_pxp_record(101, struct.pack(order + "I", len(raw)) + raw, order))
-        parts.append(_pxp_record(33, struct.pack(order + "I", 2), order))
-        parts.append(_pxp_record(10, b"", order))
-    parts.append(_pxp_record(9, short_name.encode().ljust(32, b"\x00"), order))
-    parts.append(_pxp_record(10, b"", order))
-    parts.append(_pxp_record(10, b"", order))
+        parts.append(rec(101, struct.pack(order + "I", len(raw)) + raw))
+        parts.append(rec(33, struct.pack(order + "I", 2)))
+        parts.append(rec(10, b""))
+    parts.append(rec(9, short_name.encode().ljust(32, b"\x00")))
+    parts.append(rec(10, b""))
+    parts.append(rec(10, b""))
     path = tmp_path / f"long_names_{'le' if order == '<' else 'be'}.pxp"
     path.write_bytes(b"".join(parts))
     return path, long_names + [short_name]
 
 
+@pytest.mark.parametrize("version", [0, 1])
 @pytest.mark.parametrize("order", ["<", ">"])
-def test_pxp_loader_reads_igor8_long_folder_names(tmp_path, order):
+def test_pxp_loader_reads_igor8_long_folder_names(tmp_path, order, version):
     """igor2 >= 0.5.15 decodes type-101 long folder names; our defensive
     loader must place them in the tree. The type-33 records that follow
-    every folder start must not disturb it."""
+    every folder start must not disturb it.
+
+    version=1 with order ">" is a big-endian file whose record headers carry
+    a version: the byte-order refine must keep ">" on a little-endian machine
+    (it used to flip to native "<" and lose the whole tree)."""
     from pyirena.io.pxp_to_nexus import _load_pxp_filesystem
 
-    path, expected = _long_folder_pxp(tmp_path, order)
+    path, expected = _long_folder_pxp(tmp_path, order, version)
     fs, skipped = _load_pxp_filesystem(path)
     assert set(fs["root"]["USAXS"]) == set(expected)
     assert skipped == 0
@@ -833,3 +846,18 @@ def _walk_paths(h5root):
     out: list[str] = []
     h5root.visit(out.append)
     return out
+
+
+def test_no_private_igor2_imports():
+    """Import only public igor2 names. igor2 0.5.17 dropped the private
+    igor2.packed._byte_order re-export and broke .pxp import outright."""
+    import re
+
+    root = Path(__file__).resolve().parents[2]
+    offenders = []
+    for path in [root / "pyirena" / "io" / "pxp_to_nexus.py", *root.glob("scripts/*.py")]:
+        text = path.read_text(encoding="utf-8")
+        for block in re.findall(r"from igor2[\w.]* import\s*(\([^)]*\)|[^\n]*)", text):
+            names = re.findall(r"\b\w+\b", block)
+            offenders += [f"{path.name}: {n}" for n in names if n.startswith("_")]
+    assert not offenders, offenders

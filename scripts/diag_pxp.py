@@ -15,15 +15,11 @@ import argparse
 from collections import Counter
 from pathlib import Path
 
-from igor2.packed import (
-    _RECORD_TYPE,
-    PACKEDRECTYPE_MASK,
-    _byte_order,
-    _need_to_reorder_bytes,
-    _UnknownRecord,
-    setup_packed_file_record_header,
-)
+from igor2.packed import PACKEDRECTYPE_MASK, setup_packed_file_record_header
+from igor2.record import RECORD_TYPE
+from igor2.record.base import UnknownRecord
 from igor2.record.folder import FolderEndRecord, FolderStartRecord
+from igor2.util import need_to_reorder_bytes
 
 from pyirena.io.pxp_to_nexus import _require_igor2
 
@@ -67,8 +63,12 @@ def main() -> int:
                 break
             header = header_struct.unpack_from(b)
             if header["version"]:
-                need = _need_to_reorder_bytes(header["version"])
-                refined = _byte_order(need)
+                # Relative to the order the header was read with (see
+                # pyirena.io.pxp_to_nexus._load_pxp_filesystem).
+                if need_to_reorder_bytes(header["version"]):
+                    refined = ">" if byte_order == "<" else "<"
+                else:
+                    refined = byte_order
                 if refined != byte_order:
                     byte_order = refined
                     header_struct = setup_packed_file_record_header(byte_order=byte_order)
@@ -83,7 +83,7 @@ def main() -> int:
                 break
 
             rtype_id = header["recordType"] & PACKEDRECTYPE_MASK
-            rtype = _RECORD_TYPE.get(rtype_id, _UnknownRecord)
+            rtype = RECORD_TYPE.get(rtype_id, UnknownRecord)
             tname = rtype.__name__
 
             # Track folder context so failures can be attributed to a tree path
