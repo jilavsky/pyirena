@@ -80,6 +80,7 @@ from pyirena.gui._qt import (
     Signal,
 )
 from pyirena.gui.data_loading import DataFileLoaderRow
+from pyirena.gui.fit_stamp import FitStampMixin
 from pyirena.gui.plot_export import attach_plot_export, save_plot_image
 from pyirena.gui.q_range_ui import QRangeFields
 from pyirena.gui.report_buttons import make_report_buttons
@@ -2331,11 +2332,14 @@ class _MCWorker(QThread):
 # Main panel
 # ──────────────────────────────────────────────────────────────────────────────
 
-class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
+class ModelingPanel(FitStampMixin, SeriesHostMixin, SlitSmearingMixin, QWidget):
     # Series drawer (gui/series/). Modeling runs its own fit thread, so it
     # reports "busy" itself (series_fit_busy below).
     _series_tool_key = "modeling"
     _series_fit_method = "run_fit"
+    # Display, worker counts and MC run count are not fit inputs (#27).
+    _FIT_STAMP_IGNORE = ("autoupdate", "show_individual", "de_workers", "mc_workers",
+                         "n_mc_runs", "load_slit_smeared")
     _series_store_method = "save_results"
     _series_result_attr = "_last_result"
 
@@ -3149,6 +3153,7 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         self._data_I = I
         self._data_dI = dI
         self._data_generation += 1
+        self._fit_stamp = None   # no fit belongs to the new data (#27)
 
         # New data invalidate the previous fit. Without this, Store in File
         # after loading another file wrote the previous file's result (its
@@ -3523,6 +3528,9 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         self.btn_save.setEnabled(True)
         self.btn_revert.setEnabled(self._pre_fit_state is not None)
         self.save_state()
+        # Remember the setup this fit belongs to; Store refuses after any
+        # change to it (review #27).
+        self._stamp_fit()
 
     def _on_fit_error(self, msg: str):
         self._fit_pending = False
@@ -3670,9 +3678,19 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             return None
         return {'Q': q, 'I': intensity, 'I_error': getattr(self, '_dI', None)}
 
+    def _fit_stamp_extra(self) -> dict:
+        """The fit Q range, which the setup dict leaves empty (#27)."""
+        try:
+            lo, hi = self.graph.get_q_range()
+            return {"q_range": [float(lo), float(hi)]}
+        except Exception:
+            return {"q_range": None}
+
     def save_results(self):
         """Save ModelingResult to the current HDF5 file."""
         if self._last_result is None:
+            return False
+        if self._store_blocked_by_edits():
             return False
         if self._file_path is None:
             self._file_path = Path(QFileDialog.getSaveFileName(

@@ -63,6 +63,7 @@ from pyirena.gui._qt import (
     Signal,
 )
 from pyirena.gui.data_loading import DataFileLoaderRow
+from pyirena.gui.fit_stamp import FitStampMixin
 from pyirena.gui.fit_worker import FitJobRunner
 from pyirena.gui.plot_export import (
     attach_plot_export,
@@ -2010,7 +2011,7 @@ def _level_state_to_panel_params(level_state: dict) -> dict:
     return params
 
 
-class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
+class UnifiedFitPanel(FitStampMixin, SeriesHostMixin, SlitSmearingMixin, QWidget):
     """
     Main Unified Fit panel for pyIrena with state management.
 
@@ -2026,6 +2027,9 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
 
     _series_tool_key = "unified_fit"
     _series_fit_method = "run_fit"
+    # Display-only switches: changing them does not change the fit (#27).
+    _FIT_STAMP_IGNORE = ("display_local", "update_auto", "schema_version",
+                         "load_slit_smeared")
     _series_store_method = "store_results_to_file"
     _series_result_attr = "fit_result"
 
@@ -2658,6 +2662,7 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         jobs = getattr(self, '_jobs', None)
         if jobs is not None:
             jobs.invalidate()
+        self._fit_stamp = None   # no fit belongs to the new data (#27)
         self.data = {
             'Q': q,
             'Intensity': intensity,
@@ -3084,22 +3089,10 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
 
             self.graph_window.plot_residuals(self.data['Q'], residuals)
 
-            # Compute robust fit-quality metrics
-            # n_params: count free parameters from the model's internal fit state
-            from pyirena.core.fit_metrics import fit_quality_metrics
-            try:
-                # The model tracks p0 (free parameters) after fitting
-                n_free_params = len(self.model.fit_result.x) if hasattr(self.model, 'fit_result') and self.model.fit_result else len(self.data['Q'])
-            except (AttributeError, TypeError):
-                n_free_params = len(self.data['Q'])
-
-            metrics = fit_quality_metrics(
-                q=self.data['Q'],
-                intensity=self.data['Intensity'],
-                model=intensity_calc,
-                sigma=self.data.get('Error'),
-                n_params=max(1, n_free_params),
-            )
+            # Fit-quality metrics as the fit scored them: fitted points, the
+            # σ the fit used, the optimiser's parameter count — the same
+            # numbers Store writes (review #7).
+            metrics = self.model.fit_quality() or {}
             # Kept so the text report can quote the same numbers the status
             # line shows (same attribute name as sizes_panel).
             self._last_quality_metrics = metrics
@@ -3147,6 +3140,10 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             # Update Sv and Invariant for all fitted levels
             for i in range(num_levels):
                 self.level_widgets[i].update_porod_surface_and_invariant(self.data['Q'])
+
+            # Remember the setup this fit belongs to; Store refuses after
+            # any change to it (review #27).
+            self._stamp_fit()
 
         except Exception as e:
             self.graph_window.show_error_message(f"Error during fitting: {str(e)}")
@@ -4026,6 +4023,12 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             traceback.print_exc()
             self.graph_window.show_error_message(f"Error displaying results: {str(e)}")
 
+    def _fit_is_current(self) -> bool:
+        """A fit result exists and no fit setting changed since (#27)."""
+        return (getattr(self, 'fit_result', None) is not None
+                and getattr(self, '_fit_stamp', None) is not None
+                and not self._fit_edits_since_fit())
+
     def _collect_level_dicts(self) -> list:
         """Per-level parameter dicts in the shape saved to (and loaded from) HDF5.
 
@@ -4034,6 +4037,7 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         from the display fields, which is where they are computed; they are
         omitted rather than guessed when unavailable.
         """
+        current = self._fit_is_current()
         levels = []
         for i in range(self.num_levels_spin.value()):
             params = self.level_widgets[i].get_parameters()
@@ -4060,6 +4064,14 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             inv_val = _display_value(self.level_widgets[i].invariant_value.text())
             if inv_val is not None:
                 level_dict['Invariant'] = inv_val
+            if current and i < len(self.model.levels):
+                # The fitted values at full precision rather than the
+                # 3-digit text of the fields; Sv and Invariant recomputed from
+                # them (review #27). Same mapping batch and the API use.
+                from pyirena.io.nxcansas_unified import unified_level_result_fields
+                level_dict.pop('Sv', None)
+                level_dict.pop('Invariant', None)
+                level_dict.update(unified_level_result_fields(self.model.levels[i]))
 
             # Monte-Carlo 1σ uncertainties, when a run has produced them.
             level_errs = ((self.fit_uncertainties or {}).get('levels') or [])
@@ -4150,6 +4162,8 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
                 self.graph_unified()  # Calculate model
             else:
                 return False
+        elif self._store_blocked_by_edits():
+            return False
 
         try:
             # Get source filepath
@@ -4173,6 +4187,9 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             levels = self._collect_level_dicts()
 
             background = float(self.background_value.text() or 0)
+            if self._fit_is_current():
+                # Full precision, not the 3 digits the field shows (#27).
+                background = float(self.model.background)
 
             # Get chi-squared
             if hasattr(self, 'fit_result') and self.fit_result:

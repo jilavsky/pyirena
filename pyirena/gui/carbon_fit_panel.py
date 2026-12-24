@@ -59,6 +59,7 @@ from pyirena.gui._qt import (
     QWidget,
 )
 from pyirena.gui.data_loading import DataFileLoaderRow
+from pyirena.gui.fit_stamp import FitStampMixin
 from pyirena.gui.fit_worker import FitJobRunner
 from pyirena.gui.plot_export import attach_plot_export
 from pyirena.gui.q_range_ui import QRangeFields
@@ -584,10 +585,13 @@ def _grid_header(grid: QGridLayout) -> None:
 # The panel
 # ===========================================================================
 
-class CarbonFitPanel(SeriesHostMixin, QWidget):
+class CarbonFitPanel(FitStampMixin, SeriesHostMixin, QWidget):
     # Series drawer (gui/series/): "Fit" without Monte Carlo.
     _series_tool_key = "carbon_fit"
     _series_fit_method = "_on_fit"
+    # Display switches and the MC run count are not fit inputs (#27).
+    _FIT_STAMP_IGNORE = ("active_tab", "auto_update", "last_folder", "show_components",
+                         "waxs_zoom_visible", "schema_version", "model.n_mc_runs")
     _series_store_method = "_on_save_to_file"
     _series_result_attr = "fit_result"
 
@@ -1553,6 +1557,7 @@ class CarbonFitPanel(SeriesHostMixin, QWidget):
         jobs = getattr(self, '_jobs', None)
         if jobs is not None:
             jobs.invalidate()
+        self._fit_stamp = None   # no fit belongs to the new data (#27)
         q = np.asarray(q, dtype=float)
         I = np.asarray(I, dtype=float)
         dI = np.asarray(dI, dtype=float) if dI is not None else None
@@ -1780,6 +1785,9 @@ class CarbonFitPanel(SeriesHostMixin, QWidget):
             status += '  ⚠ ' + result.warnings[0].split(' — ')[0]
         self._set_status(status)
         self._update_fit_summary()
+        # Remember the setup this fit belongs to; Store refuses after any
+        # change to it (review #27).
+        self._stamp_fit()
 
     # ── Readouts ────────────────────────────────────────────────────────────
 
@@ -2098,6 +2106,8 @@ class CarbonFitPanel(SeriesHostMixin, QWidget):
         if not path:
             QMessageBox.information(self, 'Carbon model',
                                     'No HDF5 file is associated with this data.')
+            return False
+        if self._store_blocked_by_edits():
             return False
         if not self.fit_result.success:
             # A non-converged fit stays on screen for inspection; writing it

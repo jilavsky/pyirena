@@ -46,6 +46,7 @@ from pyirena.gui._qt import (
     QWidget,
 )
 from pyirena.gui.data_loading import DataFileLoaderRow
+from pyirena.gui.fit_stamp import FitStampMixin
 from pyirena.gui.fit_worker import FitJobRunner
 from pyirena.gui.plot_export import attach_plot_export, tag_curve_uncertainty
 from pyirena.gui.report_buttons import make_report_buttons
@@ -893,13 +894,15 @@ def _style_axes(plot_item):
 # SizesFitPanel
 # ─────────────────────────────────────────────────────────────────────────────
 
-class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
+class SizesFitPanel(FitStampMixin, SeriesHostMixin, SlitSmearingMixin, QWidget):
     # Series drawer (gui/series/): "Fit" is Fit Cmplx. Bckg. & Sizes, which runs
     # the checked power-law/background pre-fits first, as batch does (fit-runner D4).
     _series_tool_key = "sizes"
     _series_fit_method = "fit_all_action"
     _series_store_method = "store_results_to_file"
     _series_result_attr = "fit_result"
+    # Not fit inputs: changing them does not change the stored fit (#27).
+    _FIT_STAMP_IGNORE = ("unc_n_runs", "load_slit_smeared")
 
     """
     Main Sizes Distribution panel for pyIrena.
@@ -1938,6 +1941,7 @@ class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         jobs = getattr(self, '_jobs', None)
         if jobs is not None:
             jobs.invalidate()
+        self._fit_stamp = None   # no fit belongs to the new data (#27)
         self.data = {
             'Q': q,
             'Intensity': intensity,
@@ -2336,6 +2340,9 @@ class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             else:
                 self.graph_window.show_success_message(msg)
             self.status_label.setText(f"Fit done: χ²={chi2:.4g}, Vf={vf:.4g}")
+            # Remember the setup this fit belongs to; Store refuses after any
+            # change to it (review #27).
+            self._stamp_fit()
 
         except Exception as exc:
             self.graph_window.show_error_message(f"Error during fitting: {exc}")
@@ -3116,6 +3123,11 @@ class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         return result.get('distribution_std')
 
 
+    def _fit_stamp_extra(self) -> dict:
+        """The fit's Q range, which the setup dict does not carry (#27)."""
+        rng = self.graph_window.get_cursor_range()
+        return {"q_range": None if rng is None else [float(rng[0]), float(rng[1])]}
+
     def store_results_to_file(self):
         """Save size distribution results to NXcanSAS HDF5 file."""
         from pyirena.io.nxcansas_sizes import save_sizes_results
@@ -3127,6 +3139,8 @@ class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             self.graph_window.show_error_message(
                 "No fit results yet — run a fit first."
             )
+            return False
+        if self._store_blocked_by_edits():
             return False
 
         try:
