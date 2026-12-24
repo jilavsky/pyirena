@@ -199,7 +199,10 @@ def fit_unified(
     dict or None
         On success, a dictionary with::
 
-            ``'success'``        bool — True if fit converged.
+            ``'success'``        bool — True if the fit finished with finite
+                                 parameters (an accepted result). Whether the
+                                 optimiser converged or stopped at its budget is
+                                 ``fit_result['converged']`` / ``['message']``.
             ``'model'``          UnifiedFitModel — the fitted model object.
             ``'parameters'``     dict — structured fit summary (levels, chi_squared, …).
             ``'uncertainties'``  dict or None — MC parameter uncertainties (None when

@@ -948,11 +948,14 @@ def run_modeling_fit(session_id: str, fit_method: str = "local",
         stds = run.mc.get("stds") or {}
         mc_block = unc.summarize_mc(run.mc, [{"name": k, "std": unc._f(v)}
                                              for k, v in stds.items()])
-        mc_block["n_ok"] = None
         s.last_uncertainty = mc_block
 
     return {
-        "success": True,
+        # Accepted (finite) result; 'converged' and 'message' say whether
+        # the optimiser met a tolerance or stopped at its budget.
+        "success": bool(getattr(result, "success", True)),
+        "converged": bool(getattr(result, "converged", True)),
+        "message": str(getattr(result, "message", "")),
         "fit_method": fit_method,
         "chi_squared": _f(result.chi_squared),
         "reduced_chi_squared": _f(result.reduced_chi_squared),

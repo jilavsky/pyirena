@@ -425,11 +425,31 @@ class SizesDistribution:
         result['err']    = err
         if _sky_note:
             log.info("MaxEnt sky_background auto-adjusted: %s", _sky_note)
+        # 'success' = the inversion completed and produced a distribution (the
+        # result is usable and is stored); 'converged' = the method reached its
+        # own stopping criterion (χ² target). They used to be one flag, and
+        # every fit said "converged" — a MaxEnt run stopped after 5 iterations
+        # with χ²/M ≈ 2000 included.
+        converged = bool(getattr(self, '_converged', True))
         result['success'] = True
-        result['message'] = (
-            f"Fit converged in {n_iter} iterations; "
-            f"χ² = {result['chi_squared']:.4f}"
-        )
+        result['converged'] = converged
+        if converged:
+            result['message'] = (
+                f"Fit converged in {n_iter} iterations; "
+                f"χ² = {result['chi_squared']:.4f}"
+            )
+        elif method == 'montecarlo' and getattr(self, '_mc_reached', None):
+            n_ok, n_rep, n_max = self._mc_reached
+            result['message'] = (
+                f"{n_ok} of {n_rep} Monte Carlo repetitions reached the χ² target "
+                f"within {n_max} steps; χ² of the mean = {result['chi_squared']:.4f} "
+                f"for {len(I)} points"
+            )
+        else:
+            result['message'] = (
+                f"Fit stopped after {n_iter} iterations without reaching its χ² "
+                f"target; χ² = {result['chi_squared']:.4f} for {len(I)} points"
+            )
 
         # Store results on self
         for k in ('distribution', 'distribution_std', 'r_grid', 'model_intensity',
@@ -649,6 +669,7 @@ class SizesDistribution:
         test = 0.0
         chi2_cur = 0.0
         n_iter = 0
+        self._converged = False
 
         for n_iter in range(self.maxent_max_iter):
             # ── Forward model and chi² ────────────────────────────────────────
@@ -658,6 +679,7 @@ class SizesDistribution:
             chi2_cur = float(np.dot(ascratch, ascratch))
 
             if chi2_cur < 1e-300:
+                self._converged = True
                 break
 
             # chi² gradient in model space (UPHILL: points toward increasing χ²)
@@ -674,6 +696,7 @@ class SizesDistribution:
             tnorm = float(np.sum(x * sgrad * cgrad))
 
             if cnorm < 1e-300:
+                self._converged = True      # χ² gradient vanished: at its minimum
                 break
 
             # ── Test statistic: alignment of entropy & chi² gradients ─────────
@@ -759,6 +782,7 @@ class SizesDistribution:
             # ── Convergence check ─────────────────────────────────────────────
             if abs(chi2_new - chizer) < tolerance and test < tst_lim:
                 log.debug("MaxEnt converged at iter %d, chi2=%.4g", n_iter, chi2_new)
+                self._converged = True
                 break
 
         log.debug(
@@ -961,16 +985,21 @@ class SizesDistribution:
             x, _ = _solve(a_lo)
             if x.max() > 0:
                 x = np.maximum(x, min_ratio * x.max())
+            # The χ² target was out of reach; this is the documented fallback,
+            # not convergence to the target.
+            self._converged = False
             return x, n_iter
 
         # ── Binary search on log₁₀(α) ────────────────────────────────────────
         n_iter = 0
+        self._converged = False
         for n_iter in range(1, 100):
             mid = 0.5 * (lo + hi)
             x, c2 = _solve(mid)
 
             if abs(c2 - chi_target) < tol:
                 log.debug(f"Regularization converged at iteration {n_iter}, log_α={mid:.2f}")
+                self._converged = True
                 break
 
             # Large α → more smoothing → higher χ²
@@ -1085,6 +1114,7 @@ class SizesDistribution:
         x = np.full(N, 1e-32, dtype=float)
 
         n_iter = 0
+        self._converged = False
         for n_iter in range(1, self.tnnls_max_iter + 1):
             Atax = AtA @ x              # [N]
 
@@ -1122,6 +1152,7 @@ class SizesDistribution:
             c2 = float(np.dot(resid / err, resid / err))
             if c2 / M <= 1.0:
                 log.debug(f"TNNLS converged at iteration {n_iter}")
+                self._converged = True
                 break
 
         return x, n_iter
@@ -1244,6 +1275,7 @@ class SizesDistribution:
 
         x_raw_reps = np.zeros((n_rep, N), dtype=float)
         total_iters = 0
+        n_reached = 0
 
         for rep in range(n_rep):
             # ── Initialise: assign each of N_c contributions to a random bin
@@ -1279,6 +1311,7 @@ class SizesDistribution:
                     chi2_val = chi2_trial
 
                 if chi2_val / M <= convergence:
+                    n_reached += 1
                     break
 
             total_iters += rep_iters
@@ -1290,6 +1323,8 @@ class SizesDistribution:
             # x_raw[k] = A × count[k]  →  volume fraction per bin (same as other methods)
             x_raw_reps[rep] = A * counts
 
+        self._converged = n_reached == n_rep    # every repetition reached the target
+        self._mc_reached = (n_reached, n_rep, max_iter)
         x_raw_mean = np.mean(x_raw_reps, axis=0)
         x_raw_std  = np.std(x_raw_reps, axis=0) if n_rep > 1 else None
         n_iter_avg = total_iters // max(n_rep, 1)

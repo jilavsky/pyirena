@@ -792,6 +792,15 @@ class ModelingResult:
     # Transient — shown by the GUI/batch layers, not persisted to HDF5.
     fit_warnings: list = field(default_factory=list)
 
+    # Outcome, in the same terms as the other tools. ``success``: the fit
+    # finished with a finite χ² — an accepted result that may be stored.
+    # ``converged``: the optimiser met a tolerance rather than stopping at
+    # its evaluation budget (a budget stop keeps the best point found and
+    # adds a warning). ``message``: the optimiser's termination reason.
+    success: bool = True
+    converged: bool = True
+    message: str = ''
+
 
 def result_to_report_dict(result: "ModelingResult",
                           fit_quality: Optional[dict] = None) -> dict:
@@ -2407,6 +2416,7 @@ class ModelingEngine:
         # the result (GUI shows them in the status line, batch logs them).
         fit_warn: list = []
         converged = True
+        termination = 'no free parameters: model evaluated'
 
         if len(x0) == 0:
             # Nothing to fit — just evaluate
@@ -2428,6 +2438,7 @@ class ModelingEngine:
                 )
                 x_best = result.x
                 converged = bool(result.success)
+                termination = str(getattr(result, 'message', ''))
             else:
                 lo_arr = np.array(lo, dtype=float)
                 hi_arr = np.array(hi, dtype=float)
@@ -2534,6 +2545,7 @@ class ModelingEngine:
                 x_best = result.x
                 # status 0 = max_nfev exhausted without meeting any tolerance
                 converged = (result.status != 0)
+                termination = str(getattr(result, 'message', ''))
                 fit_warn.extend(
                     _pinned_parameter_warnings(x_best, lo_arr, hi_arr, keys))
 
@@ -2598,6 +2610,9 @@ class ModelingEngine:
             model_I_ideal=model_I_ideal,
             residuals=np.asarray(resid, dtype=float),
             fit_warnings=fit_warn,
+            success=bool(np.isfinite(chi2)),
+            converged=bool(converged),
+            message=termination,
         )
 
     # ── Monte-Carlo uncertainty ──────────────────────────────────────────────
@@ -2716,6 +2731,10 @@ class ModelingEngine:
                     break
                 _record(run(I_pert))
 
+        # Attempted and accepted passes, for the caller to report (a pass that
+        # failed returns None and is not used).
+        self.last_mc_counts = {'n_runs': n_runs, 'n_done': n_done,
+                               'n_ok': len(all_vals[0])}
         if len(all_vals[0]) < 2:
             return {}
 

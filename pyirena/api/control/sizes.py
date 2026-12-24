@@ -611,6 +611,8 @@ def run_sizes_fit(session_id: str, random_seed: Optional[int] = None,
 
     return {
         "success": True,
+        # Whether the method reached its χ² target, and what it reported.
+        "converged": bool(result.get("converged", True)),
         "chi_squared": float(result.get("chi_squared", float("nan"))),
         "volume_fraction": float(result.get("volume_fraction", float("nan"))),
         "rg": float(result.get("rg", float("nan"))),

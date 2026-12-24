@@ -169,7 +169,31 @@ def test_run_modeling_mc_refuses_without_sigma_unless_fraction_given():
     cfg = ModelingConfig.from_dict({})
     cfg.populations = [population_from_dict({"pop_type": "size_dist", "enabled": True})]
     run = run_modeling(cfg, Q, I, None, n_mc_runs=2, seed=1)
-    assert run.mc["available"] is False and run.mc["n_ok"] is None
+    assert run.mc["available"] is False and run.mc["n_ok"] == 0
+
+
+def test_run_modeling_mc_reports_accepted_refits():
+    from pyirena.core.fit_runner import run_modeling
+    from pyirena.core.modeling import ModelingConfig, population_from_dict
+    I, e = _curve()
+    cfg = ModelingConfig.from_dict({})
+    cfg.populations = [population_from_dict({"pop_type": "size_dist", "enabled": True})]
+    run = run_modeling(cfg, Q, I, e, n_mc_runs=4, seed=1)
+    assert run.mc["n_runs"] == 4 and run.mc["n_done"] == 4
+    assert 0 <= run.mc["n_ok"] <= 4
+    assert run.mc["available"] == (run.mc["n_ok"] >= 2)
+
+
+def test_modeling_result_states_its_outcome():
+    from pyirena.core.fit_runner import run_modeling
+    from pyirena.core.modeling import ModelingConfig, population_from_dict
+    I, e = _curve()
+    cfg = ModelingConfig.from_dict({})
+    cfg.populations = [population_from_dict({"pop_type": "size_dist", "enabled": True})]
+    run = run_modeling(cfg, Q, I, e)
+    assert run.result.success is True and run.success is True
+    assert isinstance(run.result.converged, bool)
+    assert isinstance(run.result.message, str) and run.result.message
 
 
 # ── WAXS ─────────────────────────────────────────────────────────────────────
@@ -339,3 +363,36 @@ def test_simple_fit_repairs_zero_sigma_in_direct_use():
     r = m.fit(q, I2, e2)
     assert r['success']
     assert abs(r['params']['Rg'] - ref) / ref < 0.03
+
+
+# ── Success vs convergence (review finding 12) ──────────────────────────────
+
+def test_sizes_reports_not_converged_when_stopped_early():
+    """MaxEnt stopped after a few iterations must not say it converged."""
+    from pyirena.core.form_factors import build_g_matrix
+    from pyirena.core.sizes import SizesDistribution
+
+    q = np.geomspace(0.005, 0.3, 120)
+    rg = np.geomspace(10, 300, 40)
+    f = np.exp(-np.log(rg / 60) ** 2 / (2 * 0.3 ** 2))
+    I = build_g_matrix(q, rg, "sphere", 1.0) @ (0.01 * f / f.sum())
+    for max_iter, expect in ((3, False), (1000, True)):
+        s = SizesDistribution()
+        s.method, s.r_min, s.r_max, s.n_bins, s.contrast = "maxent", 10, 300, 40, 1.0
+        s.maxent_max_iter = max_iter
+        r = s.fit(q, I, 0.02 * I)
+        assert r["success"] is True
+        assert r["converged"] is expect
+        assert ("converged" in r["message"]) is expect
+
+
+def test_unified_result_carries_optimizer_verdict():
+    from pyirena.core.unified import UnifiedFitModel
+
+    q = np.geomspace(0.001, 0.3, 100)
+    I = 10 * np.exp(-(40 * q) ** 2 / 3) + 0.1
+    m = UnifiedFitModel(num_levels=1)
+    m.levels[0].G, m.levels[0].Rg = 5.0, 30.0
+    r = m.fit(q, I, 0.03 * I, max_iterations=2)
+    assert r["success"] is True            # finite: accepted
+    assert r["converged"] is False         # but the budget ran out

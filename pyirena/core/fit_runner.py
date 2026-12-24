@@ -193,8 +193,8 @@ def run_modeling(config, q, intensity, error=None, *, q_min=None, q_max=None,
     session's (API). *no_limits*, when given, applies to this fit only.
     *seed* seeds the global (DE) search and the Monte-Carlo perturbations.
     Monte-Carlo starts from the fitted config; data without uncertainties
-    are refused unless *mc_noise_fraction* is given. The core reports σ but
-    not how many refits succeeded, so ``mc['n_ok']`` is None.
+    are refused unless *mc_noise_fraction* is given. ``mc['n_ok']`` counts the
+    refits that succeeded and were used, ``mc['n_done']`` those attempted.
     """
     from pyirena.core import mc_uncertainty as mcu
     from pyirena.core.modeling import ModelingEngine
@@ -223,7 +223,6 @@ def run_modeling(config, q, intensity, error=None, *, q_min=None, q_max=None,
     if n_mc_runs:
         if data.error is None and mc_noise_fraction is None:
             run.mc = mcu.not_available(mcu.check_sigma(None, len(data.q)), n_mc_runs, 0, seed)
-            run.mc["n_ok"] = None
         else:
             dI_mc = dI if data.error is not None else \
                 np.abs(data.intensity) * float(mc_noise_fraction)
@@ -237,13 +236,15 @@ def run_modeling(config, q, intensity, error=None, *, q_min=None, q_max=None,
                     workers=mc_workers, progress_cb=progress_cb, cancel_cb=cancel_cb)
             finally:
                 cfg.no_limits = prev
+            counts = getattr(engine, "last_mc_counts", None) or {}
+            n_ok = int(counts.get("n_ok", 0))
             if stds:
-                run.mc = mcu.base_result(n_mc_runs, 0, seed)
+                run.mc = mcu.base_result(n_mc_runs, n_ok, seed)
                 run.mc["stds"] = stds
             else:
                 run.mc = mcu.not_available("fewer than 2 refits succeeded",
-                                           n_mc_runs, 0, seed)
-            run.mc["n_ok"] = None
+                                           n_mc_runs, n_ok, seed)
+            run.mc["n_done"] = int(counts.get("n_done", 0))
             run.mc["sigma_source"] = "measured" if data.error is not None else "generated"
     return run
 

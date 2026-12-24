@@ -1227,6 +1227,10 @@ class UnifiedFitModel:
         fit_succeeded = np.isfinite(self.chi_squared) and len(self.levels) > 0
         results = {
             'success': fit_succeeded,
+            # The optimiser's own verdict, kept apart from 'success' (an
+            # accepted, finite result): False when the last restart stopped
+            # at the evaluation budget. 'message' says why it stopped.
+            'converged': bool(self.fit_result.success),
             'message': self.fit_result.message,
             'chi_squared': self.chi_squared,
             'reduced_chi_squared': self.reduced_chi_squared,

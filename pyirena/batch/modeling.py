@@ -175,8 +175,13 @@ def fit_modeling(
                       f"{run.mc['reason']}.")
 
     # --- Save to HDF5 ---
+    # Only an accepted (finite) fit is written; a budget stop is still an
+    # accepted result, reported as not converged.
     out_path = None
-    if save_to_nexus and data_file.suffix.lower() in ('.h5', '.hdf5', '.nxs'):
+    if save_to_nexus and not fit_result.success:
+        log.warning("[pyirena.batch.fit_modeling] fit did not produce a finite χ²; "
+                    "nothing written to the file.")
+    elif save_to_nexus and data_file.suffix.lower() in ('.h5', '.hdf5', '.nxs'):
         try:
             # Robust fit-quality metrics over the fitted Q range.
             fq_metrics = None
@@ -203,10 +208,13 @@ def fit_modeling(
 
     chi2_str = f"χ²/dof={fit_result.reduced_chi_squared:.4g}"
     msg = f"Modeling fit complete — {chi2_str}, {len(fit_result.pop_indices)} active population(s)"
+    if not fit_result.converged:
+        msg += " (stopped at the evaluation budget, not converged)"
     log.info(f"[pyirena.batch] {msg}")
 
     return {
-        'success': True,
+        'success': bool(fit_result.success),
+        'converged': bool(fit_result.converged),
         'message': msg,
         'result': fit_result,
         'output_file': out_path,

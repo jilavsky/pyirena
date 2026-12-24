@@ -992,6 +992,7 @@ def run_fit(
     return {
         "no_limits":           bool(no_limits),
         "success":             bool(result.get("success", False)),
+        "converged":           bool(result.get("converged", True)),
         "chi_squared":         float(result.get("chi_squared", float("nan"))),
         "reduced_chi_squared": float(result.get("reduced_chi_squared", float("nan"))),
         "iterations":          int(result.get("n_iterations", 0)),
