@@ -659,6 +659,9 @@ class SimpleFitsPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             self.store_btn, self.load_setup_btn, self.import_btn, self.reset_btn,
             self.unc_btn,
         ])
+        # Open / drag-and-drop stay off while a job runs, and a job that
+        # finishes after new data arrived is dropped (review #26).
+        self._jobs.add_lock(self.data_loader)
         self.load_state()
 
     # ── UI construction ───────────────────────────────────────────────────────
@@ -1383,6 +1386,11 @@ class SimpleFitsPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
     def set_data(self, q, intensity, error=None, label='Data',
                  filepath=None, is_nxcansas=False, slit_length=0.0, is_slit_smeared=False):
         """Load SAS data into the panel and plot it."""
+        # New data: a fit or MC still running on the previous data must not
+        # land here (review #26).
+        jobs = getattr(self, '_jobs', None)
+        if jobs is not None:
+            jobs.invalidate()
         self.data = {
             'Q': np.asarray(q, dtype=float),
             'Intensity': np.asarray(intensity, dtype=float),

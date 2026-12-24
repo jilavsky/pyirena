@@ -629,6 +629,9 @@ class CarbonFitPanel(SeriesHostMixin, QWidget):
             self.tabs, self.graph_btn, self.fit_btn, self.mc_btn, self.save_btn,
             self.load_setup_btn, self.import_btn, self.revert_btn, self.reset_btn,
         ])
+        # Open / drag-and-drop stay off while a job runs, and a job that
+        # finishes after new data arrived is dropped (review #26).
+        self._jobs.add_lock(self.data_loader)
         self.load_state()
         self._refresh_all()
 
@@ -1545,6 +1548,11 @@ class CarbonFitPanel(SeriesHostMixin, QWidget):
             label: Legend label.
             filepath: HDF5 file results will be written back into.
         """
+        # New data: a fit or MC still running on the previous data must not
+        # land here (review #26).
+        jobs = getattr(self, '_jobs', None)
+        if jobs is not None:
+            jobs.invalidate()
         q = np.asarray(q, dtype=float)
         I = np.asarray(I, dtype=float)
         dI = np.asarray(dI, dtype=float) if dI is not None else None

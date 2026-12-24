@@ -41,6 +41,13 @@ Usage in a panel::
 
 ``wait()`` blocks until the job is done and its callbacks have run — for
 tests and for code that genuinely needs the result before going on.
+
+**New data while a job runs.** A panel calls :meth:`FitJobRunner.invalidate`
+whenever its data change (every ``set_data``). A job started before that is
+stale: its result belongs to the previous file, so ``on_done`` is not called
+(``on_stale`` is, when given). Panels also put their data-loader row in the
+lock list, so Open and drag-and-drop are off while a job runs; ``invalidate``
+covers the paths that push data in directly, such as the Data Selector.
 """
 
 from __future__ import annotations
@@ -56,6 +63,21 @@ log = logging.getLogger(__name__)
 
 #: Button role for the button of a running, cancellable job (red "Cancel").
 _CANCEL_ROLE = "stop"
+
+_STALE_MESSAGE = ("The fit started on the previous data finished after new data "
+                  "were loaded; its result was discarded. Fit again.")
+
+
+def _tell_panel(panel, message: str) -> None:
+    """Show *message* on a panel's status line, whichever API it has."""
+    for name in ("_set_status", "set_status"):
+        fn = getattr(panel, name, None)
+        if callable(fn):
+            fn(message)
+            return
+    label = getattr(panel, "status_label", None) or getattr(panel, "_status", None)
+    if label is not None and hasattr(label, "setText"):
+        label.setText(message)
 
 
 class FitWorker(QThread):
@@ -113,7 +135,12 @@ class FitJobRunner(QObject):
         self._on_done = None
         self._on_error = None
         self._on_progress = None
+        self._on_stale = None
         self._pending = False           # callbacks not yet delivered
+        # Bumped by invalidate() when the panel's data change; a job whose
+        # start generation differs when it finishes is stale.
+        self._generation = 0
+        self._job_generation = 0
 
     # ── state ────────────────────────────────────────────────────────────
 
@@ -131,11 +158,21 @@ class FitJobRunner(QObject):
         """Register more widgets to disable while a job runs."""
         self._lock.extend(w for w in widgets if w is not None)
 
+    def invalidate(self) -> None:
+        """The panel's data changed: a running job's result must be dropped."""
+        self._generation += 1
+
+    @property
+    def generation(self) -> int:
+        """Data generation; changes on every :meth:`invalidate`."""
+        return self._generation
+
     # ── control ──────────────────────────────────────────────────────────
 
     def start(self, job: Callable, on_done: Callable, *, on_error: Optional[Callable] = None,
               on_progress: Optional[Callable] = None, button=None,
-              cancellable: bool = False, busy_text: Optional[str] = None) -> bool:
+              cancellable: bool = False, busy_text: Optional[str] = None,
+              on_stale: Optional[Callable] = None) -> bool:
         """Start *job* in the background. Returns False if a job is already running.
 
         Args:
@@ -149,10 +186,15 @@ class FitJobRunner(QObject):
             cancellable: Turn *button* into a Cancel button while the job runs.
             busy_text: Label for *button* while running (default "Cancel" when
                 cancellable, otherwise the label is kept and the button disabled).
+            on_stale: ``on_stale()`` on the GUI thread instead of *on_done* /
+                *on_error* when the data changed while the job ran (see
+                :meth:`invalidate`). Default: log it.
         """
         if self._pending:
             return False
         self._on_done, self._on_error, self._on_progress = on_done, on_error, on_progress
+        self._on_stale = on_stale
+        self._job_generation = self._generation
         self._button = button
         self._set_locked(True)
         if button is not None:
@@ -242,9 +284,25 @@ class FitJobRunner(QObject):
         if self._on_progress is not None:
             self._on_progress(done, total)
 
+    def _stale(self) -> bool:
+        """True (and the stale callback run) when the data changed mid-job."""
+        if self._job_generation == self._generation:
+            return False
+        log.info("Background job finished after the data changed; result dropped.")
+        try:
+            if self._on_stale is not None:
+                self._on_stale()
+            else:
+                _tell_panel(self.parent(), _STALE_MESSAGE)
+        except Exception:
+            log.exception("Stale-job callback failed")
+        return True
+
     @Slot(object)
     def _deliver_success(self, result) -> None:
         self._release()
+        if self._stale():
+            return
         if self._on_done is not None:
             try:
                 self._on_done(result)
@@ -254,6 +312,8 @@ class FitJobRunner(QObject):
     @Slot(str)
     def _deliver_failure(self, message: str) -> None:
         self._release()
+        if self._stale():
+            return
         if self._on_error is not None:
             self._on_error(message)
         else:

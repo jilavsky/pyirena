@@ -130,10 +130,17 @@ class SeriesWalker(QObject):
                 instead of pausing the run.
 
         Returns:
-            False when a run is already in progress or *paths* is empty.
+            False when a run is already in progress, *paths* is empty, or the
+            tool's own fit / Monte Carlo is still running — loading a file
+            then would let that job's result land on the new file (#26).
         """
         if self._busy or not paths:
             return False
+        try:
+            if self._host.series_fit_busy():
+                return False
+        except Exception:
+            log.debug("series_fit_busy check failed", exc_info=True)
         if action not in ACTIONS:
             raise ValueError(f"unknown action {action!r}; use one of {ACTIONS}")
         self._queue = [str(p) for p in paths]

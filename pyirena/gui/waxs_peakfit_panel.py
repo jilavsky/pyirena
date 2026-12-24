@@ -1230,6 +1230,9 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
             self._fit_btn, self._find_btn, self._graph_btn,
             self._fix_limits_btn, self._revert_btn,
         ])
+        # Open / drag-and-drop stay off while a job runs, and a job that
+        # finishes after new data arrived is dropped (review #26).
+        self._jobs.add_lock(self.data_loader)
 
         # ── Apply saved state ─────────────────────────────────────────────
         self.load_state()
@@ -2683,6 +2686,11 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
         is_nxcansas: bool = False,
     ):
         """Load data into the panel and display it."""
+        # New data: a fit or MC still running on the previous data must not
+        # land here (review #26).
+        jobs = getattr(self, '_jobs', None)
+        if jobs is not None:
+            jobs.invalidate()
         self._q  = np.asarray(q,  float)
         self._I  = np.asarray(I,  float)
         self._dI = np.asarray(dI, float) if dI is not None else None

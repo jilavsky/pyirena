@@ -2071,6 +2071,9 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
 
         self.init_ui()
         self._jobs = FitJobRunner(self, lock=self._job_locked_widgets())
+        # Open / drag-and-drop stay off while a job runs, and a job that
+        # finishes after new data arrived is dropped (review #26).
+        self._jobs.add_lock(self.data_loader)
         self.load_state()
 
     def _job_locked_widgets(self) -> list:
@@ -2650,6 +2653,11 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         smearing is enabled automatically (SasView-style); the user can override
         via the "Slit smeared data" checkbox and the slit-length field.
         """
+        # New data: a fit or MC still running on the previous data must not
+        # land here (review #26).
+        jobs = getattr(self, '_jobs', None)
+        if jobs is not None:
+            jobs.invalidate()
         self.data = {
             'Q': q,
             'Intensity': intensity,

@@ -522,6 +522,16 @@ class SeriesDrawer(QWidget):
     def _run(self, names: List[str], batch: bool) -> None:
         if not names or self._walker.busy:
             return
+        # The tool's own fit or Monte Carlo is still running: loading another
+        # file now would let that job's result land on the new file (#26).
+        try:
+            panel_busy = bool(self._panel.series_fit_busy())
+        except Exception:
+            panel_busy = False
+        if panel_busy:
+            self.status_label.setText(
+                "The tool is still fitting — wait for it (or cancel it) first.")
+            return
         self._run_is_batch = batch
         self._walker.run(
             [self._path(n) for n in names], self.current_action(),

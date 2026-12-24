@@ -936,6 +936,9 @@ class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             self.import_params_button, self.reset_button,
             self.uncertainty_button, self.results_to_graph_button,
         ])
+        # Open / drag-and-drop stay off while a job runs, and a job that
+        # finishes after new data arrived is dropped (review #26).
+        self._jobs.add_lock(self.data_loader)
         self.load_state()
 
     # ── UI construction ──────────────────────────────────────────────────────
@@ -1930,6 +1933,11 @@ class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
     def set_data(self, q, intensity, error=None, label='Data', filepath=None,
                  is_nxcansas=False, slit_length=0.0, is_slit_smeared=False):
         """Set the SAS data to be fitted."""
+        # New data: a fit or MC still running on the previous data must not
+        # land here (review #26).
+        jobs = getattr(self, '_jobs', None)
+        if jobs is not None:
+            jobs.invalidate()
         self.data = {
             'Q': q,
             'Intensity': intensity,

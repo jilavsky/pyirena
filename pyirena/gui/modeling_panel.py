@@ -2352,6 +2352,10 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         self._file_path: Optional[Path] = None
         self._last_result: Optional[ModelingResult] = None
         self._fit_pending = False     # fit started, result not yet delivered
+        # Bumped on every set_data; a fit/MC that finishes under a different
+        # generation ran on the previous data and is discarded (review #26).
+        self._data_generation = 0
+        self._job_generation = 0
 
         self._engine = ModelingEngine()
         self._state = StateManager()
@@ -3144,6 +3148,7 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         self._data_q = q
         self._data_I = I
         self._data_dI = dI
+        self._data_generation += 1
 
         # New data invalidate the previous fit. Without this, Store in File
         # after loading another file wrote the previous file's result (its
@@ -3192,7 +3197,8 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
     # ── Series drawer hooks (see gui/series/host.py) ─────────────────────────
 
     def series_fit_busy(self) -> bool:
-        return bool(self._fit_pending)
+        mc_running = self._mc_worker is not None and self._mc_worker.isRunning()
+        return bool(self._fit_pending or mc_running)
 
     def series_has_data(self) -> bool:
         return self._data_q is not None
@@ -3409,7 +3415,25 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         self._fit_worker.finished.connect(self._on_fit_done)
         self._fit_worker.error.connect(self._on_fit_error)
         self._fit_pending = True
+        self._start_job()
         self._fit_worker.start()
+
+    # ── Background-job bookkeeping (review #26) ──────────────────────────────
+
+    def _start_job(self) -> None:
+        """A fit or MC starts: no new file may be loaded until it ends."""
+        self._job_generation = self._data_generation
+        self.data_loader.setEnabled(False)
+
+    def _end_job(self) -> bool:
+        """A fit or MC ended. Returns False when it ran on the previous data."""
+        self.data_loader.setEnabled(True)
+        if self._job_generation == self._data_generation:
+            return True
+        self.graph.set_status(
+            'The job started on the previous data finished after new data were '
+            'loaded; its result was discarded. Fit again.', 'warning')
+        return False
 
     def _restore_fit_button(self):
         """Restore the Fit button to its normal appearance after fitting/cancel."""
@@ -3419,6 +3443,10 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
     def _on_fit_done(self, result):
         self._fit_pending = False
         self._restore_fit_button()
+        if not self._end_job():
+            self.btn_fit.setEnabled(True)
+            self.btn_graph.setEnabled(True)
+            return
         self._last_result = result
 
         try:
@@ -3499,6 +3527,10 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
     def _on_fit_error(self, msg: str):
         self._fit_pending = False
         self._restore_fit_button()
+        if not self._end_job():
+            self.btn_fit.setEnabled(True)
+            self.btn_graph.setEnabled(True)
+            return
         self.graph.set_status(f'Fit error: {msg}', 'error')
         self.btn_fit.setEnabled(True)
         self.btn_graph.setEnabled(True)
@@ -3552,6 +3584,7 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         self._mc_worker.progress.connect(self._on_mc_progress)
         self._mc_worker.finished.connect(self._on_mc_done)
         self._mc_worker.error.connect(self._on_mc_error)
+        self._start_job()
         self._mc_worker.start()
 
     def _restore_mc_button(self):
@@ -3567,6 +3600,11 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         self.graph.set_status(f'MC uncertainty — {done} / {total} passes …', 'working')
 
     def _on_mc_done(self, stds: dict):
+        if not self._end_job():
+            self._restore_mc_button()
+            self.btn_mc.setEnabled(self._last_result is not None)
+            self.btn_fit.setEnabled(True)
+            return
         if self._last_result is not None:
             self._last_result.params_std = stds
 
@@ -3597,6 +3635,11 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             )
 
     def _on_mc_error(self, msg: str):
+        if not self._end_job():
+            self._restore_mc_button()
+            self.btn_mc.setEnabled(self._last_result is not None)
+            self.btn_fit.setEnabled(True)
+            return
         self.graph.set_status(f'MC error: {msg}', 'error')
         self._restore_mc_button()
         self.btn_fit.setEnabled(True)
