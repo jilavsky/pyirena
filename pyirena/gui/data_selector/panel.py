@@ -84,10 +84,34 @@ from pyirena.gui.theme import apply_theme, set_button_role
 from pyirena.gui.unified_fit import UnifiedFitPanel
 from pyirena.gui.window_state import install_window_state, reset_window_if_shift
 from pyirena.io.hdf5 import readGenericNXcanSAS
+from pyirena.io.nxcansas_modeling import POPULATION_RESULT_PARAMS as _POP_PARAMS
 from pyirena.io.nxcansas_unified import load_unified_fit_results
 from pyirena.io.text_import import ensure_nxcansas_sibling
 from pyirena.state import StateManager
 from pyirena.version_check import is_newer, should_check_now
+
+#: Column prefixes for the population types whose parameter names recur.
+_POP_COL_PREFIX = {'guinier_porod': 'gp_', 'mass_fractal': 'mf_', 'surface_fractal': 'sf2_'}
+_PREFIXED_POP_TYPES = ('guinier_porod', 'mass_fractal', 'surface_fractal')
+
+
+def _enabled_pops(mod: dict) -> list:
+    """Populations stored in a Modeling result (only active ones are saved)."""
+    return [p for p in (mod or {}).get('populations', []) if p.get('enabled', True)]
+
+
+def _mod_pop_index(pop: dict, position: int) -> int:
+    """The population's own 1-based index (``population_index``).
+
+    Files store only active populations, each with its true index; a fit with
+    populations 1 and 3 must put population 3 under the P3 columns. Falls back
+    to the 1-based position for a file that lacks the attribute.
+    """
+    try:
+        idx = int(pop.get('population_index') or 0)
+    except (TypeError, ValueError):
+        idx = 0
+    return idx if idx > 0 else position + 1
 
 
 class DataSelectorPanel(QWidget):
@@ -1036,6 +1060,10 @@ class DataSelectorPanel(QWidget):
             item.setHidden(not matches)
             if matches:
                 visible_count += 1
+            elif item.isSelected():
+                # A file the user cannot see must not stay selected: every
+                # action (plot, tabulate, batch fit, …) would act on it.
+                item.setSelected(False)
 
         self.status_label.setText(f"Showing {visible_count} of {self.file_list.count()} files")
 
@@ -1097,9 +1125,24 @@ class DataSelectorPanel(QWidget):
         except Exception:
             log.debug("suppressed exception", exc_info=True)
 
+    def visible_selection(self) -> list:
+        """The selected files the user can see, in display (list) order.
+
+        The one source every action uses — Plot, Tabulate, Report, export,
+        the tool launchers and batch fits — so they agree on *which* files
+        and in *what order*. ``selectedItems()`` returns click order and can
+        include rows the filter hides; both used to leak into results.
+        """
+        items = []
+        for i in range(self.file_list.count()):
+            item = self.file_list.item(i)
+            if item.isSelected() and not item.isHidden():
+                items.append(item)
+        return items
+
     def update_plot_button_state(self):
         """Enable or disable buttons based on file selection."""
-        has_selection = len(self.file_list.selectedItems()) > 0
+        has_selection = len(self.visible_selection()) > 0
         self.plot_button.setEnabled(has_selection)
         self.report_button.setEnabled(has_selection)
         self.tabulate_button.setEnabled(has_selection)
@@ -1121,7 +1164,7 @@ class DataSelectorPanel(QWidget):
 
     def plot_selected_files(self):
         """Plot the selected files according to the Data / Unified Fit checkboxes."""
-        selected_items = self.file_list.selectedItems()
+        selected_items = self.visible_selection()
 
         if not selected_items:
             QMessageBox.warning(
@@ -1283,7 +1326,7 @@ class DataSelectorPanel(QWidget):
           - 'Size Dist.'  → size distribution results (HDF5 only)
         Multiple checkboxes can be active simultaneously.
         """
-        selected_items = self.file_list.selectedItems()
+        selected_items = self.visible_selection()
         if not selected_items:
             QMessageBox.warning(self, "No Selection", "Please select files to report.")
             return
@@ -1446,7 +1489,7 @@ class DataSelectorPanel(QWidget):
 
         The table can be saved as a CSV file from within the result window.
         """
-        selected_items = self.file_list.selectedItems()
+        selected_items = self.visible_selection()
         if not selected_items:
             QMessageBox.warning(self, "No Selection", "Please select files to tabulate.")
             return
@@ -1530,10 +1573,12 @@ class DataSelectorPanel(QWidget):
                     try:
                         from pyirena.io.nxcansas_modeling import load_modeling_results
                         mod = load_modeling_results(Path(fp))
-                        n_enabled = sum(
-                            1 for p in mod.get('populations', []) if p.get('enabled', True)
-                        )
-                        max_mod_pops = max(max_mod_pops, n_enabled)
+                        # Column groups are numbered by the population's own
+                        # index (as the Data Explorer selects them), so the
+                        # width is the highest index present, not the count.
+                        _idx = [_mod_pop_index(p, j) for j, p in
+                                enumerate(_enabled_pops(mod))]
+                        max_mod_pops = max([max_mod_pops, *_idx])
                     except Exception:
                         log.debug("suppressed exception", exc_info=True)
                 if show_saxs_morph:
@@ -1628,11 +1673,15 @@ class DataSelectorPanel(QWidget):
             + [f'ff_{k}' for k in _mod_ff_keys]
             + ['structure_factor']
             + [f'sf_{k}' for k in _mod_sf_keys]
-            + ['vol_fraction', 'mean_r', 'r_total_mean',
-               # unified_level
-               'G', 'Rg', 'B', 'P', 'RgCO', 'ETA', 'PACK',
-               # diffraction_peak
-               'peak_type', 'position', 'amplitude', 'width', 'eta_voigt']
+            + ['vol_fraction', 'mean_r', 'r_total_mean']
+            # unified_level (bare names, as before)
+            + list(_POP_PARAMS['unified_level'])
+            # diffraction_peak
+            + ['peak_type'] + list(_POP_PARAMS['diffraction_peak'])
+            # guinier_porod / mass_fractal / surface_fractal, prefixed
+            # because several names (G, P, RgCO, Ksi, Contrast) recur.
+            + [f'{_POP_COL_PREFIX[t]}{n}' for t in _PREFIXED_POP_TYPES
+               for n in _POP_PARAMS[t]]
         )
         if show_modeling:
             headers += ['MOD_chi2', 'MOD_background', 'MOD_q_min', 'MOD_q_max', 'MOD_n_pops']
@@ -1808,8 +1857,8 @@ class DataSelectorPanel(QWidget):
 
             if show_modeling:
                 if mod is not None:
-                    pops = [p for p in mod.get('populations', [])
-                            if p.get('enabled', True)]
+                    pops = _enabled_pops(mod)
+                    by_index = {_mod_pop_index(p, j): p for j, p in enumerate(pops)}
                     row += [
                         _fmt(mod.get('chi_squared')),
                         _fmt(mod.get('background')),
@@ -1817,9 +1866,9 @@ class DataSelectorPanel(QWidget):
                         _fmt(mod.get('q_max')),
                         len(pops),
                     ]
-                    for k in range(max_mod_pops):
-                        if k < len(pops):
-                            pop = pops[k]
+                    for k in range(1, max_mod_pops + 1):
+                        if k in by_index:
+                            pop = by_index[k]
                             pt      = pop.get('pop_type', 'size_dist')
                             derived = pop.get('derived', {})
                             # All params are flat keys on pop dict
@@ -1843,21 +1892,15 @@ class DataSelectorPanel(QWidget):
                                 _fmt(derived.get('volume_fraction')),
                                 _fmt(derived.get('vol_mean_r')),
                                 _fmt(derived.get('r_total_mean')),
-                                # unified_level
-                                _fmt(pop.get('G')),
-                                _fmt(pop.get('Rg')),
-                                _fmt(pop.get('B')),
-                                _fmt(pop.get('P')),
-                                _fmt(pop.get('RgCO')),
-                                _fmt(pop.get('ETA')),
-                                _fmt(pop.get('PACK')),
-                                # diffraction_peak
-                                pop.get('peak_type'),
-                                _fmt(pop.get('position')),
-                                _fmt(pop.get('amplitude')),
-                                _fmt(pop.get('width')),
-                                _fmt(pop.get('eta_voigt')),
                             ]
+                            # unified_level: bare names, only for that type
+                            row += [_fmt(pop.get(n)) if pt == 'unified_level' else None
+                                    for n in _POP_PARAMS['unified_level']]
+                            row += [pop.get('peak_type')]
+                            row += [_fmt(pop.get(n)) for n in _POP_PARAMS['diffraction_peak']]
+                            for t in _PREFIXED_POP_TYPES:
+                                row += [_fmt(pop.get(n)) if pt == t else None
+                                        for n in _POP_PARAMS[t]]
                         else:
                             row += [None] * len(_mod_pop_cols)
                 else:
@@ -1951,7 +1994,7 @@ class DataSelectorPanel(QWidget):
         — that condition usually means the reduction never produced
         desmeared data, which is a problem with the file itself.
         """
-        selected_items = self.file_list.selectedItems()
+        selected_items = self.visible_selection()
         if not selected_items:
             QMessageBox.warning(self, "No Selection",
                                 "Please select files to export.")
@@ -2083,7 +2126,7 @@ class DataSelectorPanel(QWidget):
 
     def launch_unified_fit(self):
         """Launch the Unified Fit model panel with selected data."""
-        selected_items = self.file_list.selectedItems()
+        selected_items = self.visible_selection()
 
         if not selected_items:
             QMessageBox.warning(
@@ -2124,7 +2167,7 @@ class DataSelectorPanel(QWidget):
 
     def launch_sizes_fit(self):
         """Launch the Size Distribution fitting panel with selected data."""
-        selected_items = self.file_list.selectedItems()
+        selected_items = self.visible_selection()
 
         if not selected_items:
             QMessageBox.warning(
@@ -2166,7 +2209,7 @@ class DataSelectorPanel(QWidget):
     def launch_modeling(self):
         """Launch the Modeling panel with the first selected file."""
         from pyirena.gui.modeling_panel import ModelingPanel
-        selected_items = self.file_list.selectedItems()
+        selected_items = self.visible_selection()
 
         if not selected_items:
             QMessageBox.warning(
@@ -2222,7 +2265,7 @@ class DataSelectorPanel(QWidget):
     def launch_simple_fits(self):
         """Launch the Simple Fits panel with the first selected file."""
         from pyirena.gui.simple_fits_panel import SimpleFitsPanel
-        selected_items = self.file_list.selectedItems()
+        selected_items = self.visible_selection()
 
         if not selected_items:
             QMessageBox.warning(
@@ -2269,7 +2312,7 @@ class DataSelectorPanel(QWidget):
         """Open the WAXS Peak Fit panel with the first selected file."""
         from pyirena.gui.waxs_peakfit_panel import WAXSPeakFitPanel
 
-        selected_items = self.file_list.selectedItems()
+        selected_items = self.visible_selection()
         if not selected_items:
             QMessageBox.warning(
                 self, "No Selection",
@@ -2313,7 +2356,7 @@ class DataSelectorPanel(QWidget):
         """Open the Carbon model panel with the first selected file."""
         from pyirena.gui.carbon_fit_panel import CarbonFitPanel
 
-        selected_items = self.file_list.selectedItems()
+        selected_items = self.visible_selection()
         if not selected_items:
             QMessageBox.warning(
                 self, "No Selection",
@@ -2357,7 +2400,7 @@ class DataSelectorPanel(QWidget):
         """Open the SAXS Morph (3D voxelgram) panel with the first selected file."""
         from pyirena.gui.saxs_morph_panel import SaxsMorphPanel
 
-        selected_items = self.file_list.selectedItems()
+        selected_items = self.visible_selection()
         if not selected_items:
             QMessageBox.warning(
                 self, "No Selection",
@@ -2796,7 +2839,7 @@ class DataSelectorPanel(QWidget):
             )
             return
 
-        selected_items = self.file_list.selectedItems()
+        selected_items = self.visible_selection()
         if not selected_items:
             QMessageBox.warning(
                 self, "No Selection", "Please select one or more files to fit."

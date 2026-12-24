@@ -32,6 +32,18 @@ from pyirena.io.h5open import open_h5
 
 log = logging.getLogger(__name__)
 
+#: Scalar parameters stored for each non-size-distribution population type,
+#: in file order. The loader and the Data Selector's Tabulate Results read
+#: this one list, so a parameter added to a type cannot be dropped by one of
+#: them (Tabulate had no columns at all for the last three types).
+POPULATION_RESULT_PARAMS = {
+    'unified_level':    ['G', 'Rg', 'B', 'P', 'RgCO', 'ETA', 'PACK'],
+    'diffraction_peak': ['position', 'amplitude', 'width', 'eta_voigt'],
+    'guinier_porod':    ['G', 'Rg1', 's1', 'P', 'Rg2', 's2', 'RgCO', 'ETA', 'PACK'],
+    'mass_fractal':     ['Phi', 'Radius', 'Beta', 'Dv', 'Ksi', 'Eta', 'Contrast'],
+    'surface_fractal':  ['Surface', 'Ds', 'Ksi', 'Contrast', 'Qc', 'QcWidth'],
+}
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Save
@@ -361,26 +373,26 @@ def load_modeling_results(
             }
 
             if pop_type == 'unified_level':
-                for pn in ['G', 'Rg', 'B', 'P', 'RgCO', 'ETA', 'PACK']:
+                for pn in POPULATION_RESULT_PARAMS['unified_level']:
                     pop_dict[pn] = float(pg[pn][()]) if pn in pg else None
                 pop_dict['correlations'] = bool(pg['correlations'][()]) if 'correlations' in pg else False
 
             elif pop_type == 'diffraction_peak':
                 pop_dict['peak_type'] = pg.attrs.get('peak_type', 'gaussian')
-                for pn in ['position', 'amplitude', 'width', 'eta_voigt']:
+                for pn in POPULATION_RESULT_PARAMS['diffraction_peak']:
                     pop_dict[pn] = float(pg[pn][()]) if pn in pg else None
 
             elif pop_type == 'guinier_porod':
-                for pn in ['G', 'Rg1', 's1', 'P', 'Rg2', 's2', 'RgCO', 'ETA', 'PACK']:
+                for pn in POPULATION_RESULT_PARAMS['guinier_porod']:
                     pop_dict[pn] = float(pg[pn][()]) if pn in pg else None
                 pop_dict['correlations'] = bool(pg['correlations'][()]) if 'correlations' in pg else False
 
             elif pop_type == 'mass_fractal':
-                for pn in ['Phi', 'Radius', 'Beta', 'Dv', 'Ksi', 'Eta', 'Contrast']:
+                for pn in POPULATION_RESULT_PARAMS['mass_fractal']:
                     pop_dict[pn] = float(pg[pn][()]) if pn in pg else None
 
             elif pop_type == 'surface_fractal':
-                for pn in ['Surface', 'Ds', 'Ksi', 'Contrast', 'Qc', 'QcWidth']:
+                for pn in POPULATION_RESULT_PARAMS['surface_fractal']:
                     pop_dict[pn] = float(pg[pn][()]) if pn in pg else None
                 pop_dict['use_porod_transition'] = bool(pg['use_porod_transition'][()]) if 'use_porod_transition' in pg else False
 

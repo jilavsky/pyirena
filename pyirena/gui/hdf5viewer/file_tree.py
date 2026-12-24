@@ -198,12 +198,26 @@ class FileTreeWidget(QWidget):
             self.open_dropped_paths(paths)
 
     def get_selected_paths(self) -> list[str]:
-        """Return absolute paths of all currently selected file items."""
-        paths = []
-        for item in self._tree.selectedItems():
-            path = item.data(0, _PATH_ROLE)
-            if path:
-                paths.append(str(path))
+        """Absolute paths of the selected files the user can see, in display order.
+
+        Walks the tree top to bottom, so every consumer (plots, the "File
+        order" X axis, CSV export) gets the order shown on screen rather than
+        the order the files were clicked, and never a file the filter hides.
+        """
+        paths: list[str] = []
+
+        def walk(parent: QTreeWidgetItem) -> None:
+            for i in range(parent.childCount()):
+                child = parent.child(i)
+                if child.isHidden():
+                    continue
+                path = child.data(0, _PATH_ROLE)
+                if path is None:
+                    walk(child)
+                elif child.isSelected():
+                    paths.append(str(path))
+
+        walk(self._tree.invisibleRootItem())
         return paths
 
     def set_sort_index(self, idx: int) -> None:
@@ -367,6 +381,10 @@ class FileTreeWidget(QWidget):
                 # File item
                 visible = flt(child.text(0))
                 child.setHidden(not visible)
+                if not visible and child.isSelected():
+                    # A hidden file must not stay selected: plots, exports
+                    # and trends would include a file the user cannot see.
+                    child.setSelected(False)
                 any_visible |= visible
         return any_visible
 
