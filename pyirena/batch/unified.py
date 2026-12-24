@@ -31,9 +31,6 @@ from pyirena.batch._common import _load_config, _load_data
 from pyirena.core.tool_config import (  # noqa: E402,F401
     flatten_level_config as _flatten_level_config,
 )
-from pyirena.core.tool_config import (  # noqa: E402
-    is_panel_level,
-)
 from pyirena.core.tool_config import (  # noqa: F401 - re-exported by pyirena.batch
     unified_model_from_config as _state_to_model,
 )
@@ -78,44 +75,24 @@ def _mc_uncertainty_unified(
         noise_sigma=generated_noise_sigma(intensity_fit, error_fit))
 
 
-def _build_setup_state(unified_state: Dict, fit_result: Dict) -> Dict:
-    """Build a GUI-compatible setup_state from the config + fitted parameter values.
+def _build_setup_state(unified_state: Dict, model: UnifiedFitModel,
+                       fit_q_min: Optional[float] = None,
+                       fit_q_max: Optional[float] = None) -> Dict:
+    """The setup to embed with a batch fit: the fitted model, canonical.
 
-    Starts from the original config state (which carries fit flags, bounds, links,
-    cursor positions, etc.) and overwrites the parameter values with the fitted ones
-    so that "Load Setup from File" in the GUI restores the fitted — not initial — values.
+    Built by :func:`pyirena.core.unified.unified_setup_state`, the builder the
+    control API uses too: fitted values with the flags, bounds and links they
+    were fitted with, the fit range, and the ``no_limits`` option the fit ran
+    with. It used to patch the fitted values into the incoming config in
+    whichever dialect it arrived in, which carried over stale fields and
+    could not record what the fit actually did. GUI-only switches in the
+    incoming state are kept.
     """
-    import copy
-    state = copy.deepcopy(unified_state)
-
-    # The values are written back in whichever dialect the config arrived in.
-    # Mixing them — a core-dialect state that grows a 'RgCutoff' key, or a
-    # bare background replaced by a {'value', 'fit'} block — produces a state
-    # that neither reader handles whole, and quietly drops 'fit_background'.
-    for i, lv in enumerate(fit_result.get('levels', [])):
-        if i >= len(state.get('levels', [])):
-            break
-        ls = state['levels'][i]
-        for param, fitted_val in [('G', lv.G), ('Rg', lv.Rg), ('B', lv.B),
-                                   ('P', lv.P), ('ETA', lv.ETA), ('PACK', lv.PACK)]:
-            entry = ls.get(param)
-            if isinstance(entry, dict):
-                entry['value'] = float(fitted_val)
-            else:
-                ls[param] = float(fitted_val)
-        if is_panel_level(ls):
-            ls['RgCutoff'] = float(lv.RgCO)
-        else:
-            ls['RgCO'] = float(lv.RgCO)
-
-    bg_val = fit_result.get('background', 0.0)
-    bg = state.get('background')
-    if isinstance(bg, dict):
-        bg['value'] = float(bg_val)
-    else:
-        state['background'] = float(bg_val)
-
-    return state
+    from pyirena.core.unified import unified_setup_state
+    return unified_setup_state(
+        model, fit_q_min, fit_q_max,
+        no_limits=bool(unified_state.get('no_limits', False)),
+        panel_options=unified_state)
 
 
 def _save_to_nexus(data: Dict, model: UnifiedFitModel,
@@ -133,22 +110,9 @@ def _save_to_nexus(data: Dict, model: UnifiedFitModel,
     is_nxcansas = data.get('is_nxcansas', False)
     output_path = get_output_filepath(source_path, is_nxcansas)
 
-    # Build level dicts expected by save_unified_fit_results
-    levels = []
-    for lv in fit_result['levels']:
-        level_dict = {
-            'G': lv.G, 'Rg': lv.Rg, 'B': lv.B, 'P': lv.P,
-            'RgCutoff': lv.RgCO, 'ETA': lv.ETA, 'PACK': lv.PACK,
-            'correlated': lv.correlations,
-        }
-        invariant, sv = _compute_invariant_sv(
-            lv.G, lv.Rg, lv.B, lv.P, lv.RgCO, lv.ETA, lv.PACK, lv.correlations
-        )
-        if invariant is not None:
-            level_dict['Invariant'] = invariant
-        if sv is not None:
-            level_dict['Sv'] = sv
-        levels.append(level_dict)
+    # The frozen result fields, the same mapping the control API uses.
+    from pyirena.io.nxcansas_unified import unified_level_result_fields
+    levels = [unified_level_result_fields(lv) for lv in fit_result['levels']]
 
     # When slit smearing is active, the curve that matches the data (and is
     # stored as intensity_model) is the SMEARED model; the ideal (pinhole) model
@@ -410,7 +374,8 @@ def fit_unified(
         log.warning("[pyirena.batch] fit did not succeed; nothing written to the file.")
     elif save_to_nexus:
         try:
-            setup_state = _build_setup_state(unified_state, fit_result)
+            setup_state = _build_setup_state(unified_state, model,
+                                             setup.fit_q_min, setup.fit_q_max)
             output_path = _save_to_nexus(
                 data, model, fit_result, num_levels,
                 uncertainties=uncertainties, setup_state=setup_state,

@@ -1815,8 +1815,17 @@ class PopulationTab(QWidget):
         return d
 
     def from_full_dict(self, d: dict):
-        """Restore all three panels from a state dict (used by _load_state)."""
+        """Restore all three panels from a state dict (used by _load_state).
+
+        Reads both dialects: the panel's own (type blocks ``uf``/``peak``/…)
+        and the core one (``population.to_dict()``, the active type's fields
+        flat), which batch and the control API embed with the fitted values.
+        """
         pt = d.get('pop_type', 'size_dist')
+        block_key = POPULATION_PANEL_BLOCKS.get(pt)
+        if block_key and not isinstance(d.get(block_key), dict):
+            # Core dialect: the block uses the same field names, flat.
+            d = {**d, block_key: d}
         self._building = True
         try:
             enabled = d.get('enabled', self.pop_index == 0)

@@ -1111,7 +1111,8 @@ def save_modeling_fit(session_id: str, output_path: Optional[str] = None) -> dic
         return save_error
 
     try:
-        save_modeling_results(target, s.last_fit_result)
+        save_modeling_results(target, s.last_fit_result,
+                              setup_state=s.last_fit_result.config.to_dict())
     except Exception as exc:
         return make_error(
             f"Could not save results: {exc}",

@@ -192,8 +192,11 @@ def fit_modeling(
                 log.warning("[pyirena.batch.fit_modeling] Fit-quality metrics not "
                             "computed; saving without them.", exc_info=True)
                 fq_metrics = None
+            # The fitted setup (values the fit ended at, the range and
+            # options it ran with), not the input section, so Load Setup and
+            # a replay start from the result.
             save_modeling_results(data_file, fit_result, fit_quality=fq_metrics,
-                                  setup_state=mod_cfg)
+                                  setup_state=fit_result.config.to_dict())
             out_path = data_file
         except Exception:
             log.error(f"[pyirena.batch.fit_modeling] Save error:\n{traceback.format_exc()}")

@@ -200,6 +200,34 @@ def _write_meta_items(group: 'h5py.Group', items: Dict) -> None:
             group.create_dataset(safe_key, data=str(val))
 
 
+def unified_level_result_fields(level) -> Dict:
+    """The frozen result fields of one fitted level, as every writer stores them.
+
+    Names are the saved-result names users and tables know (``RgCutoff``,
+    not the model's ``RgCO``; ``correlated``, which a results-only reader
+    cannot infer from ETA/PACK being nonzero). ``Invariant`` and ``Sv`` come
+    from :func:`pyirena.core.unified.compute_invariant_sv` and are omitted
+    when not computable. Shared by the control API and batch so the two
+    cannot drift.
+    """
+    from pyirena.core.unified import compute_invariant_sv
+    fields = {
+        'G': float(level.G), 'Rg': float(level.Rg),
+        'B': float(level.B), 'P': float(level.P),
+        'RgCutoff': float(level.RgCO),
+        'ETA': float(level.ETA), 'PACK': float(level.PACK),
+        'correlated': bool(level.correlations),
+    }
+    invariant, sv = compute_invariant_sv(
+        level.G, level.Rg, level.B, level.P, level.RgCO,
+        level.ETA, level.PACK, level.correlations)
+    if invariant is not None:
+        fields['Invariant'] = invariant
+    if sv is not None:
+        fields['Sv'] = sv
+    return fields
+
+
 def save_unified_fit_results(filepath: Path,
                              q: np.ndarray,
                              intensity_data: np.ndarray,
@@ -357,6 +385,11 @@ def save_unified_fit_results(filepath: Path,
                     if isinstance(param_value, (int, float)) and not isinstance(param_value, bool):
                         # Numeric params as scalar datasets (browseable/collectable)
                         level_group.create_dataset(param_name, data=float(param_value))
+                    elif isinstance(param_value, (bool, np.bool_)):
+                        # Flags (e.g. 'correlated') as attributes: a results-only
+                        # reader cannot infer them from the numbers. They used
+                        # to be dropped silently.
+                        level_group.attrs[param_name] = bool(param_value)
                     elif isinstance(param_value, str):
                         # String params stay as attributes
                         level_group.attrs[param_name] = param_value
@@ -486,6 +519,8 @@ def load_unified_fit_results(filepath: Path) -> Dict:
                 # pyirena.api.control.save_fit before 2026-11-16 wrote RgCO.
                 if 'RgCutoff' not in level_params and 'RgCO' in level_params:
                     level_params['RgCutoff'] = level_params.pop('RgCO')
+                if 'correlated' in level_params:
+                    level_params['correlated'] = bool(level_params['correlated'])
 
                 results['levels'].append(level_params)
 

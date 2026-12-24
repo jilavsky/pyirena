@@ -66,7 +66,6 @@ from pyirena.api.control.session import (
 # re-exported here, where it used to be defined, so existing imports work.
 from pyirena.api.control.uncertainty import get_parameter_uncertainties  # noqa: F401
 from pyirena.core.fit_metrics import fit_quality_metrics
-from pyirena.core.unified import UNIFIED_STATE_SCHEMA_VERSION
 
 # ---------------------------------------------------------------------------
 # Internal helpers
@@ -934,6 +933,7 @@ def run_fit(
         )
 
     result["random_seed"] = random_seed  # None if not supplied; stored for audit trail
+    result["no_limits"] = bool(no_limits)  # what the fit ran with, for the saved setup
     s.last_fit_result = result
     s.last_uncertainty = None
 
@@ -1302,30 +1302,16 @@ def _mc_levels(session: Session) -> Optional[dict]:
 def _session_to_gui_state(session: Session) -> dict:
     """Snapshot the session's UnifiedFitModel as the panel's setup state.
 
-    The panel reads both dialects, and what is written is the core one —
-    ``to_dict()``, the same shape the other five tools embed, which also
-    carries ``K``, ``mass_fractal`` and ``RgCO``'s fit flag and bounds that
-    the panel vocabulary has no room for. See ``planning/config-dialects/``
-    §4: the panel dialect is read forever and written no longer.
+    The core dialect (``to_dict()``) with the fit range and the options the
+    last fit ran with, built by :func:`pyirena.core.unified.unified_setup_state`
+    — the same builder batch uses. See ``planning/config-dialects/`` §4: the
+    panel dialect is read forever and written no longer.
     """
-    model = session.model
-    return {
-        "schema_version":    UNIFIED_STATE_SCHEMA_VERSION,
-        "num_levels":        int(model.num_levels),
-        "levels":            [lv.to_dict() for lv in model.levels],
-        "background":        float(model.background),
-        "fit_background":    bool(model.fit_background),
-        "background_limits": [float(v) for v in model.background_limits],
-        "use_slit_smearing": bool(getattr(model, "use_slit_smearing", False)),
-        "slit_length":       float(getattr(model, "slit_length", 0.0) or 0.0),
-        "cursor_left":       session.fit_q_min,
-        "cursor_right":      session.fit_q_max,
-        "update_auto":       False,
-        "display_local":     False,
-        "no_limits":         False,
-        "skip_fit_check":    False,
-        "store_local":       False,
-    }
+    from pyirena.core.unified import unified_setup_state
+    last = session.last_fit_result or {}
+    return unified_setup_state(
+        session.model, session.fit_q_min, session.fit_q_max,
+        no_limits=bool(last.get("no_limits", False)))
 
 
 def save_fit(session_id: str, output_path: Optional[str] = None) -> dict:
@@ -1354,16 +1340,11 @@ def save_fit(session_id: str, output_path: Optional[str] = None) -> dict:
         return save_error
 
     # Convert UnifiedLevel objects to the dict format expected by nxcansas_unified
-    levels_dicts = [
-        {
-            "Rg": lv.Rg, "G": lv.G, "P": lv.P, "B": lv.B,
-            "ETA": lv.ETA, "PACK": lv.PACK,
-            # Saved results use the frozen name RgCutoff (GUI and batch
-            # write it too); RgCO is the settings/model name.
-            "RgCutoff": lv.RgCO,
-        }
-        for lv in model.levels
-    ]
+    # The frozen result fields (RgCutoff, correlated, Invariant, Sv), the
+    # same mapping batch uses.
+    from pyirena.io.nxcansas_unified import unified_level_result_fields
+    levels_dicts = [unified_level_result_fields(lv)
+                    for lv in model.levels[:model.num_levels]]
 
     # Under slit smearing the curve that matches the data is the SMEARED model;
     # the ideal (pinhole) model is saved alongside it (parity with batch/GUI).

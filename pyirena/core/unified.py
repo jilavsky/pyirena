@@ -1752,6 +1752,40 @@ def fit_local_power_law(
     return result
 
 
+def unified_setup_state(model: "UnifiedFitModel",
+                        fit_q_min: Optional[float] = None,
+                        fit_q_max: Optional[float] = None,
+                        no_limits: bool = False,
+                        panel_options: Optional[dict] = None) -> dict:
+    """The setup to embed with a saved Unified fit, in the core dialect.
+
+    One builder for every non-GUI writer (control API and batch), so a file
+    records the same thing whichever interface produced it: the model's
+    settings as they are after the fit (``to_dict()`` — fitted values, fit
+    flags, bounds, links, ``K``, ``mass_fractal``, the ``correlated`` flag),
+    the Q range the fit used, and the options it actually ran with
+    (``no_limits``). The panel reads this dialect, so *Load Setup from File…*
+    restores it.
+
+    Args:
+        model: The fitted model.
+        fit_q_min, fit_q_max: Fit range (``None`` = open), stored as the
+            panel's ``cursor_left`` / ``cursor_right``.
+        no_limits: Whether the fit ran without limits.
+        panel_options: GUI-only switches to carry over (``update_auto``,
+            ``display_local``, ``skip_fit_check``, ``store_local``); default
+            off.
+    """
+    state = model.to_dict()
+    state["schema_version"] = UNIFIED_STATE_SCHEMA_VERSION
+    state["cursor_left"] = fit_q_min
+    state["cursor_right"] = fit_q_max
+    state["no_limits"] = bool(no_limits)
+    for key in ("update_auto", "display_local", "skip_fit_check", "store_local"):
+        state[key] = bool((panel_options or {}).get(key, False))
+    return state
+
+
 def compute_invariant_sv(
     G: float,
     Rg: float,
