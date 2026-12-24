@@ -61,6 +61,8 @@ def save_merged_data(
     merge_result_dict: dict,
     ds2_path: Optional[Path] = None,
     output_stem_suffix: str = '_merged',
+    ds1_label: Optional[Path] = None,
+    ds2_label: Optional[Path] = None,
 ) -> Path:
     """Save merged SAS data to a NXcanSAS HDF5 file.
 
@@ -105,6 +107,12 @@ def save_merged_data(
         Full path to DS2 input file (for provenance only).
     output_stem_suffix : str
         Appended to DS1 stem for the output filename.
+    ds1_label, ds2_label : Path or None
+        The files the user named, when *ds1_path* / *ds2_path* are the HDF5
+        siblings they were converted to (text input). They name the output
+        and are recorded in the provenance; the paths are what get read.
+
+    On any failure after the output file is started it is deleted.
 
     Returns
     -------
@@ -127,63 +135,69 @@ def save_merged_data(
         )
 
     # Determine output filename
-    stem = ds1_path.stem
+    label1 = Path(ds1_label) if ds1_label is not None else ds1_path
+    label2 = Path(ds2_label) if ds2_label is not None else ds2_path
+    stem = label1.stem
     ext = ds1_path.suffix if ds1_is_nxcansas else '.h5'
     out_name = f"{stem}{output_stem_suffix}{ext}"
     out_path = output_folder / out_name
 
     output_folder.mkdir(parents=True, exist_ok=True)
 
-    if ds1_is_nxcansas:
-        # Copy DS1 file, strip results, replace data arrays
-        _copy_and_strip_results(ds1_path, out_path)
-        replace_nxcansas_data(out_path, q, I, dI, dQ, context="merged data")
-        # The copied file may contain a stale slit-smeared (_SMR) twin of DS1
-        # that no longer matches the merged default entry — drop it so a later
-        # prefer_slit_smeared load can't silently return the wrong curve.
-        n_smr = _drop_smr_entries(out_path)
-        if n_smr:
-            log.info(f"[data_merge] Removed {n_smr} stale _SMR entry(ies) "
-                     f"from the merged output.")
-    else:
-        # Create fresh NXcanSAS file
-        sample_name = stem
-        create_nxcansas_file(out_path, q, I, error=dI, sample_name=sample_name)
-        # Add dQ if available
-        if dQ is not None:
-            _append_dq(out_path, dQ, sample_name)
+    try:
+        if ds1_is_nxcansas:
+            # Copy DS1 file, strip results, replace data arrays
+            _copy_and_strip_results(ds1_path, out_path)
+            replace_nxcansas_data(out_path, q, I, dI, dQ, context="merged data")
+            # The copied file may contain a stale slit-smeared (_SMR) twin of DS1
+            # that no longer matches the merged default entry — drop it so a later
+            # prefer_slit_smeared load can't silently return the wrong curve.
+            n_smr = _drop_smr_entries(out_path)
+            if n_smr:
+                log.info(f"[data_merge] Removed {n_smr} stale _SMR entry(ies) "
+                         f"from the merged output.")
+        else:
+            # Create fresh NXcanSAS file
+            sample_name = stem
+            create_nxcansas_file(out_path, q, I, error=dI, sample_name=sample_name)
+            # Add dQ if available
+            if dQ is not None:
+                _append_dq(out_path, dQ, sample_name)
 
-    # Carry the source metadata across (issue #21).  DS1's groups arrive with
-    # the file copy on the NXcanSAS path; on the fresh-file path there is
-    # nothing yet, so copy them under their plain names.  DS2's always need an
-    # explicit copy, under a suffix, so they cannot collide with DS1's.
-    if not ds1_is_nxcansas:
-        res1 = _copy_metadata_groups(ds1_path, out_path, suffix=None)
-        if res1['copied']:
-            log.info(f"[data_merge] Carried DS1 metadata into the fresh output: "
-                     f"{', '.join(res1['copied'])}")
+        # Carry the source metadata across (issue #21).  DS1's groups arrive with
+        # the file copy on the NXcanSAS path; on the fresh-file path there is
+        # nothing yet, so copy them under their plain names.  DS2's always need an
+        # explicit copy, under a suffix, so they cannot collide with DS1's.
+        if not ds1_is_nxcansas:
+            res1 = _copy_metadata_groups(ds1_path, out_path, suffix=None)
+            if res1['copied']:
+                log.info(f"[data_merge] Carried DS1 metadata into the fresh output: "
+                         f"{', '.join(res1['copied'])}")
 
-    if ds2_path is not None:
-        tech = _detect_technique(ds2_path)
-        suffix = tech if tech != 'unknown' else 'ds2'
-        res2 = _copy_metadata_groups(ds2_path, out_path, suffix=suffix)
-        if res2['copied']:
-            log.info(f"[data_merge] Carried DS2 ({tech}) metadata into the output: "
-                     f"{', '.join(res2['copied'])}")
-        if res2['skipped']:
-            log.info(f"[data_merge] Skipped {len(res2['skipped'])} bulk dataset(s) "
-                     f"from DS2 (raw detector images are not carried into a "
-                     f"merged 1-D file).")
+        if ds2_path is not None:
+            tech = _detect_technique(ds2_path)
+            suffix = tech if tech != 'unknown' else 'ds2'
+            res2 = _copy_metadata_groups(ds2_path, out_path, suffix=suffix)
+            if res2['copied']:
+                log.info(f"[data_merge] Carried DS2 ({tech}) metadata into the output: "
+                         f"{', '.join(res2['copied'])}")
+            if res2['skipped']:
+                log.info(f"[data_merge] Skipped {len(res2['skipped'])} bulk dataset(s) "
+                         f"from DS2 (raw detector images are not carried into a "
+                         f"merged 1-D file).")
 
-    # When the merged curve is slit smeared, mark the output so downstream
-    # tools auto-detect it (writes scalar dQl + Q@resolutions).
-    sl_merged = float(merge_result_dict.get('slit_length_merged', 0.0) or 0.0)
-    if sl_merged > 0:
-        _append_dql(out_path, sl_merged)
+        # When the merged curve is slit smeared, mark the output so downstream
+        # tools auto-detect it (writes scalar dQl + Q@resolutions).
+        sl_merged = float(merge_result_dict.get('slit_length_merged', 0.0) or 0.0)
+        if sl_merged > 0:
+            _append_dql(out_path, sl_merged)
 
-    # Append provenance group
-    _append_merge_provenance(out_path, merge_result_dict, ds1_path, ds2_path)
-
+        # Append provenance group
+        _append_merge_provenance(out_path, merge_result_dict, label1, label2)
+    except BaseException:
+        # Never leave a plausible-looking output behind a failure.
+        out_path.unlink(missing_ok=True)
+        raise
     return out_path
 
 

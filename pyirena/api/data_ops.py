@@ -148,10 +148,18 @@ def _load(path: str) -> tuple[Optional[dict], Optional[dict]]:
     error = data.get("Error")
     data["Q"] = q
     data["Intensity"] = intensity
-    data["Error"] = (
-        np.asarray(error, dtype=float) if error is not None else intensity * 0.05
-    )
-    data["_source_path"] = file_p
+    data["_generated_error_fraction"] = None
+    if error is not None:
+        data["Error"] = np.asarray(error, dtype=float)
+    else:
+        # The user's "Generated uncertainty fraction", as the GUI and batch
+        # use (it was a fixed 5 % here); recorded in the output provenance.
+        from pyirena.state.state_manager import text_import_settings
+        frac = float(text_import_settings()["error_fraction"])
+        data["Error"] = np.abs(intensity) * frac
+        data["_generated_error_fraction"] = frac
+    data["_source_path"] = file_p      # the file the caller named (labels)
+    data["_h5_path"] = actual          # the HDF5 file read (copied on save)
     data.setdefault("is_nxcansas", True)
     data.setdefault("slit_length", 0.0)
     data.setdefault("is_slit_smeared", False)
@@ -262,8 +270,19 @@ def _save_manip(
     source: dict,
     result: Any,
     slit_length: Optional[float] = None,
+    operands: tuple = (),
 ) -> tuple[Optional[Path], Optional[dict]]:
+    """Write *result* next to *source*; *operands* are the other inputs.
+
+    Copies the HDF5 file actually read (a text input's sibling) and names the
+    output after the file the caller gave. When any input's uncertainty was
+    generated, the fraction is recorded in the provenance.
+    """
     from pyirena.io.nxcansas_data_manipulation import save_manipulated_data
+
+    for d in (source, *operands):
+        if d.get("_generated_error_fraction") is not None:
+            result.metadata["generated_uncertainty_fraction"] = d["_generated_error_fraction"]
 
     if slit_length is None:
         slit_length = float(
@@ -272,7 +291,8 @@ def _save_manip(
     try:
         out_path = save_manipulated_data(
             output_folder=out_folder,
-            source_path=source["_source_path"],
+            source_path=source.get("_h5_path", source["_source_path"]),
+            source_label=source["_source_path"],
             source_is_nxcansas=bool(source.get("is_nxcansas", True)),
             q=result.q, I=result.I, dI=result.dI, dQ=result.dQ,
             operation=result.operation,
@@ -621,7 +641,7 @@ def subtract_data(
             code="SLIT_MISMATCH",
         )
 
-    out_path, err = _save_manip(out_folder, sample, result)
+    out_path, err = _save_manip(out_folder, sample, result, operands=(buf,))
     if err:
         return err
     out = _base_result("subtract", out_path, [sample["_source_path"], buf["_source_path"]])
@@ -700,7 +720,7 @@ def divide_data(
             code="SLIT_MISMATCH",
         )
 
-    out_path, err = _save_manip(out_folder, num, result)
+    out_path, err = _save_manip(out_folder, num, result, operands=(den,))
     if err:
         return err
     out = _base_result("divide", out_path, [num["_source_path"], den["_source_path"]])
@@ -836,7 +856,7 @@ def average_data(
     if err:
         return err
     # The slit length the core average checked and recorded (0 for pinhole).
-    out_path, err = _save_manip(out_folder, loaded[0], result,
+    out_path, err = _save_manip(out_folder, loaded[0], result, operands=tuple(loaded[1:]),
                                 slit_length=result.metadata.get("slit_length", 0.0))
     if err:
         return err
@@ -1096,14 +1116,19 @@ def merge_datasets(
         "slit_length_merged": result.slit_length_merged,
         "is_slit_smeared_merged": result.is_slit_smeared_merged,
     }
+    for d in (data1, data2):
+        if d.get("_generated_error_fraction") is not None:
+            merge_result_dict["generated_uncertainty_fraction"] = d["_generated_error_fraction"]
     try:
         out_path = save_merged_data(
             output_folder=out_folder,
-            ds1_path=source1,
+            ds1_path=data1.get("_h5_path", source1),
             ds1_is_nxcansas=bool(data1.get("is_nxcansas", True)),
             q=q_m, I=i_m, dI=di_m, dQ=dq_m,
             merge_result_dict=merge_result_dict,
-            ds2_path=data2["_source_path"],
+            ds2_path=data2.get("_h5_path", data2["_source_path"]),
+            ds1_label=source1,
+            ds2_label=data2["_source_path"],
         )
     except ValueError as exc:
         return _error(

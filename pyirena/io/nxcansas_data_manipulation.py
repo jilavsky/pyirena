@@ -63,6 +63,7 @@ def save_manipulated_data(
     provenance: dict,
     output_stem_suffix: Optional[str] = None,
     slit_length: float = 0.0,
+    source_label: Optional[Path] = None,
 ) -> Path:
     """Save manipulated SAS data to a NXcanSAS HDF5 file.
 
@@ -94,6 +95,13 @@ def save_manipulated_data(
     output_stem_suffix : str or None
         Override the default suffix.  If None, looks up *operation* in
         ``_OPERATION_SUFFIXES``.
+    source_label : Path or None
+        The file the user named, when *source_path* is the HDF5 sibling it
+        was converted to (text input). Names the output and is recorded as
+        ``source_file``; *source_path* is what gets copied.
+
+    On any failure after the output file is started it is deleted, so a
+    failed run never leaves a plausible-looking product behind.
 
     Returns
     -------
@@ -116,38 +124,44 @@ def save_manipulated_data(
         )
 
     suffix = output_stem_suffix or _OPERATION_SUFFIXES.get(operation, f'_{operation}')
-    stem = source_path.stem
+    label = Path(source_label) if source_label is not None else source_path
+    stem = label.stem
     ext = source_path.suffix if source_is_nxcansas else '.h5'
     out_name = f"{stem}{suffix}{ext}"
     out_path = output_folder / out_name
 
     output_folder.mkdir(parents=True, exist_ok=True)
 
-    if source_is_nxcansas:
-        _copy_and_strip_results(source_path, out_path)
-        replace_nxcansas_data(out_path, q, I, dI, dQ, context="manipulated data")
-        # A copied Matilda file may contain a stale slit-smeared (_SMR) twin
-        # of the source that no longer matches the manipulated default entry —
-        # drop it so a later prefer_slit_smeared load can't silently return the
-        # wrong curve (F2).
-        n_smr = _drop_smr_entries(out_path)
-        if n_smr:
-            log.info(f"[data_manipulation] Removed {n_smr} stale _SMR entry(ies) "
-                     f"from the '{operation}' output.")
-    else:
-        sample_name = stem
-        create_nxcansas_file(out_path, q, I, error=dI, sample_name=sample_name)
-        if dQ is not None:
-            _append_dq(out_path, dQ, sample_name)
+    try:
+        if source_is_nxcansas:
+            _copy_and_strip_results(source_path, out_path)
+            replace_nxcansas_data(out_path, q, I, dI, dQ, context="manipulated data")
+            # A copied Matilda file may contain a stale slit-smeared (_SMR) twin
+            # of the source that no longer matches the manipulated default entry —
+            # drop it so a later prefer_slit_smeared load can't silently return the
+            # wrong curve (F2).
+            n_smr = _drop_smr_entries(out_path)
+            if n_smr:
+                log.info(f"[data_manipulation] Removed {n_smr} stale _SMR entry(ies) "
+                         f"from the '{operation}' output.")
+        else:
+            sample_name = stem
+            create_nxcansas_file(out_path, q, I, error=dI, sample_name=sample_name)
+            if dQ is not None:
+                _append_dq(out_path, dQ, sample_name)
 
-    # When the manipulated curve is itself slit smeared (e.g. a single-entry
-    # slit-smeared source, or subtract/divide of two matching smeared curves),
-    # re-mark the output.  replace_nxcansas_data() dropped the source's stale
-    # dQl, so this restores a *consistent* one for the new arrays.
-    if slit_length and slit_length > 0:
-        _append_dql(out_path, float(slit_length))
+        # When the manipulated curve is itself slit smeared (e.g. a single-entry
+        # slit-smeared source, or subtract/divide of two matching smeared curves),
+        # re-mark the output.  replace_nxcansas_data() dropped the source's stale
+        # dQl, so this restores a *consistent* one for the new arrays.
+        if slit_length and slit_length > 0:
+            _append_dql(out_path, float(slit_length))
 
-    _append_manipulation_provenance(out_path, operation, provenance, source_path)
+        _append_manipulation_provenance(out_path, operation, provenance, label)
+    except BaseException:
+        # Never leave a plausible-looking output behind a failure.
+        out_path.unlink(missing_ok=True)
+        raise
     return out_path
 
 

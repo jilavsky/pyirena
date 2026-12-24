@@ -175,9 +175,9 @@ def residual_sigma(intensity, error, error_fraction: float = 0.05):
         return None
     I = np.asarray(intensity, dtype=float)
     sig = np.array(error, dtype=float)
-    bad = ~np.isfinite(sig) | (sig <= 0)
+    bad = ~_usable_sigma(sig)
     sig[bad] = np.abs(I[bad]) * float(error_fraction)
-    sig[~np.isfinite(sig) | (sig <= 0)] = np.nan
+    sig[~_usable_sigma(sig)] = np.nan
     return sig
 
 

@@ -114,3 +114,26 @@ def _load_data(
         return None
 
     return data
+
+
+def _error_or_generated(data: Dict):
+    """The dataset's uncertainty, or I × the generated-uncertainty fraction.
+
+    A valid HDF5 file without ``Idev`` loads with ``Error`` present and
+    ``None`` — a ``dict.get`` default only covers a missing key, which is how
+    scaling such a file used to fail. Data without uncertainties get the
+    user's "Generated uncertainty fraction" (Configure → Text File Options),
+    the same σ the GUI panels use.
+
+    Returns:
+        ``(error_array, generated_fraction)`` — the fraction is ``None`` when
+        the data carried their own uncertainties; record it otherwise.
+    """
+    import numpy as np
+
+    err = data.get('Error')
+    if err is not None:
+        return np.asarray(err, dtype=float), None
+    from pyirena.state.state_manager import text_import_settings
+    frac = float(text_import_settings()['error_fraction'])
+    return np.abs(np.asarray(data['Intensity'], dtype=float)) * frac, frac

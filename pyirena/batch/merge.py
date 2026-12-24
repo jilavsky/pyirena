@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-from pyirena.batch._common import _load_data
+from pyirena.batch._common import _error_or_generated, _load_data
 
 # ---------------------------------------------------------------------------
 # Data Merge
@@ -81,9 +81,10 @@ def merge_data(
         return None
 
     q1 = data1['Q'];  I1 = data1['Intensity']
-    _e1 = data1.get('Error');  dI1 = _e1 if _e1 is not None else I1 * 0.05
+    dI1, gen1 = _error_or_generated(data1)
     q2 = data2['Q'];  I2 = data2['Intensity']
-    _e2 = data2.get('Error');  dI2 = _e2 if _e2 is not None else I2 * 0.05
+    dI2, gen2 = _error_or_generated(data2)
+    generated = gen1 if gen1 is not None else gen2
     dQ1 = data1.get('dQ')
     dQ2 = data2.get('dQ')
 
@@ -217,14 +218,19 @@ def merge_data(
         }
         if result.slit_warning and verbose:
             log.warning(f"[merge_data] {result.slit_warning}")
+        if generated is not None:
+            merge_result_dict['generated_uncertainty_fraction'] = generated
         try:
             out_path = save_merged_data(
                 output_folder=Path(output_folder),
-                ds1_path=file1,
+                # The HDF5 files actually read; the user's names for labels.
+                ds1_path=Path(data1['filepath']),
                 ds1_is_nxcansas=data1.get('is_nxcansas', False),
                 q=q_m, I=I_m, dI=dI_m, dQ=dQ_m,
                 merge_result_dict=merge_result_dict,
-                ds2_path=file2,
+                ds2_path=Path(data2['filepath']),
+                ds1_label=file1,
+                ds2_label=file2,
             )
             if verbose:
                 log.info(f"[merge_data] Saved → {out_path}")

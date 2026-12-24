@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-from pyirena.batch._common import _load_data
+from pyirena.batch._common import _error_or_generated, _load_data
 
 # ===========================================================================
 # Data Manipulation (headless)
@@ -70,7 +70,8 @@ def manipulate_data(
     if data is None:
         return None
 
-    q, I, dI = data['Q'], data['Intensity'], data.get('Error', data['Intensity'] * 0.05)
+    q, I = data['Q'], data['Intensity']
+    dI, generated = _error_or_generated(data)
     dQ = data.get('dQ')
     cfg = config or {}
     engine = DataManipulation
@@ -89,10 +90,12 @@ def manipulate_data(
             buf = _load_data(Path(buffer_file))
             if buf is None:
                 return None
+            buf_err, buf_generated = _error_or_generated(buf)
+            generated = generated or buf_generated
             result = engine.subtract(
                 q, I, dI, dQ,
                 buf['Q'], buf['Intensity'],
-                buf.get('Error', buf['Intensity'] * 0.05),
+                buf_err,
                 SubtractConfig(**cfg),
                 is_slit_smeared_sample=bool(data.get('is_slit_smeared', False)),
                 slit_length_sample=float(data.get('slit_length', 0.0) or 0.0),
@@ -106,10 +109,12 @@ def manipulate_data(
             den = _load_data(Path(buffer_file))
             if den is None:
                 return None
+            den_err, den_generated = _error_or_generated(den)
+            generated = generated or den_generated
             result = engine.divide(
                 q, I, dI, dQ,
                 den['Q'], den['Intensity'],
-                den.get('Error', den['Intensity'] * 0.05),
+                den_err,
                 DivideConfig(**cfg),
                 is_slit_smeared_num=bool(data.get('is_slit_smeared', False)),
                 slit_length_num=float(data.get('slit_length', 0.0) or 0.0),
@@ -128,10 +133,16 @@ def manipulate_data(
         output_folder = str(data_file.parent) + '_manip'
     output_folder = Path(output_folder)
 
+    if generated is not None:
+        # Record that (part of) the uncertainty was generated, not measured.
+        result.metadata['generated_uncertainty_fraction'] = generated
     try:
         out_path = save_manipulated_data(
             output_folder=output_folder,
-            source_path=data_file,
+            # Copy the HDF5 file actually read (a text input's sibling); name
+            # the output and record provenance from the file the user gave.
+            source_path=Path(data['filepath']),
+            source_label=data_file,
             source_is_nxcansas=data.get('is_nxcansas', False),
             q=result.q, I=result.I, dI=result.dI, dQ=result.dQ,
             operation=result.operation,
@@ -207,6 +218,7 @@ def average_data(
         return None
 
     datasets = []
+    generated = None    # generated-uncertainty fraction, if any input lacked σ
     loaded_files = []   # Path objects parallel to datasets
     loaded_data = []    # raw dicts parallel to datasets
     for fp in files:
@@ -214,7 +226,9 @@ def average_data(
         if d is None:
             continue
         q, I = d['Q'], d['Intensity']
-        dI = d.get('Error', I * 0.05)
+        dI, frac = _error_or_generated(d)
+        if frac is not None:
+            generated = frac
         dQ = d.get('dQ')
         datasets.append((q, I, dI, dQ))
         loaded_files.append(fp)
@@ -267,10 +281,13 @@ def average_data(
         output_folder = str(loaded_files[0].parent) + '_manip'
     output_folder = Path(output_folder)
 
+    if generated is not None:
+        result.metadata['generated_uncertainty_fraction'] = generated
     try:
         out_path = save_manipulated_data(
             output_folder=output_folder,
-            source_path=loaded_files[0],
+            source_path=Path(loaded_data[0]['filepath']),
+            source_label=loaded_files[0],
             source_is_nxcansas=loaded_data[0].get('is_nxcansas', False),
             q=result.q, I=result.I, dI=result.dI, dQ=result.dQ,
             operation=result.operation,
