@@ -1344,8 +1344,9 @@ class SizesDistribution:
         """
         Convert raw solution vector to size distribution and compute diagnostics.
 
-        Normalisation: divide each bin value by the bin width so that
-          ∫ P(r) dr = total volume fraction (discrete trapz).
+        Normalisation: divide each bin value by the bin width, so that
+        ``Σ P(r_k)·Δr_k`` (see :func:`bin_integrals`) is the total volume
+        fraction — exactly the sum of the solver's per-bin volume fractions.
         """
         dw = bin_widths(r_grid)
 
@@ -1358,11 +1359,12 @@ class SizesDistribution:
         residuals = (I - I_model) / err
         chi_squared = float(np.dot(residuals, residuals))
 
-        vol_fraction = float(np.trapezoid(distribution, r_grid))
+        vol_fraction = float(np.sum(bin_integrals(distribution, r_grid)))
 
-        # Volume-weighted Rg:  Rg = √(∫r²P(r)dr / ∫P(r)dr)
+        # Volume-weighted Rg:  Rg = √(Σr²P(r)Δr / ΣP(r)Δr)
         if vol_fraction > 0:
-            rg = float(np.sqrt(np.trapezoid(r_grid ** 2 * distribution, r_grid) / vol_fraction))
+            rg = float(np.sqrt(np.sum(bin_integrals(r_grid ** 2 * distribution, r_grid))
+                               / vol_fraction))
         else:
             rg = 0.0
 
@@ -1379,10 +1381,10 @@ class SizesDistribution:
     # ── Utilities ─────────────────────────────────────────────────────────────
 
     def calculate_volume_fraction(self) -> float:
-        """Integrate distribution over the radius grid (trapezoidal rule)."""
+        """Total volume fraction: the per-bin sum (see :func:`bin_integrals`)."""
         if self.distribution is None or self.r_grid is None:
             return 0.0
-        return float(np.trapezoid(self.distribution, self.r_grid))
+        return float(np.sum(bin_integrals(self.distribution, self.r_grid)))
 
     def calculate_rg(self) -> float:
         """
@@ -1395,9 +1397,8 @@ class SizesDistribution:
         vf = self.calculate_volume_fraction()
         if vf <= 0:
             return 0.0
-        return float(
-            np.sqrt(np.trapezoid(self.r_grid ** 2 * self.distribution, self.r_grid) / vf)
-        )
+        return float(np.sqrt(
+            np.sum(bin_integrals(self.r_grid ** 2 * self.distribution, self.r_grid)) / vf))
 
     # ── Error model and Monte-Carlo uncertainty ──────────────────────────────
 
@@ -1650,6 +1651,23 @@ def particle_volume(
     return V
 
 
+def bin_integrals(density: np.ndarray, r_grid: np.ndarray) -> np.ndarray:
+    """Per-bin integrals of a Size Distribution density: ``density · Δr``.
+
+    The inversion solves for the volume fraction *in each bin*, with bin
+    widths ``Δr`` from :func:`~pyirena.core.form_factors.bin_widths` (Igor's
+    ``IR1R_BinWidthInRadia``: full widths at both ends), and reports
+    ``density = x / Δr``. Multiplying back by the same widths returns the
+    solver's own per-bin amounts, so every total and running sum is
+    consistent with the fitted intensity: an empty bin adds nothing and a
+    filled edge bin counts in full. Totals, Rg and the cumulative volume,
+    number and surface curves all use this. They used to mix a trapezoid
+    total (edge bins at half weight) with backward-step running sums (first
+    bin at zero weight).
+    """
+    return np.asarray(density, dtype=float) * bin_widths(np.asarray(r_grid, dtype=float))
+
+
 def number_distribution(
     distribution: np.ndarray,
     r_grid: np.ndarray,
@@ -1680,8 +1698,7 @@ def number_distribution(
     V_r = particle_volume(r_grid, shape, aspect_ratio) * 1e-24   # Å³ → cm³
     number_dist = np.where(V_r > 0, distribution / V_r, 0.0)
 
-    dr = np.diff(r_grid, prepend=r_grid[0])
-    cumul_num_dist = np.cumsum(number_dist * dr)
+    cumul_num_dist = np.cumsum(bin_integrals(number_dist, r_grid))
 
     return number_dist, cumul_num_dist
 
@@ -1730,8 +1747,7 @@ def surface_distribution(
 
     surface_dist = sv * distribution
 
-    dr = np.diff(r_grid, prepend=r_grid[0])
-    cumul_surf_dist = np.cumsum(surface_dist * dr)
+    cumul_surf_dist = np.cumsum(bin_integrals(surface_dist, r_grid))
     specific_surface = float(cumul_surf_dist[-1]) if cumul_surf_dist.size else 0.0
 
     return surface_dist, cumul_surf_dist, specific_surface

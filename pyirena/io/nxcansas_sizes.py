@@ -217,10 +217,11 @@ def save_sizes_results(
             _ar = params.get('aspect_ratio', 1.0)
             num_dist, cumul_num = number_distribution(distribution, r_grid, _shape, _ar)
 
-            # Cumulative volume distribution: running integral from r_min using the
-            # trapezoidal rule over bin-centre spacing.
-            dr = np.diff(r_grid, prepend=r_grid[0])
-            cumul_vol = np.cumsum(distribution * dr)
+            # Cumulative volume distribution: running sum of the per-bin volume
+            # fractions (core.sizes.bin_integrals); its last value is the
+            # reported total volume fraction.
+            from pyirena.core.sizes import bin_integrals
+            cumul_vol = np.cumsum(bin_integrals(distribution, r_grid))
 
             grp.create_dataset('number_dist',    data=num_dist.astype('f8'),   compression='gzip')
             grp.create_dataset('cumul_vol_dist', data=cumul_vol.astype('f8'),  compression='gzip')
