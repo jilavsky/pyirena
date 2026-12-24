@@ -176,7 +176,10 @@ class CollectWindow(QWidget):
                     ys.append(float(yv))
                     yes.append(float(ye) if ye is not None else None)
 
-        self._status.setText(f"{len(rows)} file(s) collected")
+        n_no_x = sum(r.get("x_value") is None for r in rows)
+        self._status.setText(
+            f"{len(rows)} file(s) collected"
+            + (f"; {n_no_x} without an X value, not plotted" if n_no_x else ""))
 
         if not xs:
             return
