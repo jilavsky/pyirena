@@ -772,7 +772,7 @@ quadrature (same as spheroid).
 | Quantity | Cylinder formula |
 |----------|-----------------|
 | Rg | √(R²/2 + L²/3), volume-weighted over distribution |
-| Specific surface Sv | 2/L + 2/R (= 2(R+L)/(RL)), volume-weighted |
+| Specific surface Sv | 2/R + 1/L = 2/R + 2/H (side plus two end caps; H = 2L the total height), volume-weighted |
 
 For `cylinder_ar`: L = AR·R (varies with R), so Rg = R·√(1/2 + AR²/3).  
 For `cylinder_length`: L = H/2 is constant, so Rg² = ⟨R²⟩/2 + H²/12.
@@ -828,12 +828,12 @@ where `f_sph(x) = 3(sin x − x·cos x)/x³` (normalised sphere amplitude) and V
 | vol_mean_r | Volume-weighted mean of the distributed dimension (R_core, t_shell, or R_total) |
 | r_total_mean | Volume-weighted mean total (outer) radius [Å] |
 | volume_fraction | Derived from `scale` parameter (based on total particle volume) |
-| Rg | SLD-contrast-weighted radius of gyration (matches Guinier plot) |
-| specific_surface | Based on outer surface: Sv = 3/R_total (Porod law, outer interface) |
+| Rg | SLD-contrast-weighted radius of gyration, Rg² = Σ Δρₖ Vₖ g Rₖ² / Σ Δρₖ Vₖ over the interfaces (Δρₖ the SLD step at radius Rₖ, g = 3/5 for spheres, (2 + AR²)/5 for spheroids); matches the Guinier slope of the form factor |
+| specific_surface | Based on outer surface: Sv = 3/R_total for spheres, the spheroid surface-to-volume ratio of the outer surface for spheroids (Porod law, outer interface) |
 
 > **Volume convention (important):** The `scale` parameter and `volume_fraction`
 > derived quantity are based on the **total particle volume** V_total = (4/3)π R_total³
-> (core + shell together), **not** the core volume alone.  This means: if a sample
+> (× AR for spheroids; core + all shells together, also for core-shell-shell), **not** the core volume alone.  This means: if a sample
 > contains 1% by volume of core-shell particles, `scale ≈ Vf·(1−Vf) ≈ 0.01`.
 > The same convention applies to the number↔volume distribution conversion
 > when "Number distribution" is selected: the volume used is V_total, not V_core.

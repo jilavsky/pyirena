@@ -290,7 +290,7 @@ def _run_mc_parallel(run, batch, n_workers, record, cancel_cb):
 
 
 from pyirena.core import distributions as D
-from pyirena.core.form_factors import bin_widths, build_g_matrix
+from pyirena.core.form_factors import bin_widths, build_g_matrix, particle_geometry
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Serialisation
@@ -1052,7 +1052,18 @@ def _guinier_porod_intensity(
 
     6 shape params: G, Rg1, s1, P, Rg2, s2.
     Rg2=1e10 default collapses the Q2 crossover (single-level behaviour).
+
+    Raises:
+        ValueError: s1 or s2 is not below 3.  The model is defined only for
+            dimensionality parameters s < 3 (Hammouda 2010); at s ≥ 3 the
+            Guinier term and the crossover formulas take roots of negative
+            numbers and the curve would come back complex.
     """
+    for name in ('s1', 's2'):
+        s_val = float(getattr(pop, name))
+        if not (np.isfinite(s_val) and s_val < 3.0):
+            raise ValueError(
+                f"Guinier-Porod {name} = {s_val:g} is outside the model; it must be < 3.")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         Rg1 = max(pop.Rg1, 1e-10)
@@ -1202,24 +1213,30 @@ def _surface_fractal_intensity(
 
     Ksi = max(pop.Ksi, 1e-10)
     Ds  = float(np.clip(pop.Ds, 2.001, 2.999))
+    prefactor = (np.pi * pop.Contrast * 1e20 * Ksi ** 4 * 1e-32
+                 * pop.Surface * np.exp(gammaln(5.0 - Ds)))
 
-    qKsi = q * Ksi
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        sf_num   = np.sin((3.0 - Ds) * np.arctan(qKsi))
-        sf_denom = (1.0 + qKsi ** 2) ** ((5.0 - Ds) / 2.0) * qKsi
-        gamma_val = np.exp(gammaln(5.0 - Ds))
-        I = (np.pi * pop.Contrast * 1e20 * Ksi ** 4 * 1e-32
-             * pop.Surface * gamma_val
-             * np.where(qKsi < 1e-6, 0.0,
-                        sf_num / np.maximum(sf_denom, 1e-100)))
+    def fractal_term(qq):
+        qKsi = np.asarray(qq, dtype=float) * Ksi
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            sf_num   = np.sin((3.0 - Ds) * np.arctan(qKsi))
+            sf_denom = (1.0 + qKsi ** 2) ** ((5.0 - Ds) / 2.0) * qKsi
+            return prefactor * np.where(qKsi < 1e-6, 0.0,
+                                        sf_num / np.maximum(sf_denom, 1e-100))
+
+    I = fractal_term(q)
 
     if pop.use_porod_transition and pop.Qc > 0:
         sigma = pop.Qc * pop.QcWidth / 2.3548
         if sigma > 1e-10:
             step1 = 0.5 * (1.0 + scipy_erf((pop.Qc - q) / (np.sqrt(2.0) * sigma)))
-            # Continuity: A = I(Qc) * Qc^4
-            i_qc  = np.interp(pop.Qc, q, I)
+            # Continuity: A = I(Qc) * Qc^4, with I(Qc) evaluated analytically.
+            # Igor (IR1V, BinarySearchInterp) reads it off the evaluation grid,
+            # which makes the Porod tail depend on the point density and on
+            # whether Qc lies inside the grid; this is the value that grid
+            # interpolation converges to.
+            i_qc  = float(fractal_term(np.array([pop.Qc]))[0])
             A_por = i_qc * pop.Qc ** 4
             I = I * step1 + A_por * np.maximum(q, 1e-30) ** -4 * (1.0 - step1)
 
@@ -1322,46 +1339,15 @@ def _model_sanity_warnings(cfg: 'ModelingConfig', rchi2: float) -> list:
 # Derived-quantity helpers
 # ──────────────────────────────────────────────────────────────────────────────
 
-def _volume_sphere(r: np.ndarray) -> np.ndarray:
-    return (4.0 / 3.0) * np.pi * r ** 3
+def _pop_geometry(radius_grid: np.ndarray, pop) -> dict:
+    """Per-bin particle geometry of a size-distribution population.
 
-
-def _volume_cylinder(r_grid: np.ndarray, pop) -> np.ndarray:
-    """Cylinder volume per radius bin, based on the FF parameterisation.
-
-    cylinder_ar:     V = π r² · 2L = 2π·AR·r³    (L = AR·r varies with r)
-    cylinder_length: V = π r² · H                 (H = length is constant)
+    Delegates to :func:`pyirena.core.form_factors.particle_geometry`, the same
+    definition the G matrix is normalised by, so the number distribution and
+    the derived quantities always describe the particle that was fitted.
     """
     ff = getattr(pop, 'form_factor', 'sphere')
-    if ff == 'cylinder_ar':
-        AR = float(pop.ff_params.get('aspect_ratio', 1.0))
-        return 2.0 * np.pi * AR * r_grid ** 3
-    if ff == 'cylinder_length':
-        length = float(pop.ff_params.get('length', 100.0))
-        return np.pi * r_grid ** 2 * length
-    return _volume_sphere(r_grid)
-
-
-def _volume_coreshell(r_grid: np.ndarray, pop) -> np.ndarray:
-    """Total particle volume per bin for core-shell FF modes.
-
-    Volume is always computed from the *outer* (total) radius R_total so
-    that ``pop.scale`` correctly encodes the total particle volume fraction.
-
-    by_core / by_spheroid_core:  r_grid = R_core;  R_total = R_core + t_shell
-    by_shell:                    r_grid = t_shell;  R_total = r_core_fixed + t_shell
-    by_total / by_spheroid_total: r_grid = R_total
-    """
-    ff = getattr(pop, 'form_factor', 'sphere')
-    if ff in ('cs_sphere_by_core', 'cs_spheroid_by_core'):
-        t = float(pop.ff_params.get('t_shell', 0.0))
-        r_total = r_grid + t
-    elif ff == 'cs_sphere_by_shell':
-        r_cf = float(pop.ff_params.get('r_core_fixed', 0.0))
-        r_total = r_cf + r_grid          # r_grid = t_shell here
-    else:  # by_total variants
-        r_total = r_grid
-    return _volume_sphere(r_total)
+    return particle_geometry(ff, radius_grid, **(getattr(pop, 'ff_params', None) or {}))
 
 
 def _uf_invariant(pop: 'UnifiedLevelPopulation') -> float:
@@ -1372,13 +1358,17 @@ def _uf_invariant(pop: 'UnifiedLevelPopulation') -> float:
     Numerically integrates from 0 to maxQ = 20π/Rg, then adds the Porod-tail
     analytical correction  -B·maxQ^(3-P)/(3-P)  when P > 3 and no RgCO cutoff.
 
-    Returns NaN when P ≤ 3 (integral diverges) or the result is negative.
+    Returns NaN when P ≤ 3 without an RgCO cutoff (the integral to infinity
+    diverges, so any finite number would only reflect the arbitrary upper
+    limit), or when the result is negative.
     Units: cm⁻⁴  (converted from cm⁻¹·Å⁻³ via factor 10²⁴).
     """
     import warnings as _w
     Rg = max(pop.Rg, 1e-10)
     P  = pop.P
     B  = pop.B
+    if P <= 3.0 and pop.RgCO < 0.1 and B > 0:
+        return float('nan')
     maxQ = 20.0 * np.pi / Rg
     n = 2000
     q = np.linspace(0.0, maxQ, n)
@@ -1441,84 +1431,19 @@ def compute_derived(radius_grid, vol_dist, num_dist, pop) -> dict:
     else:
         vf = 0.5 * (1.0 - np.sqrt(max(1.0 - 4.0 * scale, 0.0)))
 
-    # Rg² (volume-weighted) — geometry depends on form factor
+    # Per-particle Rg² and S/V from the shared shape geometry, then
+    # volume-weighted over the distribution.
     ff = getattr(pop, 'form_factor', 'sphere')
-    is_cs = ff.startswith('cs_')
-
-    if ff == 'cylinder_ar':
-        AR = float(pop.ff_params.get('aspect_ratio', 1.0))
-        # Rg²(r) = r²/2 + L²/3  where L = AR·r
-        rg2_integrand = radius_grid ** 2 * (0.5 + AR ** 2 / 3.0)
-    elif ff == 'cylinder_length':
-        length = float(pop.ff_params.get('length', 100.0))
-        # Rg²(r) = r²/2 + (length/2)²/3 = r²/2 + length²/12
-        rg2_integrand = radius_grid ** 2 / 2.0 + (length / 2.0) ** 2 / 3.0
-    elif is_cs:
-        # Core-shell: SLD-weighted Rg per bin, then volume-averaged.
-        # Rg²(R_c, R_t) = [Δρ_c·V_c·3R_c²/5 + Δρ_s·(V_t·3R_t²/5 − V_c·3R_c²/5)]
-        #                 / [Δρ_c·V_c + Δρ_s·V_t]
-        # Fall back to geometric Rg² = 3/5·R_t² when denominator ≤ 0.
-        sld_c = float(pop.ff_params.get('sld_core',    10.0))
-        sld_s = float(pop.ff_params.get('sld_shell',    1.0))
-        sld_0 = float(pop.ff_params.get('sld_solvent',  9.46))
-        d_rho_c = sld_c - sld_s   # 10⁻⁶ Å⁻²
-        d_rho_s = sld_s - sld_0
-        # Compute R_core and R_total per bin
-        t = float(pop.ff_params.get('t_shell', 0.0))
-        r_cf = float(pop.ff_params.get('r_core_fixed', 0.0))
-        if ff in ('cs_sphere_by_core', 'cs_spheroid_by_core'):
-            r_c_arr = radius_grid
-            r_t_arr = radius_grid + t
-        elif ff == 'cs_sphere_by_shell':
-            r_c_arr = np.full_like(radius_grid, r_cf)
-            r_t_arr = r_cf + radius_grid
-        else:  # by_total
-            r_t_arr = radius_grid
-            r_c_arr = np.maximum(radius_grid - t, 0.0)
-        V_c = _volume_sphere(r_c_arr)
-        V_t = _volume_sphere(r_t_arr)
-        num_cs = d_rho_c * V_c * (3.0 / 5.0) * r_c_arr ** 2 + \
-                 d_rho_s * (V_t * (3.0 / 5.0) * r_t_arr ** 2 -
-                            V_c * (3.0 / 5.0) * r_c_arr ** 2)
-        den_cs = d_rho_c * V_c + d_rho_s * V_t
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            rg2_integrand = np.where(den_cs > 0, num_cs / den_cs,
-                                     (3.0 / 5.0) * r_t_arr ** 2)
-    else:
-        # Sphere: Rg²(r) = 3/5 · r²
-        rg2_integrand = (3.0 / 5.0) * radius_grid ** 2
+    is_cs = ff.startswith(('cs_', 'css_'))
+    geom = _pop_geometry(radius_grid, pop)
 
     if vol_tot > 0:
-        Rg2 = np.sum(rg2_integrand * vol_dist * dr) / vol_tot
+        Rg2 = np.sum(geom['rg2'] * vol_dist * dr) / vol_tot
         Rg = np.sqrt(max(Rg2, 0.0))
+        specific_surface = np.sum(geom['sv'] * vol_dist * dr) / vol_tot
     else:
         Rg = 0.0
-
-    # Specific surface Sv = S/V (volume-averaged)  [Å⁻¹]
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        safe_r = np.maximum(radius_grid, 1e-30)
-        if ff == 'cylinder_ar':
-            AR = float(pop.ff_params.get('aspect_ratio', 1.0))
-            # Sv(r) = 2/L + 2/r = 2/(AR·r) + 2/r
-            sv_integrand = 2.0 / (max(AR, 1e-30) * safe_r) + 2.0 / safe_r
-        elif ff == 'cylinder_length':
-            length = float(pop.ff_params.get('length', 100.0))
-            # Sv(r) = 4/H + 2/r  where H = total height = length
-            sv_integrand = 4.0 / max(length, 1e-30) + 2.0 / safe_r
-        elif is_cs:
-            # Sv based on outer surface only: Sv = 3/R_total (Porod law outer interface)
-            safe_rt = np.maximum(r_t_arr, 1e-30)
-            sv_integrand = 3.0 / safe_rt
-        else:
-            # Sphere: Sv(r) = 3/r
-            sv_integrand = 3.0 / safe_r
-
-        if vol_tot > 0:
-            specific_surface = np.sum(sv_integrand * vol_dist * dr) / vol_tot
-        else:
-            specific_surface = 0.0
+        specific_surface = 0.0
 
     # For core-shell: also report volume-weighted mean outer radius
     result = {
@@ -1529,7 +1454,7 @@ def compute_derived(radius_grid, vol_dist, num_dist, pop) -> dict:
         'specific_surface': specific_surface,
     }
     if is_cs and vol_tot > 0:
-        result['r_total_mean'] = float(np.sum(r_t_arr * vol_dist * dr) / vol_tot)
+        result['r_total_mean'] = float(np.sum(geom['r_outer'] * vol_dist * dr) / vol_tot)
     return result
 
 
@@ -1678,20 +1603,24 @@ class ModelingEngine:
         If pop.use_number_dist is True, the analytical PDF is treated as a
         number distribution and converted to volume by multiplying by V(r).
         """
+        if not np.all(np.isfinite(radius_grid)) or np.any(radius_grid <= 0):
+            raise ValueError(
+                f"{pop.dist_type} distribution with {dict(pop.dist_params)} gives a "
+                f"non-physical radius grid ({np.nanmin(radius_grid):.4g} to "
+                f"{np.nanmax(radius_grid):.4g} Å); check its parameters.")
         dr = bin_widths(radius_grid)
         raw_pdf = D.pdf(pop.dist_type, radius_grid, pop.dist_params)
 
-        # Guard against all-zero / NaN
-        if not np.any(np.isfinite(raw_pdf)) or np.sum(raw_pdf * dr) <= 0:
-            raw_pdf = np.ones_like(radius_grid)
+        # A distribution that is zero or non-finite on its own grid has no
+        # shape to normalise. Substituting a flat one would fit a different
+        # model under the user's parameter values, so refuse instead.
+        if not np.all(np.isfinite(raw_pdf)) or np.sum(raw_pdf * dr) <= 0:
+            raise ValueError(
+                f"{pop.dist_type} distribution with {dict(pop.dist_params)} is zero "
+                f"or not finite on its radius grid; check its parameters.")
 
-        ff = getattr(pop, 'form_factor', 'sphere')
-        if ff.startswith('cylinder'):
-            V_r = _volume_cylinder(radius_grid, pop)
-        elif ff.startswith('cs_'):
-            V_r = _volume_coreshell(radius_grid, pop)
-        else:
-            V_r = _volume_sphere(radius_grid)      # particle volume per bin  [Å³]
+        # Whole-particle volume per bin [Å³] — the G-matrix normalisation.
+        V_r = _pop_geometry(radius_grid, pop)['volume']
 
         if pop.use_number_dist:
             num_raw = raw_pdf
@@ -1718,7 +1647,10 @@ class ModelingEngine:
     @staticmethod
     def _cache_key(pop: SizeDistPopulation, q: np.ndarray) -> str:
         data = {
-            'q': q.tobytes().hex()[:32],        # first 32 hex chars as proxy
+            # The whole grid: two grids sharing their first points must not
+            # share a G matrix (they did when only 16 bytes were hashed).
+            'q': hashlib.md5(np.ascontiguousarray(q, dtype=float).tobytes()).hexdigest(),
+            'nq': int(np.size(q)),
             'dist_type': pop.dist_type,
             'dist_params': sorted(pop.dist_params.items()),
             'form_factor': pop.form_factor,
@@ -1919,6 +1851,12 @@ class ModelingEngine:
                         )
                         if memo_key is not None:
                             self._pop_memo[i] = (memo_key, q, rg, vd, nd, I_pop)
+                I_pop = np.asarray(I_pop)
+                if np.iscomplexobj(I_pop):
+                    raise ValueError("model intensity is complex; a parameter is "
+                                     "outside the model's domain")
+                if strict and not np.all(np.isfinite(I_pop)):
+                    raise ValueError("model intensity is not finite (NaN or Inf)")
             except Exception as e:
                 if strict:
                     raise PopulationEvaluationError(
@@ -2123,10 +2061,19 @@ class ModelingEngine:
             self._eval_failures += 1
             self._eval_failure_last = str(exc)
             return np.full(len(q), _FAILED_TRIAL_RESIDUAL, dtype=float)
+        # A non-finite model is a failed trial, never a perfect one: zeroing
+        # its residuals would score it chi² = 0. Only points whose *data* are
+        # not finite get zero weight.
+        data_ok = np.isfinite(I) & np.isfinite(sigma)
+        if not np.all(np.isfinite(I_model[data_ok])):
+            self._eval_failures += 1
+            self._eval_failure_last = ("model intensity is not finite (NaN or Inf) "
+                                       "at these parameters")
+            return np.full(len(q), _FAILED_TRIAL_RESIDUAL, dtype=float)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             resid = (I - I_model) / np.maximum(sigma, 1e-30)
-        return np.where(np.isfinite(resid), resid, 0.0)
+        return np.where(data_ok, resid, 0.0)
 
     def _chi2(
         self, x: np.ndarray, keys: list, config: ModelingConfig,
@@ -2430,6 +2377,7 @@ class ModelingEngine:
                 population missing and report success for it.
         """
         # Fresh fit — discard anything cached from a previous fit() call
+        self._g_cache.clear()
         self._fit_g_cache.clear()
         self._fit_g_keys.clear()
         self._rg_cache.clear()
