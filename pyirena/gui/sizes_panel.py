@@ -894,7 +894,7 @@ def _style_axes(plot_item):
 # SizesFitPanel
 # ─────────────────────────────────────────────────────────────────────────────
 
-class SizesFitPanel(FitStampMixin, SeriesHostMixin, SlitSmearingMixin, QWidget):
+class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
     # Series drawer (gui/series/): "Fit" is Fit Cmplx. Bckg. & Sizes, which runs
     # the checked power-law/background pre-fits first, as batch does (fit-runner D4).
     _series_tool_key = "sizes"
@@ -2861,6 +2861,8 @@ class SizesFitPanel(FitStampMixin, SeriesHostMixin, SlitSmearingMixin, QWidget):
         bg_q_max = state.get('background_q_max')
         self.bg_q_min_edit.setText(str(bg_q_min) if bg_q_min is not None else '')
         self.bg_q_max_edit.setText(str(bg_q_max) if bg_q_max is not None else '')
+        # Slit keys are saved; read them back too (review #31).
+        self._apply_slit_state(state)
 
     def load_state(self):
         state = self.state_manager.get('sizes')

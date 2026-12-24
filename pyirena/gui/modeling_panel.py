@@ -2332,7 +2332,7 @@ class _MCWorker(QThread):
 # Main panel
 # ──────────────────────────────────────────────────────────────────────────────
 
-class ModelingPanel(FitStampMixin, SeriesHostMixin, SlitSmearingMixin, QWidget):
+class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
     # Series drawer (gui/series/). Modeling runs its own fit thread, so it
     # reports "busy" itself (series_fit_busy below).
     _series_tool_key = "modeling"
@@ -2791,6 +2791,8 @@ class ModelingPanel(FitStampMixin, SeriesHostMixin, SlitSmearingMixin, QWidget):
 
     def load_state(self):
         mod_state = self._state.get('modeling') or {}
+        # Slit keys are saved; read them back too (review #31).
+        self._apply_slit_state(mod_state)
         self.bg_edit.setText(_fmt(mod_state.get('background', 0.0)))
         self.bg_fit_cb.setChecked(mod_state.get('fit_background', True))
         nl = mod_state.get('no_limits', False)

@@ -585,7 +585,7 @@ def _grid_header(grid: QGridLayout) -> None:
 # The panel
 # ===========================================================================
 
-class CarbonFitPanel(FitStampMixin, SeriesHostMixin, QWidget):
+class CarbonFitPanel(SeriesHostMixin, FitStampMixin, QWidget):
     # Series drawer (gui/series/): "Fit" without Monte Carlo.
     _series_tool_key = "carbon_fit"
     _series_fit_method = "_on_fit"

@@ -2011,7 +2011,7 @@ def _level_state_to_panel_params(level_state: dict) -> dict:
     return params
 
 
-class UnifiedFitPanel(FitStampMixin, SeriesHostMixin, SlitSmearingMixin, QWidget):
+class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
     """
     Main Unified Fit panel for pyIrena with state management.
 
@@ -3561,13 +3561,7 @@ class UnifiedFitPanel(FitStampMixin, SeriesHostMixin, SlitSmearingMixin, QWidget
         # Slit smearing: restore length + on/off (guard against reentrant
         # reload — apply_state must not trigger a file reload).
         if hasattr(self, 'slit_smear_check'):
-            self._updating_slit_ui = True
-            try:
-                self._slit_length = float(state.get('slit_length', 0.0) or 0.0)
-                self.slit_length_edit.setText(f"{self._slit_length:.5g}")
-                self.slit_smear_check.setChecked(bool(state.get('use_slit_smearing', False)))
-            finally:
-                self._updating_slit_ui = False
+            self._apply_slit_state(state)
             self._sync_smearing_to_model()
 
         # Set cursor positions

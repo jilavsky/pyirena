@@ -616,7 +616,7 @@ class SimpleFitsGraphWindow(QWidget):
 # SimpleFitsPanel
 # ===========================================================================
 
-class SimpleFitsPanel(FitStampMixin, SeriesHostMixin, SlitSmearingMixin, QWidget):
+class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
     # Series drawer (gui/series/).
     _series_tool_key = "simple_fits"
     _series_fit_method = "_run_fit"
@@ -2264,6 +2264,8 @@ class SimpleFitsPanel(FitStampMixin, SeriesHostMixin, SlitSmearingMixin, QWidget
     def load_state(self):
         """Restore panel state from StateManager."""
         state = self.state_manager.get('simple_fits') or {}
+        # Slit keys are saved; read them back too (review #31).
+        self._apply_slit_state(state)
         # Accept legacy (pre-1.1.0) model-name spellings, e.g. the
         # "Treubner-Strey" typo, so old saved state / result files still
         # restore the correct model instead of silently falling back.
