@@ -28,14 +28,21 @@ The converted file is placed next to the original text file with the same
 stem and a ``.h5`` extension: ``mydata.dat`` → ``mydata.h5`` (also applies
 to ``.txt`` and ``.csv`` sources).
 
-Collision guard: if ``mydata.h5`` already exists and was NOT created by
-pyirena (no provenance marker), the fallback name ``mydata_NX.h5`` is used
-and a one-line notice is printed.
+Ownership: a converted file carries the name of its source text file in the
+``pyirena_converted_from`` root attribute. A file is *owned* by a text file
+only when that attribute names it. An existing file that is not owned by the
+requested source (a foreign HDF5, or the conversion of ``mydata.txt`` when
+``mydata.dat`` is asked for) is never reused, rewritten or truncated; the next
+free name is used instead: ``mydata.h5``, ``mydata_NX.h5``,
+``mydata_dat_NX.h5``, ``mydata_dat_NX_2.h5``, … A file already owned by the
+source at any of these names is found first, so results stored there are
+not stranded.
 
-Caching: if the sibling already exists, has the provenance marker, is newer
-than the text file, and was converted with the same ``q_unit``, it is
-returned as-is without re-reading the source. Pass ``force=True`` to always
-regenerate.
+Caching: if the owned sibling is newer than the text file and was converted
+with the same ``q_unit``, it is returned as-is without re-reading the source.
+Pass ``force=True`` to always regenerate. A rebuild is written to a temporary
+file and moved into place only when complete, so a failed conversion leaves
+the previous file as it was.
 
 Q units
 -------
@@ -50,6 +57,7 @@ invalidates any previously cached sibling.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional, Tuple
@@ -239,9 +247,8 @@ def ensure_nxcansas_sibling(
     if not text_path.exists():
         raise RuntimeError(f"Text file not found: '{text_path}'")
 
-    # ── Determine output path (with collision guard) ───────────────────────
-    preferred = converted_sibling_path(text_path)  # <stem>.h5
-    out_path = _resolve_output_path(text_path, preferred)
+    # ── Determine output path: owned by this source, or a free name ────────
+    out_path = _resolve_output_path(text_path)
 
     # ── Cache check ───────────────────────────────────────────────────────
     if not force and _is_valid_sibling(out_path, text_path, q_unit):
@@ -251,6 +258,7 @@ def ensure_nxcansas_sibling(
 
     # ── An existing converted file is about to be rewritten ──────────────
     rebuild = _pending_rebuild(out_path, text_path, q_unit, force)
+    keep_backup = False
     if rebuild is not None and rebuild.stored_results:
         decision = confirm_rebuild(rebuild) if confirm_rebuild is not None else "recreate"
         if decision == "keep":
@@ -258,8 +266,7 @@ def ensure_nxcansas_sibling(
             return out_path
         if decision != "recreate":
             raise ConversionCancelled(rebuild.describe())
-        backup = _backup_sibling(out_path, rebuild.old_q_unit)
-        logger.warning("%s The old file was kept as '%s'.", rebuild.describe(), backup.name)
+        keep_backup = True   # the old file is moved aside only once the new one is complete
 
     # ── Read raw text ─────────────────────────────────────────────────────
     raw = readTextFile(str(text_path.parent), text_path.name,
@@ -306,24 +313,47 @@ def ensure_nxcansas_sibling(
     }
 
     # ── Write HDF5 ────────────────────────────────────────────────────────
-    create_nxcansas_file(
-        filepath=out_path,
-        q=Q,
-        intensity=I,
-        error=E,
-        dq=dQ,
-        sample_name=text_path.stem,
-        metadata=metadata,
-    )
-
-    # Write the provenance markers so the collision guard can identify our
-    # files, and so a later q_unit change can invalidate this cached sibling.
+    # Into a temporary file first: the existing file (ours, possibly holding
+    # stored results) is replaced only once the new one is complete.
     from pyirena.io.h5open import open_h5
-    with open_h5(out_path, 'a') as f:
-        f.attrs[_PROVENANCE_ATTR] = text_path.name
-        f.attrs[_Q_UNIT_ATTR] = q_unit
-        f.attrs[_ERROR_FRACTION_ATTR] = float(error_fraction)
-        f.attrs[_N_SYNTHESIZED_ATTR] = int(report['n_e_synthesized'])
+    tmp_path = out_path.with_name(f".{out_path.name}.converting.tmp")
+    try:
+        create_nxcansas_file(
+            filepath=tmp_path,
+            q=Q,
+            intensity=I,
+            error=E,
+            dq=dQ,
+            sample_name=text_path.stem,
+            metadata=metadata,
+        )
+        # Provenance markers: the ownership check identifies our files by
+        # the source name, and a later q_unit change invalidates the cache.
+        with open_h5(tmp_path, 'a') as f:
+            f.attrs['file_name'] = out_path.name
+            f.attrs[_PROVENANCE_ATTR] = text_path.name
+            f.attrs[_Q_UNIT_ATTR] = q_unit
+            f.attrs[_ERROR_FRACTION_ATTR] = float(error_fraction)
+            f.attrs[_N_SYNTHESIZED_ATTR] = int(report['n_e_synthesized'])
+
+        # The name may have been taken by someone else meanwhile; never
+        # replace a file this source does not own.
+        if out_path.exists() and not _is_owned_by(out_path, text_path):
+            raise RuntimeError(
+                f"'{out_path.name}' appeared during conversion of "
+                f"'{text_path.name}' and is not a pyIrena conversion of it; "
+                "it was left unchanged. Convert again.")
+        if keep_backup and out_path.exists():
+            backup = _backup_sibling(out_path, rebuild.old_q_unit)
+            logger.warning("%s The old file was kept as '%s'.",
+                           rebuild.describe(), backup.name)
+        os.replace(tmp_path, out_path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                logger.debug("Could not remove %s", tmp_path, exc_info=True)
 
     logger.info("ensure_nxcansas_sibling: wrote '%s' (%d pts)", out_path.name, len(Q))
     return out_path
@@ -331,19 +361,52 @@ def ensure_nxcansas_sibling(
 
 # ── Internal helpers ──────────────────────────────────────────────────────────
 
+def _converted_from(path: Path) -> Optional[str]:
+    """The source name recorded in *path*'s provenance marker, or None.
+
+    None means the file is missing, unreadable, or not a pyIrena conversion.
+    """
+    if not path.exists():
+        return None
+    try:
+        from pyirena.io.h5open import open_h5
+        with open_h5(path, 'r') as f:
+            if _PROVENANCE_ATTR not in f.attrs:
+                return None
+            marker = f.attrs[_PROVENANCE_ATTR]
+    except Exception:
+        logger.debug("Could not inspect %s; treating as foreign file", path,
+                     exc_info=True)
+        return None
+    if isinstance(marker, bytes):
+        marker = marker.decode('utf-8', errors='replace')
+    return str(marker)
+
+
+def _is_owned_by(path: Path, source: Path) -> bool:
+    """True if *path* is a pyIrena conversion of *source* (same directory).
+
+    The marker holds the source file name. The comparison ignores case, since
+    names differing only in case are the same file on macOS and Windows.
+    """
+    marker = _converted_from(path)
+    return marker is not None and marker.casefold() == source.name.casefold()
+
+
 def _is_valid_sibling(sibling: Path, source: Path, q_unit: str = '1/A') -> bool:
-    """True if sibling exists, has our marker, is newer than source, and was
+    """True if sibling is a conversion of *source*, is newer than it, and was
     converted with the same ``q_unit`` requested now (older siblings without
     a recorded unit are treated as ``'1/A'``, matching pre-feature behavior).
     """
-    if not sibling.exists():
+    if not _is_owned_by(sibling, source):
         return False
     try:
         from pyirena.io.h5open import open_h5
         with open_h5(sibling, 'r') as f:
-            if _PROVENANCE_ATTR not in f.attrs:
-                return False
-            if f.attrs.get(_Q_UNIT_ATTR, '1/A') != q_unit:
+            unit = f.attrs.get(_Q_UNIT_ATTR, '1/A')
+            if isinstance(unit, bytes):
+                unit = unit.decode('utf-8', errors='replace')
+            if str(unit) != q_unit:
                 return False
         src_mtime = source.stat().st_mtime
         sib_mtime = sibling.stat().st_mtime
@@ -368,13 +431,11 @@ def _stored_results(sibling: Path) -> list:
 
 def _pending_rebuild(sibling: Path, source: Path, q_unit: str, force: bool):
     """A :class:`SiblingRebuild` when *sibling* is ours and would be rewritten."""
-    if not sibling.exists():
-        return None
+    if not _is_owned_by(sibling, source):
+        return None                             # not ours: never overwritten
     try:
         from pyirena.io.h5open import open_h5
         with open_h5(sibling, 'r') as f:
-            if _PROVENANCE_ATTR not in f.attrs:
-                return None                     # not ours: never overwritten
             old_unit = f.attrs.get(_Q_UNIT_ATTR, '1/A')
             if isinstance(old_unit, bytes):
                 old_unit = old_unit.decode('utf-8', errors='replace')
@@ -431,30 +492,57 @@ def _warn_if_error_fraction_changed(sibling: Path, error_fraction: float) -> Non
             sibling.name, float(used), n_synth, float(error_fraction))
 
 
-def _resolve_output_path(text_path: Path, preferred: Path) -> Path:
-    """Return preferred path unless it's an unrelated HDF5 (collision guard).
+#: Upper bound on numbered fallback names; past it the conversion refuses.
+_MAX_FALLBACK_NAMES = 100
 
-    If ``preferred`` exists without our provenance marker, fall back to
-    ``<stem>_NX.h5`` and print a one-line notice.
+
+def _candidate_paths(text_path: Path):
+    """Names a conversion of *text_path* may take, in order of preference.
+
+    Yields ``(path, numbered)``; numbered names are taken in sequence.
     """
-    if not preferred.exists():
-        return preferred
+    stem = text_path.stem
+    ext = text_path.suffix.lstrip('.') or 'txt'
+    yield text_path.with_name(stem + '.h5'), False
+    yield text_path.with_name(stem + '_NX.h5'), False
+    yield text_path.with_name(f"{stem}_{ext}_NX.h5"), False
+    for n in range(2, _MAX_FALLBACK_NAMES):
+        yield text_path.with_name(f"{stem}_{ext}_NX_{n}.h5"), True
 
-    # Check whether it's ours
-    try:
-        from pyirena.io.h5open import open_h5
-        with open_h5(preferred, 'r') as f:
-            if _PROVENANCE_ATTR in f.attrs:
-                return preferred   # Our file — safe to overwrite/reuse
-    except Exception:
-        # Can't read it → treat as foreign
-        logger.debug("Could not inspect %s; treating as foreign file", preferred,
-                     exc_info=True)
 
-    # Foreign file: use fallback name
-    fallback = text_path.with_name(text_path.stem + '_NX.h5')
-    logger.info(
-        f"[pyirena] Note: '{preferred.name}' already exists and was not created by "
-        f"pyirena. Using '{fallback.name}' for the converted copy."
-    )
-    return fallback
+def _resolve_output_path(text_path: Path) -> Path:
+    """Return the HDF5 path for converting *text_path*.
+
+    An existing file owned by *text_path* (its provenance marker names this
+    source) is returned first, wherever it sits in the candidate list, so a
+    file holding stored results keeps being used. Otherwise the first name
+    that does not exist is returned. A file owned by another source or not
+    made by pyIrena is never chosen.
+
+    Raises:
+        RuntimeError: every candidate name is taken by another file.
+    """
+    first_free = None
+    for path, numbered in _candidate_paths(text_path):
+        if not path.exists():
+            if first_free is None:
+                first_free = path
+            if numbered:        # numbered names are taken in sequence: a gap ends them
+                break
+            continue
+        if _is_owned_by(path, text_path):
+            return path
+    if first_free is None:
+        raise RuntimeError(
+            f"Cannot convert '{text_path.name}': all {_MAX_FALLBACK_NAMES} candidate "
+            "HDF5 names next to it are taken by other files.")
+    preferred = text_path.with_name(text_path.stem + '.h5')
+    if first_free != preferred:
+        owner = _converted_from(preferred)
+        why = (f"is the conversion of '{owner}'" if owner is not None
+               else "was not created by pyIrena")
+        logger.info(
+            "[pyirena] Note: '%s' already exists and %s. Using '%s' for the "
+            "converted copy of '%s'.", preferred.name, why, first_free.name,
+            text_path.name)
+    return first_free

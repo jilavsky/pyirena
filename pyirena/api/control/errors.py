@@ -28,6 +28,16 @@ def no_model(session_id: str) -> dict:
 
 
 def no_fit(session_id: str) -> dict:
+    from pyirena.api.control.session import get_session
+    s = get_session(session_id)
+    if s is not None and s.fit_is_stale:
+        return make_error(
+            f"Session '{session_id}': the settings (parameters, bounds, fixed "
+            "flags, options or fit Q range) have changed since the last fit, so "
+            "that fit no longer describes them.",
+            suggestion="Run the fit again before reading, saving or exporting results.",
+            code="FIT_STALE",
+        )
     return make_error(
         f"Session '{session_id}' has no fit results yet.",
         suggestion="Call run_fit() first.",

@@ -23,6 +23,71 @@ Q_UNIT_TO_ANGSTROM = {
 }
 
 
+# Length units a Q-like quantity (Q, dQ, slit length) may be stored in, as the
+# length of one unit in Å. Q in "1/<unit>" is converted to 1/Å by dividing by
+# this length. Used for the ``units`` attribute of NXcanSAS datasets.
+_LENGTH_IN_ANGSTROM = {
+    'a': 1.0, 'å': 1.0, 'ang': 1.0, 'angstrom': 1.0, 'angstroms': 1.0,
+    'nm': 10.0, 'nanometer': 10.0, 'nanometers': 10.0, 'nanometre': 10.0,
+    'nanometres': 10.0,
+    'pm': 0.01,
+    'um': 1e4, 'µm': 1e4, 'μm': 1e4, 'micron': 1e4, 'microns': 1e4,
+    'mm': 1e7,
+    'cm': 1e8,
+    'm': 1e10, 'meter': 1e10, 'meters': 1e10, 'metre': 1e10, 'metres': 1e10,
+}
+
+
+def q_unit_to_angstrom(units, what='Q'):
+    """Factor converting an inverse-length quantity stored in *units* to 1/Å.
+
+    Reads the ``units`` attribute of an NXcanSAS Q, Q-resolution or slit
+    length dataset: ``'1/angstrom'``, ``'1/nm'``, ``'nm^-1'``, ``'A-1'``,
+    ``'1/m'`` and similar spellings. Absent or empty units return 1.0: files
+    without unit metadata have always been read as 1/Å, and still are.
+
+    Args:
+        units: The attribute value (str, bytes, or None).
+        what: Name of the quantity, for the error message.
+
+    Returns:
+        float: multiply the stored values by this to get 1/Å.
+
+    Raises:
+        ValueError: *units* is given but is not a recognised inverse length.
+    """
+    if units is None:
+        return 1.0
+    if isinstance(units, bytes):
+        units = units.decode('utf-8', errors='replace')
+    if hasattr(units, 'ndim') and getattr(units, 'ndim', 0) >= 1:
+        flat = np.asarray(units).ravel().tolist()
+        units = flat[0] if flat else ''
+        if isinstance(units, bytes):
+            units = units.decode('utf-8', errors='replace')
+    text = ''.join(str(units).split()).lower()
+    if not text:
+        return 1.0
+    base = None
+    if text.startswith('1/'):
+        base = text[2:]
+    elif text.startswith('inverse'):
+        base = text[len('inverse'):]
+    else:
+        for tail in ('^-1', '**-1', '⁻¹', '-1'):
+            if text.endswith(tail):
+                base = text[:-len(tail)]
+                break
+    length = _LENGTH_IN_ANGSTROM.get(base) if base else None
+    if length is None:
+        raise ValueError(
+            f"{what} has units '{units}', which pyIrena does not recognise as an "
+            "inverse length. Supported: 1/angstrom, 1/nm, 1/m, 1/um, 1/mm, 1/pm "
+            "(also written as nm^-1, A-1, ...). Fix the units attribute in the file."
+        )
+    return 1.0 / length
+
+
 def _read_text_lines(filepath):
     """Read a data file as text, tolerating whichever encoding it arrived in.
 
@@ -236,6 +301,10 @@ def readSimpleHDF5(path, filename):
                 if q_path in f and i_path in f:
                     Q = f[q_path][()]
                     I = f[i_path][()]
+                    q_units = f[q_path].attrs.get('units')
+                    q_factor = q_unit_to_angstrom(q_units, f"Q in {filename}")
+                    if q_factor != 1.0:
+                        Q = np.asarray(Q, dtype=float) * q_factor
 
                     # Try to find error data
                     error = None
@@ -250,6 +319,11 @@ def readSimpleHDF5(path, filename):
                         dq_path = f"{base}/{dq_name}".strip('/') if base else dq_name
                         if dq_path in f:
                             dQ = f[dq_path][()]
+                            dq_units = f[dq_path].attrs.get('units', q_units)
+                            dq_factor = q_unit_to_angstrom(dq_units,
+                                                           f"Q resolution in {filename}")
+                            if dq_factor != 1.0:
+                                dQ = np.asarray(dQ, dtype=float) * dq_factor
                             break
 
                     _require_scattering_data(Q, I, filename)
@@ -580,16 +654,46 @@ def _read_one_sasdata(f, data_path):
     # attribute-driven detection matches how SasView decides to smear, so files
     # from any NXcanSAS pipeline (not just Matilda's ``_SMR`` naming) work.
     slit_length = 0.0
+    dql_units = None
     resolution_tokens = _attr_all_str(Q_attributes.get('resolutions'))
     has_dql = 'dQl' in resolution_tokens or f"{data_path}/dQl" in f
     if has_dql and f"{data_path}/dQl" in f:
         try:
-            slit_length = float(np.asarray(f[f"{data_path}/dQl"][()]).ravel()[0])
+            dql_ds = f[f"{data_path}/dQl"]
+            slit_length = float(np.asarray(dql_ds[()]).ravel()[0])
+            dql_units = dql_ds.attrs.get('units')
         except Exception:
             slit_length = 0.0
     is_slit_smeared = slit_length > 0
 
-    _require_scattering_data(Q, intensity, os.path.basename(getattr(f, 'filename', '') or data_path))
+    fname = os.path.basename(getattr(f, 'filename', '') or data_path)
+    _require_scattering_data(Q, intensity, fname)
+
+    # --- Units: everything Q-like comes back in 1/Å ---------------------------
+    # pyIrena computes in 1/Å. A file that labels Q in 1/nm (or another inverse
+    # length) is converted here, at the one reader every tool uses, so no
+    # analysis sees nm⁻¹ numbers as Å⁻¹. dQ and the slit length are converted
+    # by their own units attribute, falling back to Q's when they have none.
+    # Data without any units attribute are taken as 1/Å, as they always were.
+    q_units_raw = Q_attributes.get('units')
+    q_factor = q_unit_to_angstrom(q_units_raw, f"Q in {fname}")
+    q_unit_original = None
+    if q_factor != 1.0:
+        Q = np.asarray(Q, dtype=float) * q_factor
+        q_unit_original = _attr_first_str(q_units_raw)
+        Q_attributes['units'] = '1/angstrom'
+        Q_attributes['units_original'] = q_unit_original
+        logging.info("%s: Q converted from %s to 1/angstrom (x%g)",
+                     fname, q_unit_original, q_factor)
+    if dQ is not None:
+        dq_units = dQ_attributes.get('units', q_units_raw)
+        dq_factor = q_unit_to_angstrom(dq_units, f"Q resolution in {fname}")
+        if dq_factor != 1.0:
+            dQ = np.asarray(dQ, dtype=float) * dq_factor
+            dQ_attributes['units'] = '1/angstrom'
+    if slit_length > 0:
+        sl_units = dql_units if dql_units is not None else q_units_raw
+        slit_length = slit_length * q_unit_to_angstrom(sl_units, f"slit length in {fname}")
 
     return {
         'Intensity': intensity,
@@ -610,6 +714,11 @@ def _read_one_sasdata(f, data_path):
         # plan §3.2): slit_length in 1/Å (0.0 => pinhole), is_slit_smeared bool.
         'slit_length': slit_length,
         'is_slit_smeared': is_slit_smeared,
+        # Where the curve was read from, and the unit Q had in the file when
+        # it was not already 1/Å (None otherwise). Writers that replace a
+        # curve in a copy of this file use data_path to find it again.
+        'data_path': data_path,
+        'q_unit_original': q_unit_original,
     }
 
 

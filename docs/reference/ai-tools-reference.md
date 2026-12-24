@@ -655,6 +655,17 @@ save_fit(session_id)              → write back to HDF5
 export_fit_report(session_id)     → markdown summary
 ```
 
+A fit belongs to the settings it was run with. Changing any parameter value,
+bound, fixed flag, level option or the fit Q range afterwards makes it stale:
+results, quality, save and export then return `FIT_STALE` until `run_fit` is
+called again. This applies to all six tools.
+
+`save_*(…, output_path=…)` into an **existing** file other than the
+session's own is accepted only when that file holds the same curve (Q, I,
+uncertainties, slit length). That lets several analyses of one curve go into
+one file. Otherwise the save returns `TARGET_DATA_MISMATCH` and leaves the
+file untouched.
+
 ### Session lifecycle
 
 | Tool | Returns |

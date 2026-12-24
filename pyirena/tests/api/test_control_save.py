@@ -166,3 +166,84 @@ def test_sizes_save_records_slit_provenance(tmp_path):
         assert float(g.attrs["slit_length"]) == pytest.approx(0.02)
         assert bool(g.attrs["data_is_slit_smeared"]) is True
         assert "intensity_model_ideal" in g
+
+
+# ── Save As onto an existing file (2026 year-end review #4) ──────────────────
+
+def _make_curve(folder: Path, name: str, factor: float = 1.0) -> Path:
+    q = np.geomspace(0.001, 0.2, 100)
+    intensity = factor * (10 * np.exp(-(40 * q) ** 2 / 3) + 0.1)
+    fp = folder / name
+    create_nxcansas_file(fp, q, intensity, error=0.05 * intensity, sample_name="s")
+    return fp
+
+
+def _array_session(factor: float = 1.0) -> str:
+    q = np.geomspace(0.001, 0.2, 100)
+    intensity = factor * (10 * np.exp(-(40 * q) ** 2 / 3) + 0.1)
+    res = ctrl.open_dataset_from_data(list(q), list(intensity),
+                                      error=list(0.05 * intensity))
+    return res["session_id"]
+
+
+@pytest.mark.parametrize("fit, save", [
+    (_fit_unified, ctrl.save_fit),
+    (_fit_sizes, ctrl.save_sizes_fit),
+])
+def test_save_to_unrelated_existing_file_is_refused(tmp_path, fit, save):
+    a = _make_curve(tmp_path, "a.h5")
+    b = _make_curve(tmp_path, "b.h5", factor=3.0)
+    before = b.read_bytes()
+    sid = ctrl.open_dataset(str(a))["session_id"]
+    fit(sid)
+    res = save(sid, output_path=str(b))
+    assert res.get("code") == "TARGET_DATA_MISMATCH"
+    assert b.read_bytes() == before                 # B unchanged
+    with h5py.File(a) as f:                         # A not written either
+        assert not any(k.endswith("_results") for k in f["entry"])
+
+
+def test_save_to_matching_existing_file_accumulates(tmp_path):
+    a = _make_curve(tmp_path, "a.h5")
+    b = _make_curve(tmp_path, "b.h5")               # same curve, other file
+    sid = ctrl.open_dataset(str(a))["session_id"]
+    _fit_unified(sid)
+    assert "error" not in ctrl.save_fit(sid, output_path=str(b))
+    _fit_sizes(sid)
+    assert "error" not in ctrl.save_sizes_fit(sid, output_path=str(b))
+    with h5py.File(b) as f:
+        assert "entry/unified_fit_results" in f and "entry/sizes_results" in f
+
+
+def test_save_to_new_file_and_in_place_still_work(tmp_path):
+    a = _make_curve(tmp_path, "a.h5")
+    sid = ctrl.open_dataset(str(a))["session_id"]
+    _fit_unified(sid)
+    assert "error" not in ctrl.save_fit(sid, output_path=str(tmp_path / "new.h5"))
+    assert "error" not in ctrl.save_fit(sid)        # in place
+    with h5py.File(a) as f:
+        assert "entry/unified_fit_results" in f
+
+
+def test_array_session_save_targets(tmp_path):
+    sid = _array_session()
+    _fit_unified(sid)
+    new = tmp_path / "new.h5"
+    assert "error" not in ctrl.save_fit(sid, output_path=str(new))
+    assert "error" not in ctrl.save_fit(sid, output_path=str(new))   # same data again
+    other = _make_curve(tmp_path, "other.h5", factor=3.0)
+    before = other.read_bytes()
+    assert ctrl.save_fit(sid, output_path=str(other)).get("code") == "TARGET_DATA_MISMATCH"
+    assert other.read_bytes() == before
+
+
+def test_slit_length_must_match(tmp_path):
+    from pyirena.io._nxcansas_common import append_dql
+    a = _make_curve(tmp_path, "a.h5")
+    append_dql(a, 0.02)
+    b = _make_curve(tmp_path, "b.h5")               # same arrays, pinhole
+    sid = ctrl.open_dataset(str(a))["session_id"]
+    _fit_unified(sid)
+    res = ctrl.save_fit(sid, output_path=str(b))
+    assert res.get("code") == "TARGET_DATA_MISMATCH"
+    assert "slit length" in res["error"]

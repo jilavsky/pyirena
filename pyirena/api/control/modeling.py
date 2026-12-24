@@ -934,11 +934,13 @@ def run_modeling_fit(session_id: str, fit_method: str = "local",
             code="FIT_EXCEPTION",
         )
 
-    s.last_fit_result = result
     # The engine returns the fitted config; adopt it so follow-up calls see the
     # optimised values (parity with the GUI, where the panel updates in place).
+    # Adopt it before storing the fit: the fit is stamped with the settings it
+    # belongs to (Session.last_fit_result), and those are the fitted ones.
     s.model = result.config
     s.model.no_limits = previous_no_limits
+    s.last_fit_result = result
     s.last_uncertainty = None
 
     mc_block = None

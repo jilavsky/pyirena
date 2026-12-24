@@ -6,8 +6,10 @@ persistence across restarts.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
 import numpy as np
@@ -42,20 +44,98 @@ class Session:
     is_slit_smeared: bool = False
     slit_length: float = 0.0
 
-    # Last fit output. A plain dict for most tools, but Modeling and the
-    # Carbon model store their own result dataclass here, so anything
-    # reading it must handle both.
-    last_fit_result: Optional[Any] = None
-
-    # Monte-Carlo uncertainty block for last_fit_result (see
-    # api/control/uncertainty.py), or None when none was computed. Every
-    # run_*_fit resets it, so an uncertainty never outlives its fit.
-    last_uncertainty: Optional[dict] = None
-
     # σ for points whose uncertainty is <= 0, as a fraction of |I| (the
     # shared data rule, core/fit_data.py). open_dataset_from_data takes it
     # from its error_fraction argument; 5 % otherwise.
     error_fraction: float = 0.05
+
+    # Backing store for the last_fit_result / last_uncertainty properties
+    # below; use the properties, never these.
+    _fit_result: Optional[Any] = field(default=None, repr=False)
+    _fit_signature: Optional[str] = field(default=None, repr=False)
+    _uncertainty: Optional[dict] = field(default=None, repr=False)
+
+    # Last fit output. A plain dict for most tools, but Modeling and the
+    # Carbon model store their own result dataclass here, so anything
+    # reading it must handle both.
+    #
+    # A fit belongs to the settings it was computed with. When it is stored,
+    # a fingerprint of those settings is taken (fit_signature: the model's
+    # to_dict(), the fit Q range, the session's data rule, held parameters).
+    # Any later change -- a parameter value, a bound, a fixed flag, a level
+    # option, the Q range -- makes the stored fit stale, and it then reads as
+    # None everywhere: export, save, quality, residuals, uncertainties. Saving
+    # or exporting a curve, χ² or residuals that were never fitted together
+    # is therefore impossible, whichever tool or setter made the change
+    # (2026 year-end review #5). The stale result is kept in _fit_result
+    # only so the error message can say "changed since the fit".
+    @property
+    def last_fit_result(self) -> Optional[Any]:
+        if self._fit_result is None:
+            return None
+        if self._fit_signature is not None and self._fit_signature != fit_signature(self):
+            return None
+        return self._fit_result
+
+    @last_fit_result.setter
+    def last_fit_result(self, value: Optional[Any]) -> None:
+        self._fit_result = value
+        self._fit_signature = fit_signature(self) if value is not None else None
+        if value is None:
+            self._uncertainty = None
+
+    @property
+    def fit_is_stale(self) -> bool:
+        """True when a fit was stored but the settings have changed since."""
+        return self._fit_result is not None and self.last_fit_result is None
+
+    # Monte-Carlo uncertainty block for last_fit_result (see
+    # api/control/uncertainty.py), or None when none was computed. Every
+    # run_*_fit resets it, so an uncertainty never outlives its fit, and it
+    # goes stale together with the fit it belongs to.
+    @property
+    def last_uncertainty(self) -> Optional[dict]:
+        if self._uncertainty is None or self.last_fit_result is None:
+            return None
+        return self._uncertainty
+
+    @last_uncertainty.setter
+    def last_uncertainty(self, value: Optional[dict]) -> None:
+        self._uncertainty = value
+
+
+def fit_signature(session: Session) -> Optional[str]:
+    """Fingerprint of everything a stored fit depends on, or None if unknown.
+
+    The model's ``to_dict()`` (parameter values, bounds, fit flags, options,
+    slit smearing), the selected tool, the points inside the fit Q range,
+    the error fraction
+    used for points without a valid σ, and the Simple Fits held-parameter
+    set, which is session state rather than model state. None when the model
+    cannot serialise itself; a fit is then never reported stale.
+    """
+    model = session.model
+    try:
+        model_state = model.to_dict() if model is not None else None
+    except Exception:
+        return None
+    held = getattr(session, "_simple_fixed", None)
+    # The points the range selects, not the two numbers: a range clamped to
+    # the data edge selects the same points as no range at all.
+    mask = fit_mask(session)
+    state = {
+        "tool": session.model_name,
+        "model": model_state,
+        "fit_points": hashlib.sha1(np.packbits(mask).tobytes()).hexdigest()
+                      + f":{mask.size}",
+        "error_fraction": session.error_fraction,
+        "held": sorted(held) if held else [],
+    }
+    try:
+        text = json.dumps(state, sort_keys=True, default=repr)
+    except Exception:
+        return None
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()
 
 
 _SESSIONS: Dict[str, Session] = {}

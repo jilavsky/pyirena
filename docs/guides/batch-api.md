@@ -391,7 +391,8 @@ result = fit_unified(
    "Generated uncertainty fraction" (Configure → Text File Options).
 6. **Saves results** *(if `save_to_nexus=True`)* — writes to NXcanSAS HDF5:
    - NXcanSAS input → results appended to the same file
-   - Text input → new file `<stem>_NX.h5` created alongside the data
+   - Text input → the converted `<stem>.h5` next to the text file (or the
+     next free name, see `guides/data-import-and-cleaning.md`)
 7. **Returns** a result dict (see [Return structures](#return-structures)).
 
 ### Parameters

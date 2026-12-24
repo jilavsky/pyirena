@@ -139,8 +139,12 @@ reply is strict JSON: no `NaN`, no `Infinity`, so `JSON.parse` and Go's
 | `INTERNAL_ERROR` | A bug; the traceback is in the server log |
 
 Anything else is a pyIrena tool error passed through — `NO_SESSION`,
-`NO_MODEL`, `NO_FIT`, `BAD_PARAM`, `SHAPE_MISMATCH`, `TOO_MANY_POINTS`,
-`NO_VALID_POINTS`, … Each carries a `suggestion` saying what to do instead.
+`NO_MODEL`, `NO_FIT`, `FIT_STALE`, `TARGET_DATA_MISMATCH`, `BAD_PARAM`,
+`SHAPE_MISMATCH`, `TOO_MANY_POINTS`, `NO_VALID_POINTS`, … Each carries a
+`suggestion` saying what to do instead. `FIT_STALE` means a parameter, bound,
+fixed flag, option or the fit Q range changed after the last fit: run the
+fit again. `TARGET_DATA_MISMATCH` means a `save_*` `output_path` names an
+existing file holding a different curve; nothing was written.
 
 ---
 
