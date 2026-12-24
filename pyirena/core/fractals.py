@@ -607,8 +607,12 @@ def intensity_unified(params: FractalParams, q: np.ndarray) -> np.ndarray:
     Level 1 — primary sphere:
         G = 1, Rg = Rg_primary, P = 4, B = 4π / Rg_primary⁴
     Level 2 — aggregate (mass fractal):
-        G = z, Rg = Rg_aggregate, P = df,
+        G = z − 1, Rg = Rg_aggregate, P = df,
         B = (G·P / Rg^P) · Γ(P/2),  RgCutoff = Rg_primary
+
+    G₂ = z − 1 as in Igor (``Level2G = zval - 1``, assuming G₁ = 1), so the
+    forward intensity is G₁ + G₂ = z primaries.  It is also the inverse of
+    the ``Z = G2/G1 + 1`` relation used to read z back from a Unified fit.
     """
     q = np.asarray(q, dtype=np.float64)
     if not (math.isfinite(params.rg_primary) and params.rg_primary > 0):
@@ -629,13 +633,15 @@ def intensity_unified(params: FractalParams, q: np.ndarray) -> np.ndarray:
         rg2 = float(params.rg_aggregate)
         df = float(params.df)
         z = float(params.z)
-        # B for the aggregate level (matches Igor's IR3A_Calculate1DIntensity)
+        # G and B of the aggregate level, as Igor's IR3A_Calculate1DIntensity
+        # (IR3_3DModels.ipf): Level2G = z - 1, Level2B from Level2G.
+        G2 = z - 1.0
         try:
-            B2 = (z * df / (rg2 ** df)) * math.gamma(df * 0.5)
+            B2 = (G2 * df / (rg2 ** df)) * math.gamma(df * 0.5)
         except (OverflowError, ValueError):
             B2 = 0.0
         pop2 = UnifiedLevelPopulation(
-            G=z, Rg=rg2,
+            G=G2, Rg=rg2,
             B=B2, P=df,
             RgCO=rg1,                  # Rg-cutoff at primary level
             correlations=False,
