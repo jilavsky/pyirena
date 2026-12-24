@@ -97,3 +97,47 @@ def test_fewer_points_than_parameters_is_a_failure_not_an_exception():
               copy.deepcopy(pk))
     assert r["success"] is False
     assert "free parameters" in r["message"]
+
+
+# ── The saved file states what its χ² measures ──────────────────────────────
+
+@pytest.mark.parametrize("mode", ["standard", "equal", "relative"])
+def test_saved_waxs_result_records_weighting(tmp_path, mode):
+    import pyirena.api.control as ctrl
+    from pyirena.io.nxcansas_waxs_peakfit import load_waxs_peakfit_results
+
+    rng = np.random.default_rng(4)
+    q = np.linspace(0.5, 5.0, 300)
+    I = 10.0 + 2.0 / q + 50.0 * np.exp(-((q - 1.8) ** 2) / (2 * 0.12 ** 2))
+    I = I * (1 + 0.01 * rng.standard_normal(q.size))
+    sid = ctrl.open_dataset_from_data(list(q), list(I), error=list(0.01 * I))["session_id"]
+    assert "error" not in ctrl.select_waxs_model(sid)
+    assert "error" not in ctrl.find_waxs_peaks(sid)
+    assert "error" not in ctrl.run_waxs_fit(sid, weight_mode=mode)
+    out = tmp_path / f"waxs_{mode}.h5"
+    assert "error" not in ctrl.save_waxs_fit(sid, output_path=str(out))
+    back = load_waxs_peakfit_results(out)
+    assert back["weight_mode"] == mode
+    assert back["chi2_weighting"]
+    assert back["chi2_weighting"].split(":")[0] in ("chi-squared", "unweighted", "relative")
+
+
+def test_old_waxs_files_load_without_weighting(tmp_path):
+    import h5py
+
+    import pyirena.api.control as ctrl
+    from pyirena.io.nxcansas_waxs_peakfit import load_waxs_peakfit_results
+
+    q = np.linspace(0.5, 5.0, 300)
+    I = 10.0 + 2.0 / q + 50.0 * np.exp(-((q - 1.8) ** 2) / (2 * 0.12 ** 2))
+    sid = ctrl.open_dataset_from_data(list(q), list(I), error=list(0.01 * I))["session_id"]
+    ctrl.select_waxs_model(sid)
+    ctrl.find_waxs_peaks(sid)
+    ctrl.run_waxs_fit(sid)
+    out = tmp_path / "old.h5"
+    ctrl.save_waxs_fit(sid, output_path=str(out))
+    with h5py.File(out, "r+") as f:
+        g = f["entry/waxs_peakfit_results"]
+        del g.attrs["weight_mode"], g.attrs["chi2_weighting"]
+    back = load_waxs_peakfit_results(out)
+    assert back["weight_mode"] is None and back["chi2_weighting"] is None

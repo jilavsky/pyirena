@@ -1031,6 +1031,10 @@ def _chi2_weighting(weight_mode: str, has_dI: bool) -> str:
     return _CHI2_WEIGHTING[weight_mode]
 
 
+#: Public name: savers record this next to a stored χ² (``chi2_weighting``).
+describe_chi2_weighting = _chi2_weighting
+
+
 class WAXSPeakFitModel:
     """Fit engine for WAXS peak fitting.
 

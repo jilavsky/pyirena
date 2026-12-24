@@ -359,8 +359,10 @@ embedded so **Load Setup from File…** can restore it; see {ref}`hdf5-results-g
 |------|---------|
 | `.attrs['n_peaks']` | Number of fitted peaks |
 | `.attrs['bg_shape']` | Background shape string |
-| `.attrs['chi_squared']` | χ² |
-| `.attrs['reduced_chi_squared']` | χ² / dof |
+| `chi_squared` | χ² (scalar dataset; an attribute in older files) |
+| `reduced_chi_squared` | χ² / dof (scalar dataset; an attribute in older files) |
+| `.attrs['weight_mode']` | Weighting the fit used: `standard`, `equal` or `relative` |
+| `.attrs['chi2_weighting']` | What the stored χ² measures, in words. The three weightings give very different numbers for one fit (for example 0.83, 0.033 or 162), so compare χ² only between results with the same weighting. *Store in File* in the panel recomputes χ² with σ weights. Both attributes are absent in files written before 24 December 2026 |
 | `Q` | Q array in fit range (Å⁻¹) |
 | `I_fit` | Total model curve |
 | `I_bg` | Background-only curve |

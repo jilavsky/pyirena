@@ -14,6 +14,9 @@ import logging
 
 log = logging.getLogger(__name__)
 
+#: Weighting combo index → core ``weight_mode``.
+_WEIGHT_MAP = {0: "standard", 1: "equal", 2: "relative"}
+
 
 import copy
 import json
@@ -36,6 +39,7 @@ from pyirena.core.waxs_peakfit import (
     compute_adaptive_background,
     default_bg_params,
     default_peak_params,
+    describe_chi2_weighting,
     eval_background,
     eval_model,
     eval_peak,
@@ -2052,8 +2056,6 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
 
         self._set_status("Fitting…", progress=True)
 
-        # Map combo index to weight_mode string
-        _WEIGHT_MAP = {0: "standard", 1: "equal", 2: "relative"}
         weight_mode = _WEIGHT_MAP.get(self._weight_combo.currentIndex(), "standard")
 
         peaks_now     = self._get_peaks()
@@ -2431,6 +2433,12 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
             "chi2":          float(np.sum((residuals[np.isfinite(residuals)]) ** 2)),
             "dof":           max(1, np.sum(np.isfinite(self._I)) - len(peaks) * 3),
             "reduced_chi2":  float(np.nanmean(residuals ** 2)),
+            # The fit's weighting, and what the χ² above measures: Store
+            # recomputes it with σ weights (unit weights without σ),
+            # whatever weighting the fit used.
+            "weight_mode":   cached.get("weight_mode")
+                             or _WEIGHT_MAP.get(self._weight_combo.currentIndex(), "standard"),
+            "chi2_weighting": describe_chi2_weighting("standard", self._dI is not None),
         }
         try:
             from pyirena.io.nxcansas_waxs_peakfit import save_waxs_peakfit_results
@@ -2576,7 +2584,6 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
 
     def _collect_state(self) -> Dict:
         qmin, qmax = self._graph.get_q_range()
-        _WEIGHT_MAP = {0: "standard", 1: "equal", 2: "relative"}
         return {
             "q_min":       qmin,
             "q_max":       qmax,

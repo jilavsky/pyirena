@@ -8,7 +8,12 @@ Structure
 ---------
 waxs_peakfit_results/
     (attrs)  n_peaks, bg_shape, chi_squared, reduced_chi_squared, dof,
-             q_min, q_max, timestamp, program, NX_class
+             q_min, q_max, timestamp, program, NX_class,
+             weight_mode    — weighting the fit used: standard / equal / relative
+             chi2_weighting — what the stored chi_squared measures, in words
+                              (the three weightings give very different
+                              numbers for one fit). Both absent in files
+                              written before 2026-12-24.
     Q               — 1-D float64, Å⁻¹
     I_fit           — 1-D float64, total model
     I_bg            — 1-D float64, background-only model
@@ -132,6 +137,10 @@ def save_waxs_peakfit_results(
             # Fit quality stored as scalar datasets (browseable/collectable in HDF5 viewer)
             grp.create_dataset("chi_squared",         data=float(result.get("chi2", np.nan)))
             grp.create_dataset("reduced_chi_squared",  data=float(result.get("reduced_chi2", np.nan)))
+            if result.get("weight_mode"):
+                grp.attrs["weight_mode"] = str(result["weight_mode"])
+            if result.get("chi2_weighting"):
+                grp.attrs["chi2_weighting"] = str(result["chi2_weighting"])
 
             # ── Main arrays ───────────────────────────────────────────────────
             q_arr = np.asarray(q, dtype=float)
@@ -285,6 +294,12 @@ def load_waxs_peakfit_results(filepath: Path) -> Dict:
         def _arr(key):
             return np.array(grp[key], dtype=float) if key in grp else None
 
+        def _text_attr(key):
+            v = attrs.get(key)
+            if v is None:
+                return None
+            return v.decode() if isinstance(v, bytes) else str(v)
+
         def _scalar(key, default=np.nan):
             """Try dataset first (new format), fall back to attribute (old format)."""
             if key in grp and isinstance(grp[key], h5py.Dataset):
@@ -304,6 +319,9 @@ def load_waxs_peakfit_results(filepath: Path) -> Dict:
             "q_min":             float(attrs.get("q_min", np.nan)),
             "q_max":             float(attrs.get("q_max", np.nan)),
             "timestamp":         str(attrs.get("timestamp", "")),
+            # None for files written before these were recorded.
+            "weight_mode":       _text_attr("weight_mode"),
+            "chi2_weighting":    _text_attr("chi2_weighting"),
             "Q":                 _arr("Q"),
             "I_fit":             _arr("I_fit"),
             "I_bg":              _arr("I_bg"),
