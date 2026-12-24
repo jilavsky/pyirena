@@ -644,6 +644,12 @@ class CarbonFitResult:
     params: Dict[str, float] = field(default_factory=dict)
     errors: Dict[str, float] = field(default_factory=dict)
     derived: Dict[str, float] = field(default_factory=dict)
+    #: Sum of squared weighted residuals.  Under ``'sigma'`` weighting this
+    #: is the usual χ² (≈ 1 per point for a good fit); under ``'relative'``
+    #: weighting the residuals are divided by ``|I|``, so it is a sum of
+    #: squared *fractional* misfits (≈ 1e-4 per point for a perfect fit to
+    #: 1 % data) and is not comparable with a χ² — compare it only between
+    #: fits with the same weighting.
     chi_squared: float = float('nan')
     reduced_chi_squared: float = float('nan')
     n_points: int = 0
@@ -652,6 +658,10 @@ class CarbonFitResult:
     timestamp: str = ''
     quality: Dict[str, object] = field(default_factory=dict)
     warnings: List[str] = field(default_factory=list)
+    #: Monte-Carlo bookkeeping when MC was requested, in the shared
+    #: ``mc_uncertainty`` shape: ``available``, ``reason``, ``n_runs``,
+    #: ``n_ok``, ``seed``, ``sigma_source``. Empty when MC was not requested.
+    mc: Dict[str, object] = field(default_factory=dict)
 
     q: Optional[np.ndarray] = None
     I_data: Optional[np.ndarray] = None
@@ -677,6 +687,7 @@ class CarbonFitResult:
             'n_iterations': int(self.n_iterations),
             'timestamp': str(self.timestamp),
             'warnings': [str(w) for w in self.warnings],
+            'mc': dict(self.mc),
         }
 
 
@@ -1368,6 +1379,8 @@ class CarbonFitModel:
         error: Optional[np.ndarray] = None,
         progress: Optional[object] = None,
         no_limits: bool = False,
+        mc_noise_sigma: Optional[np.ndarray] = None,
+        mc_seed: Optional[int] = 12345,
     ) -> CarbonFitResult:
         """Least-squares fit of the whole model to the whole Q range.
 
@@ -1389,6 +1402,14 @@ class CarbonFitModel:
                 GUI.  Raising :class:`CarbonFitAborted` from it stops the fit
                 and restores the starting parameters — that is how the Stop
                 button works.
+            mc_noise_sigma: σ (same length as *q*) that the Monte-Carlo pass
+                perturbs with when *error* holds no usable uncertainty — the
+                caller's explicit choice, I × the "Generated uncertainty
+                fraction" in the GUI, batch and API. With neither, the
+                Monte-Carlo pass is refused (no σ is assumed) and the
+                covariance uncertainties are kept.
+            mc_seed: Seed of the Monte-Carlo perturbations; recorded in
+                ``result.mc``. None = nondeterministic.
 
         Returns:
             :class:`CarbonFitResult`.  The model itself is left holding the
@@ -1474,11 +1495,28 @@ class CarbonFitModel:
             ref.value = v
 
         errors = self._parameter_errors(sol, refs, qf.size)
-        if self.n_mc_runs and self.n_mc_runs > 1:
-            mc = self._monte_carlo(qf, If, sigma, refs, sol.x)
-            errors.update(mc)
-
         warn: List[str] = []
+        mc_info: Dict[str, object] = {}
+        if self.n_mc_runs and self.n_mc_runs > 0:
+            from pyirena.core import mc_uncertainty as mcu
+            if not sol.success:
+                # Perturbing around a fit that did not converge measures the
+                # optimiser's wandering, not the data's noise.
+                mc_info = mcu.not_available(
+                    "the main fit did not converge", int(self.n_mc_runs), 0, mc_seed)
+            else:
+                noise = (np.asarray(mc_noise_sigma, dtype=float)[mask]
+                         if mc_noise_sigma is not None else None)
+                mc_info = self._monte_carlo(
+                    qf, If, sigma, refs, sol.x, lo, hi,
+                    measured=ef, noise_sigma=noise, seed=mc_seed)
+            if mc_info.get('available'):
+                errors.update(mc_info.pop('uncertainties'))
+            else:
+                warn.append(
+                    f"Monte-Carlo uncertainty not computed: {mc_info.get('reason')}. "
+                    "The uncertainties shown are from the covariance.")
+
         if narrowed:
             warn.append(
                 'fit bounds narrowed for ' + ', '.join(narrowed)
@@ -1515,9 +1553,11 @@ class CarbonFitModel:
                 f'rather than converging. Raise max_iterations, or reduce the '
                 f'number of free parameters.')
 
-        return self._result(qf, If, ef, success=bool(sol.success),
-                            message=str(sol.message), errors=errors,
-                            n_iterations=int(state['n']), warnings_list=warn)
+        res = self._result(qf, If, ef, success=bool(sol.success),
+                           message=str(sol.message), errors=errors,
+                           n_iterations=int(state['n']), warnings_list=warn)
+        res.mc = mc_info
+        return res
 
     def _parameter_errors(self, sol, refs: List[_ParamRef],
                           n_points: int) -> Dict[str, float]:
@@ -1545,43 +1585,83 @@ class CarbonFitModel:
             log.debug("carbon_fit: covariance estimate failed", exc_info=True)
         return out
 
-    def _monte_carlo(self, q, I, sigma, refs, x_best) -> Dict[str, float]:
+    def _monte_carlo(self, q, I, sigma, refs, x_best, lo, hi, *,
+                     measured=None, noise_sigma=None, seed=12345) -> Dict[str, object]:
         """Uncertainties by refitting noise-perturbed copies of the data.
 
         More honest than the covariance estimate when parameters are
         correlated, which in this model they always are (contrast couples the
         regions).  Serial: the fit is fast enough that process startup would
         dominate, unlike Modeling's much heavier per-iteration cost.
+
+        The noise is the *measured* σ (or the caller's explicit
+        *noise_sigma* when there is none), never the residual weights:
+        under relative weighting those are ``|I|``, and perturbing by them
+        added 100 % noise and inflated the uncertainties about a hundredfold.
+        The weights still enter each refit, so every pass is the same
+        estimator as the main fit.  Each pass uses the main fit's bounds
+        (*lo*, *hi* — the no-limits bounds when the main fit ran without
+        limits) and solver settings; a pass that raises, does not converge
+        or returns a non-finite vector is counted but not used.
+
+        Returns:
+            The shared ``mc_uncertainty`` result dict; when available it holds
+            ``uncertainties`` (``{param_key: σ}``) and ``sigma_source``.
         """
-        rng = np.random.default_rng(12345)
+        from pyirena.core import mc_uncertainty as mcu
+
+        n_runs = int(self.n_mc_runs)
+        if n_runs < mcu.MIN_SUCCESSFUL_RUNS:
+            return mcu.not_available(
+                f"n_mc_runs must be at least {mcu.MIN_SUCCESSFUL_RUNS}", n_runs, 0, seed)
+        noise, source, why = mcu.resolve_noise_sigma(measured, noise_sigma, I.size)
+        if why:
+            return mcu.not_available(why, n_runs, 0, seed)
+
         samples: List[np.ndarray] = []
         saved = [r.value for r in refs]
-        lo = np.array([r.limits[0] for r in refs], dtype=float)
-        hi = np.array([r.limits[1] for r in refs], dtype=float)
-        for _ in range(int(self.n_mc_runs)):
-            I_pert = I + rng.normal(0.0, sigma)
+        x_start = np.clip(np.asarray(x_best, dtype=float),
+                          lo + 1e-12 * np.maximum(np.abs(lo), 1.0),
+                          hi - 1e-12 * np.maximum(np.abs(hi), 1.0))
+        n_done = 0
+        try:
+            for I_pert in mcu.perturbed_intensities(I, noise, n_runs, seed):
 
-            def residuals(x, _Ip=I_pert):
-                for ref, v in zip(refs, x):
-                    ref.value = v
-                with warnings.catch_warnings():
-                    warnings.simplefilter('ignore')
-                    res = (_Ip - self.evaluate(q)) / sigma
-                return np.where(np.isfinite(res), res, 1.0e6)
+                def residuals(x, _Ip=I_pert):
+                    for ref, v in zip(refs, x):
+                        ref.value = v
+                    with warnings.catch_warnings():
+                        warnings.simplefilter('ignore')
+                        res = (_Ip - self.evaluate(q)) / sigma
+                    return np.where(np.isfinite(res), res, 1.0e6)
 
-            try:
-                sol = least_squares(residuals, x_best, bounds=(lo, hi),
-                                    method='trf', max_nfev=100 * len(refs))
-                samples.append(np.asarray(sol.x, dtype=float))
-            except Exception:
-                log.debug("carbon_fit: one Monte-Carlo pass failed", exc_info=True)
-        for ref, v in zip(refs, saved):
-            ref.value = v
-        if len(samples) < 2:
-            return {}
+                n_done += 1
+                try:
+                    sol = least_squares(
+                        residuals, x_start, bounds=(lo, hi), method='trf',
+                        x_scale='jac',
+                        max_nfev=int(self.max_iterations) * max(len(refs), 1),
+                        xtol=1e-8, ftol=1e-8, gtol=1e-8)
+                except Exception:
+                    log.debug("carbon_fit: one Monte-Carlo pass failed", exc_info=True)
+                    continue
+                x = np.asarray(sol.x, dtype=float)
+                if sol.success and np.all(np.isfinite(x)):
+                    samples.append(x)
+        finally:
+            for ref, v in zip(refs, saved):
+                ref.value = v
+        n_ok = len(samples)
+        if n_ok < mcu.MIN_SUCCESSFUL_RUNS:
+            return mcu.not_available(
+                f"only {n_ok} of {n_done} perturbed refits converged", n_runs, n_ok, seed)
         arr = np.vstack(samples)
-        return {r.key: float(np.std(arr[:, i], ddof=1))
-                for i, r in enumerate(refs)}
+        out = mcu.base_result(n_runs, n_ok, seed)
+        out['n_done'] = n_done
+        out['sigma_source'] = source
+        out['uncertainties'] = {r.key: float(np.std(arr[:, i], ddof=1))
+                                for i, r in enumerate(refs)}
+        return out
 
     def _result(self, q, I, error, *, success: bool, message: str,
                 errors: Optional[Dict[str, float]] = None,

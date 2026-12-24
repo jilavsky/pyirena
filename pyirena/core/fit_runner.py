@@ -321,6 +321,7 @@ def run_waxs(model, q, intensity, error=None, *, q_min=None, q_max=None,
 def run_carbon(model, q, intensity, error=None, *, q_min=None, q_max=None,
                error_fraction: float = 0.05, weighting: Optional[str] = None,
                n_mc_runs: int = 0, no_limits: bool = False,
+               mc_noise_fraction: Optional[float] = None,
                progress=None) -> FitRun:
     """Fit a :class:`~pyirena.core.carbon_fit.CarbonFitModel` (updated in place).
 
@@ -329,7 +330,10 @@ def run_carbon(model, q, intensity, error=None, *, q_min=None, q_max=None,
     ``'auto'``). *n_mc_runs* applies to this fit only and is restored
     afterwards, as the GUI does — so a config's stored count no longer turns
     MC on by itself in batch. Uncertainties (covariance, or MC) come back in
-    ``result.errors``; ``FitRun.mc`` stays None. *progress* is the core's
+    ``result.errors`` and the MC bookkeeping in ``result.mc``; ``FitRun.mc``
+    stays None. *mc_noise_fraction*: when the data have no uncertainties, MC
+    perturbs with ``|I| ×`` this (the user's generated fraction); None =
+    MC refused, covariance kept. *progress* is the core's
     ``progress(iteration, chi2)`` callback (raise ``CarbonFitAborted`` from
     it to stop).
     """
@@ -344,7 +348,8 @@ def run_carbon(model, q, intensity, error=None, *, q_min=None, q_max=None,
     model.n_mc_runs = int(n_mc_runs or 0)
     try:
         result = model.fit(data.q, data.intensity, data.error,
-                           progress=progress, no_limits=bool(no_limits))
+                           progress=progress, no_limits=bool(no_limits),
+                           mc_noise_sigma=_mc_noise(data, mc_noise_fraction))
     finally:
         model.n_mc_runs = previous_mc
     return FitRun("carbon_fit", model, result, data, notes=data.notes())

@@ -1699,10 +1699,14 @@ class CarbonFitPanel(SeriesHostMixin, QWidget):
         # model's own Q range still selects the fitted points.
         from pyirena.core.fit_data import prepare_fit_arrays
         from pyirena.state.state_manager import text_import_settings
+        fraction = text_import_settings(self.state_manager)["error_fraction"]
         prep = prepare_fit_arrays(
             self.data['Q'], self.data['Intensity'], self.data.get('Error'),
-            text_import_settings(self.state_manager)["error_fraction"])
+            fraction)
         q, I, err = prep.q, prep.intensity, prep.error
+        # Monte-Carlo noise for data without uncertainties: the user's stated
+        # generated fraction, never the fit weights (issue #38).
+        mc_noise = np.abs(I) * float(fraction) if err is None else None
         no_limits = self.no_limits_check.isChecked()
 
         def job(progress_cb, cancel_cb):
@@ -1720,7 +1724,8 @@ class CarbonFitPanel(SeriesHostMixin, QWidget):
                     progress_cb(int(iteration), float(chi2))
 
             try:
-                return model.fit(q, I, err, progress=progress, no_limits=no_limits)
+                return model.fit(q, I, err, progress=progress, no_limits=no_limits,
+                                 mc_noise_sigma=mc_noise)
             finally:
                 model.n_mc_runs = 0
 

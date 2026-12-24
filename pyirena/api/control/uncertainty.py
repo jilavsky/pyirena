@@ -140,15 +140,22 @@ def _covariance_waxs(s) -> dict:
 def _carbon(s) -> dict:
     r = s.last_fit_result
     errors = getattr(r, "errors", None) or {}
-    # The run count of the last fit (the model's own is restored afterwards).
-    n_mc = int(getattr(s, "carbon_mc_runs", 0) or 0)
-    return {
+    # The core reports what the MC pass actually did; a refused or failed MC
+    # leaves the covariance uncertainties in place, so say so.
+    mc = getattr(r, "mc", None) or {}
+    out = {
         "available": any(_f(v) is not None for v in errors.values()),
         "reason": None if errors else "the fit returned no uncertainties",
-        "method": MONTE_CARLO if n_mc > 1 else COVARIANCE,
-        "n_runs": n_mc or None,
+        "method": MONTE_CARLO if mc.get("available") else COVARIANCE,
+        "n_runs": mc.get("n_runs"),
         "parameters": [{"name": k, "std": _f(v)} for k, v in errors.items()],
     }
+    if mc:
+        out["n_ok"] = mc.get("n_ok")
+        out["seed"] = mc.get("seed")
+        if not mc.get("available"):
+            out["mc_reason"] = mc.get("reason")
+    return out
 
 
 def get_parameter_uncertainties(session_id: str, include_arrays: bool = False) -> dict:
