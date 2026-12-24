@@ -126,6 +126,38 @@ class MergeResult:
 # Main engine
 # ---------------------------------------------------------------------------
 
+#: Half-width (as a factor) of the scale search window around the
+#: median-ratio estimate: the scale may lie within 1e-3…1e3 × that ratio.
+_SCALE_WINDOW = 1.0e3
+
+_PARAM_NAMES = ("background", "scale", "Q shift")
+
+
+def _params_on_bounds(values, bounds, fitted, rtol: float = 1e-6) -> list:
+    """Names of fitted parameters that ended on (or within *rtol* of) a bound.
+
+    A solution resting on a search bound was set by the bound, not by the
+    data; the merge must report that instead of success.
+    """
+    hit = []
+    for name, v, (lo, hi), free in zip(_PARAM_NAMES, values, bounds, fitted):
+        if not free:
+            continue
+        span = max(abs(hi - lo), 1e-300)
+        tol = rtol * max(abs(lo), abs(hi), span)
+        if v <= lo + tol or v >= hi - tol:
+            hit.append(name)
+    return hit
+
+
+def _bound_message(on_bound: list) -> str:
+    if not on_bound:
+        return ""
+    return ("Merge failed: " + ", ".join(on_bound) + " reached its search bound — "
+            "the value is set by the bound, not the data. Check the overlap "
+            "range and whether the two datasets really overlap.")
+
+
 class DataMerge:
     """Core merge engine — no GUI dependencies."""
 
@@ -230,15 +262,20 @@ class DataMerge:
         # return the wrong slope (matching the degenerate BG≈I1, scale≈0 solution).
         # The median ratio is not sensitive to peak positions and always gives a
         # reasonable starting point.
-        if config.fit_scale:
-            if config.scale_dataset == 2 and med2 > 0:
-                scale_init = float(np.clip(med1 / med2, 0.001, 1000.0))
-            elif config.scale_dataset == 1 and med1 > 0:
-                scale_init = float(np.clip(med2 / med1, 0.001, 1000.0))
-            else:
-                scale_init = 1.0
-        else:
-            scale_init = config.fixed_scale_value
+        #
+        # The scale bounds are centred on that ratio — three decades either
+        # side — rather than fixed at 0.001–1000: detector counts against
+        # absolute intensity routinely need a factor outside that window, and
+        # the old bounds clipped it and still reported success.
+        ratio = 1.0
+        if config.scale_dataset == 2 and med2 > 0:
+            ratio = med1 / med2
+        elif config.scale_dataset == 1 and med1 > 0:
+            ratio = med2 / med1
+        if not (np.isfinite(ratio) and ratio > 0):
+            ratio = 1.0
+        bounds_scale = (ratio * _SCALE_WINDOW ** -1, ratio * _SCALE_WINDOW)
+        scale_init = ratio if config.fit_scale else config.fixed_scale_value
 
         # Background starts at 0 when fitted — the BG regularisation in
         # _objective_wrapper keeps it small and avoids the scale–BG valley.
@@ -266,11 +303,12 @@ class DataMerge:
                 q1, I1, dI1, q2, I2, dI2, config,
                 scale_init=scale_init, max_bg=max_bg,
                 n_pts_init=int(mask2_init.sum()),
+                bounds_scale=bounds_scale,
             )
 
         bounds = [
             (-max_bg, max_bg),  # background
-            (0.001, 1000.0),      # scale
+            bounds_scale,       # scale
             (-0.1, 0.1),        # q_shift
         ]
 
@@ -364,14 +402,16 @@ class DataMerge:
             & (I2_adj > 0) & np.isfinite(I2_adj)
         )
 
+        on_bound = _params_on_bounds(
+            params_final, bounds, (not fixed_bg, not fixed_scale, not fixed_qshift))
         return MergeResult(
             scale=params_final[1],
             q_shift=params_final[2],
             background=params_final[0],
-            success=opt.success or opt.fun < 1e10,
+            success=bool(opt.success or opt.fun < 1e10) and not on_bound,
             chi_squared=float(opt.fun),
             n_overlap_points=int(mask2_final.sum()),
-            message=opt.message,
+            message=_bound_message(on_bound) or opt.message,
         )
 
     def merge(
@@ -640,6 +680,7 @@ class DataMerge:
         scale_init: float,
         max_bg: float,
         n_pts_init: int,
+        bounds_scale: Tuple[float, float] = (0.001, 1000.0),
     ) -> MergeResult:
         """Analytical WLS optimizer for scale_dataset=2.
 
@@ -654,8 +695,9 @@ class DataMerge:
         regularisation penalty needed.
         """
         bounds_bg     = (-max_bg, max_bg)
-        bounds_scale  = (0.001, 1000.0)
         bounds_qshift = (-0.1, 0.1)
+        all_bounds = (bounds_bg, bounds_scale, bounds_qshift)
+        fitted = (config.fit_background, config.fit_scale, config.fit_qshift)
 
         def _solve_at_qshift(q_shift: float) -> Tuple[float, float, float, int]:
             """Return (bg, scale, chi2, n_pts) for the given q_shift."""
@@ -674,7 +716,8 @@ class DataMerge:
                 if bg is None:
                     # Degenerate: DS2 nearly constant — fall back to medians
                     scale = float(np.clip(
-                        np.median(I1_ov) / np.median(I2_interp), 0.001, 1000.0
+                        np.median(I1_ov) / np.median(I2_interp),
+                        bounds_scale[0], bounds_scale[1],
                     ))
                     w  = 1.0 / sigma ** 2
                     bg = float(np.clip(
@@ -724,12 +767,14 @@ class DataMerge:
             # --- pure analytical, no Nelder-Mead ---
             q_shift = config.fixed_qshift_value
             bg, scale, chi2, n_pts = _solve_at_qshift(q_shift)
+            on_bound = _params_on_bounds([bg, scale, q_shift], all_bounds, fitted)
             return MergeResult(
                 scale=scale, q_shift=q_shift, background=bg,
-                success=(chi2 < 1e29),
+                success=(chi2 < 1e29) and not on_bound,
                 chi_squared=chi2,
                 n_overlap_points=n_pts if n_pts > 0 else n_pts_init,
-                message="Analytical WLS (scale_dataset=2, no Q-shift optimisation).",
+                message=(_bound_message(on_bound)
+                         or "Analytical WLS (scale_dataset=2, no Q-shift optimisation)."),
             )
 
         # --- 1-D Nelder-Mead over q_shift; (BG, scale) solved analytically ---
@@ -765,12 +810,13 @@ class DataMerge:
             qs_f = float(np.clip(opt.x[0], bounds_qshift[0], bounds_qshift[1]))
             bg_f, scale_f, chi2_f, n_pts_f = _solve_at_qshift(qs_f)
 
+        on_bound = _params_on_bounds([bg_f, scale_f, qs_f], all_bounds, fitted)
         return MergeResult(
             scale=scale_f, q_shift=qs_f, background=bg_f,
-            success=(opt.success or chi2_f < 1e10),
+            success=bool(opt.success or chi2_f < 1e10) and not on_bound,
             chi_squared=chi2_f,
             n_overlap_points=n_pts_f if n_pts_f > 0 else n_pts_init,
-            message=opt.message,
+            message=_bound_message(on_bound) or opt.message,
         )
 
     def _objective(

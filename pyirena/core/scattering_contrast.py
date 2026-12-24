@@ -308,10 +308,14 @@ def compute_compound(
     -------
     CompoundProperties
     """
-    import periodictable as pt
 
     if isotope_overrides is None:
         isotope_overrides = {}
+    density = float(density)
+    if not np.isfinite(density) or density < 0:
+        # NaN used to fall through every "density > 0" test and return
+        # all-zero SLDs as if it were a valid answer.
+        raise ValueError(f"Density must be a finite, non-negative number (got {density}).")
 
     element_counts = parse_formula(formula_str, mode)
 
@@ -320,13 +324,13 @@ def compute_compound(
     M_mol = 0.0
     n_electrons_per_mol = 0.0
     for sym, cnt in element_counts.items():
-        el = pt.elements.symbol(sym)
+        atom = _resolve_atom(sym)        # isotope keys keep the isotope's mass
         if sym in isotope_overrides:
-            mass_i = _isotope(el, sym, isotope_overrides[sym]).mass
+            mass_i = _isotope(atom, sym, isotope_overrides[sym]).mass
         else:
-            mass_i = el.mass
+            mass_i = atom.mass
         M_mol += cnt * mass_i
-        n_electrons_per_mol += cnt * el.number   # Z = number of electrons
+        n_electrons_per_mol += cnt * atom.number   # Z = number of electrons
 
     if M_mol <= 0:
         raise ValueError("Computed molecular weight is zero — check formula.")
@@ -377,6 +381,73 @@ def compute_compound(
     )
 
 
+def _resolve_atom(symbol: str):
+    """The periodictable atom an element-count key names, or ValueError.
+
+    Keys come from ``str(atom)`` of a parsed formula: ``'Fe'`` for an
+    element, ``'D'``/``'T'`` for hydrogen isotopes, ``'13-C'`` for other
+    isotopes. The isotope object carries the isotope's mass and neutron
+    scattering length; its ``.element`` is the parent element.
+    """
+    import periodictable as pt
+    try:
+        return pt.elements.symbol(symbol)
+    except ValueError:
+        pass
+    mass_no, sep, elem = symbol.partition('-')
+    if sep and mass_no.isdigit():
+        try:
+            return pt.elements.symbol(elem)[int(mass_no)]
+        except (ValueError, KeyError) as exc:
+            raise ValueError(f"Unknown isotope '{symbol}'.") from exc
+    raise ValueError(f"Unknown element symbol '{symbol}'.")
+
+
+def _parent_element(symbol: str):
+    """The chemical element of a key — D and T are hydrogen, 13-C is carbon."""
+    atom = _resolve_atom(symbol)
+    return getattr(atom, 'element', atom)
+
+
+def _xray_symbol(symbol: str) -> str:
+    """Symbol for X-ray table lookups (xraydb knows elements, not isotopes).
+
+    X-ray scattering and photo-absorption come from the electrons, so an
+    isotope uses its parent element's tables. Deuterium used to be dropped
+    from the anomalous SLD and the absorption with only a log line.
+    """
+    return _parent_element(symbol).symbol
+
+
+def _chantler_range_eV(xsym: str) -> Tuple[float, float]:
+    """Energy span [eV] of the Chantler tables for an element, or ValueError."""
+    import xraydb
+    try:
+        e = np.asarray(xraydb.chantler_energies(xsym), dtype=float)
+    except Exception as exc:
+        raise ValueError(
+            f"Element '{xsym}' has no Chantler X-ray table (xraydb covers "
+            f"Z = 1–92); anomalous SLD and absorption cannot be computed.") from exc
+    return float(e.min()), float(e.max())
+
+
+def _check_energies_eV(xsym: str, energies_eV) -> None:
+    """Raise unless every energy lies inside the element's Chantler table.
+
+    Outside the table xraydb either raises an unhelpful error (low end) or
+    silently returns the last tabulated value (high end).
+    """
+    e = np.atleast_1d(np.asarray(energies_eV, dtype=float))
+    if not np.all(np.isfinite(e)):
+        raise ValueError("X-ray energy must be finite.")
+    lo, hi = _chantler_range_eV(xsym)
+    bad = (e < lo) | (e > hi)
+    if np.any(bad):
+        raise ValueError(
+            f"Energy {e[bad][0] / 1000.0:.6g} keV is outside the Chantler table "
+            f"for {xsym} ({lo / 1000.0:.4g}–{hi / 1000.0:.6g} keV).")
+
+
 def _isotope(el, element_symbol: str, iso_str):
     """The isotope a user override names, or ValueError.
 
@@ -395,8 +466,7 @@ def _isotope(el, element_symbol: str, iso_str):
 def _get_neutron_b_c(element_symbol: str,
                      isotope_overrides: Dict[str, str]) -> Optional[float]:
     """Return coherent neutron scattering length b_c in fm for an element."""
-    import periodictable as pt
-    el = pt.elements.symbol(element_symbol)
+    el = _resolve_atom(element_symbol)
     if element_symbol in isotope_overrides:
         iso = _isotope(el, element_symbol, isotope_overrides[element_symbol])
         b_c = getattr(getattr(iso, 'neutron', None), 'b_c', None)
@@ -469,46 +539,36 @@ def compute_anomalous(
     """
     import xraydb
 
-    energy_eV = energy_keV * 1000.0
+    energy_eV = float(energy_keV) * 1000.0
     element_counts = comp._element_counts
+    if not np.isfinite(energy_eV):
+        raise ValueError("X-ray energy must be finite.")
 
     if not element_counts or comp.density <= 0 or comp.mol_weight <= 0:
         return AnomalousResult(energy_keV=energy_keV)
 
-    # Anomalous SLD: sum f1_i * count_i  (f1 includes Z in xraydb)
+    # Anomalous SLD: sum count_i * (Z_i + f1_i) and linear absorption
+    # mu = density * Σ(w_i * mu_mass_i).  Isotopes use their parent element's
+    # X-ray tables and their own mass (weight fraction).  An element or an
+    # energy the tables do not cover raises: omitting a contribution, as this
+    # used to, returned a plausible but wrong SLD and transmission.
     f1_total = 0.0
+    mu_linear = 0.0
     for sym, cnt in element_counts.items():
-        try:
-            f1 = xraydb.f1_chantler(sym, energy_eV)
-            z = xraydb.atomic_number(sym)
-            f1_total += cnt * (z + f1)   # total real scattering factor
-        except Exception:
-            # Fall back to Z (free electron) if element not in Chantler tables
-            try:
-                z = xraydb.atomic_number(sym)
-                f1_total += cnt * z
-            except Exception:
-                log.warning("Element '%s' not found in Chantler tables nor as atomic "
-                            "number; its contribution to f1 is OMITTED", sym)
+        xsym = _xray_symbol(sym)
+        _check_energies_eV(xsym, energy_eV)
+        z = xraydb.atomic_number(xsym)
+        f1_total += cnt * (z + float(xraydb.f1_chantler(xsym, energy_eV)))
+        mu_mass = float(xraydb.mu_chantler(xsym, energy_eV))   # [cm²/g]
+        M_i = _resolve_atom(sym).mass
+        if sym in comp._isotope_overrides:
+            M_i = _isotope(_resolve_atom(sym), sym, comp._isotope_overrides[sym]).mass
+        w_i = cnt * M_i / comp.mol_weight   # weight fraction of element i
+        mu_linear += comp.density * w_i * mu_mass   # [cm⁻¹]
 
     n_mol_per_cm3 = comp.density * _N_A / comp.mol_weight
     xray_sld_anom_cm2 = n_mol_per_cm3 * f1_total * _R_E   # [cm⁻²]
     xray_sld_anom = xray_sld_anom_cm2 / 1e10               # [10¹⁰ cm⁻²]
-
-    # Linear absorption: mu = density * Σ(w_i * mu_mass_i)
-    mu_linear = 0.0
-    for sym, cnt in element_counts.items():
-        try:
-            mu_mass = xraydb.mu_chantler(sym, energy_eV)   # [cm²/g]
-            import periodictable as pt
-            M_i = pt.elements.symbol(sym).mass
-        except Exception:
-            log.warning("Element '%s' not found in Chantler tables; its absorption "
-                        "is OMITTED (transmission is overestimated)", sym,
-                        exc_info=True)
-            continue
-        w_i = cnt * M_i / comp.mol_weight   # weight fraction of element i
-        mu_linear += comp.density * w_i * mu_mass   # [cm⁻¹]
 
     thickness_cm = thickness_mm / 10.0
     transmission = float(np.exp(-mu_linear * thickness_cm))
@@ -598,7 +658,6 @@ def compute_anomalous_scan(
       'transmission_2'
       'transmission_sample'
     """
-    import periodictable as pt
     import xraydb
 
     energies = np.linspace(e_start_keV, e_end_keV, n_points)
@@ -611,40 +670,20 @@ def compute_anomalous_scan(
 
         n_mol = comp.density * _N_A / comp.mol_weight
 
-        # Pre-fetch per-element arrays
+        # Pre-fetch per-element arrays.  Isotopes use the parent element's
+        # X-ray tables and their own mass; an element or energy the tables do
+        # not cover raises (it used to zero that element's absorption for the
+        # whole scan).
         elem_data = []
         for sym, cnt in comp._element_counts.items():
-            try:
-                f1_arr = np.array(
-                    [xraydb.f1_chantler(sym, e) for e in energies_eV]
-                )
-                z = xraydb.atomic_number(sym)
-                f_total_arr = z + f1_arr  # includes Z
-            except Exception:
-                try:
-                    z = xraydb.atomic_number(sym)
-                    f_total_arr = np.full(n_points, float(z))
-                except Exception:
-                    log.warning("Element '%s' not found in Chantler tables nor as "
-                                "atomic number; its contribution to f1 is OMITTED", sym)
-                    f_total_arr = np.zeros(n_points)
-
-            try:
-                mu_arr = np.array(
-                    [xraydb.mu_chantler(sym, e) for e in energies_eV]
-                )
-            except Exception:
-                log.warning("Element '%s' not found in Chantler tables; its "
-                            "absorption is OMITTED from the scan", sym)
-                mu_arr = np.zeros(n_points)
-
-            try:
-                M_i = pt.elements.symbol(sym).mass
-            except Exception:
-                log.warning("No atomic mass for element '%s'; its absorption is "
-                            "OMITTED from the scan", sym)
-                M_i = 0.0
-
+            xsym = _xray_symbol(sym)
+            _check_energies_eV(xsym, energies_eV)
+            z = xraydb.atomic_number(xsym)
+            f_total_arr = z + np.asarray(xraydb.f1_chantler(xsym, energies_eV), dtype=float)
+            mu_arr = np.asarray(xraydb.mu_chantler(xsym, energies_eV), dtype=float)
+            M_i = _resolve_atom(sym).mass
+            if sym in comp._isotope_overrides:
+                M_i = _isotope(_resolve_atom(sym), sym, comp._isotope_overrides[sym]).mass
             w_i = cnt * M_i / comp.mol_weight
             elem_data.append((cnt, f_total_arr, mu_arr, w_i))
 

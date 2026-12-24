@@ -307,6 +307,11 @@ def calc_compound(
             anom = compute_anomalous(comp, float(energy_keV), float(thickness_mm))
         except ImportError as exc:
             return _missing_dependency(exc)
+        except ValueError as exc:
+            return _error(str(exc),
+                          suggestion="Use an energy inside the X-ray tables and "
+                                     "elements with Z = 1–92.",
+                          code="ANOMALOUS_UNAVAILABLE")
         out["anomalous"] = {
             "energy_keV": float(anom.energy_keV),
             "xray_sld_anom": float(anom.xray_sld_anom),
@@ -401,6 +406,11 @@ def calc_contrast(
             )
     except ImportError as exc:
         return _missing_dependency(exc)
+    except ValueError as exc:
+        return _error(str(exc),
+                      suggestion="Use an energy inside the X-ray tables and "
+                                 "elements with Z = 1–92.",
+                      code="ANOMALOUS_UNAVAILABLE")
 
     out = _contrast_to_dict(res, anomalous=energy_keV is not None)
     out["compound_1"] = _compound_to_dict(comp1, mode)
@@ -506,6 +516,11 @@ def calc_contrast_energy_scan(
         )
     except ImportError as exc:
         return _missing_dependency(exc)
+    except ValueError as exc:
+        return _error(str(exc),
+                      suggestion="Use an energy range inside the X-ray tables and "
+                                 "elements with Z = 1–92.",
+                      code="ANOMALOUS_UNAVAILABLE")
 
     out: dict[str, Any] = {
         "compound_1": _compound_to_dict(comp1, mode),

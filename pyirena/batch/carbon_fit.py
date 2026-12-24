@@ -134,11 +134,13 @@ def fit_carbon_model(
     try:
         setup = build_setup(config, 'carbon_fit')
         model = setup.model
+        fraction = text_import_settings()["error_fraction"]
         run = run_carbon(model, q, I, err,
                          q_min=setup.fit_q_min, q_max=setup.fit_q_max,
-                         error_fraction=text_import_settings()["error_fraction"],
+                         error_fraction=fraction,
                          n_mc_runs=(int(n_mc_runs) if with_uncertainty else 0),
-                         no_limits=bool(config.get('no_limits', False)))
+                         no_limits=bool(config.get('no_limits', False)),
+                         mc_noise_fraction=fraction)
         result = run.result
     except Exception as exc:
         log.error("[pyirena.batch.fit_carbon] fit failed: %s", exc)
