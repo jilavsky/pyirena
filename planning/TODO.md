@@ -124,3 +124,25 @@ choice.
 which quantities it changes (volume fraction, number density, specific
 surface), and how a choice would be recorded in saved results so old files
 keep their meaning.
+
+---
+
+## Smaller GUI items from the year-end review (finding 37)
+
+*Moved here 24-12-2026 from `planning/2026-year-end-code-review.md`. Jan wants
+these done in a separate session where the GUI can be seen before and after,
+to understand the details — do not batch them into another fix.*
+
+- **SAXS Morph can abort the process when closed during a 3D calculation.** `saxs_morph_panel.py:538–583, 1694–1704`. The panel waits 2 s, then is deleted with a running thread. Inspection.
+- **Sizes "Fit All" judges its pre-fit steps by searching the status label text.** `sizes_panel.py:2391–2473`. A failed background pre-fit goes on to the size fit with the old values. Fit All is what Series runs for Sizes.
+- **Modeling report loses its data summary.** `modeling_panel.py:3613–3619` reads `_q`, `_I`, `_dI`, which exist only on the worker classes. Rechecked.
+- **Simple Fits discards its quality metrics**, so the report never has them. `simple_fits_panel.py:1744, 1950`.
+- *(Fixed 24-12-2026 with review #7: residuals now use the repaired σ, unscaled without σ.)* **Unified stored residuals divide by the unrepaired σ**, so a zero puts infinity in the file. `unified_fit.py:4183–4193` and the same code in `batch/unified.py:163–166, 346–349`. Without uncertainties the stored residuals and stored χ² differ by a factor of 400.
+- **Sizes can drop an endpoint placed exactly on a data Q** because of a log round trip. `sizes_panel.py:330–339`.
+- **Data Manipulation never re-reads a file once loaded**, including after Refresh or a change of file type. `data_manipulation_panel.py:1159–1170`.
+- **AI advisor.** Closing the dialog during a request freezes the GUI for up to 3 s. The prompt always says the background is not fixed. The χ² sent is from the last fit even after edits. A stored key cannot be cleared from the dialog. Keys themselves are handled correctly: keyring or environment only, never logged.
+- **`plot_saxs` forces the Agg backend for the whole process**, which stops later figures showing in Jupyter. `plotting/plot_saxs.py:125–128`.
+- **Window geometry.** An infinite coordinate raises. An oversized rectangle is restored unchanged. `window_state.py:139–205`.
+- **Contrast panel density field has 4 decimals**, so gas densities round to 0.0002 or to zero, and zero is treated as vacuum. `contrast_panel.py:594–596`.
+- **Modal message boxes inside fit paths** block an unattended Series run. `simple_fits_panel.py:1695`, `carbon_fit_panel.py:1736`, `modeling_panel.py:3376`.
+- **A non-converged Unified fit counts as a Series success.** Extends #12 (fixed: the result now carries `converged`, which Series does not yet read).

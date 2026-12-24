@@ -382,7 +382,7 @@ and the fit says so when it has done it. Widening the bound to the physical
 
 | Button | Does |
 |---|---|
-| **Store in File** | Writes `entry/carbon_fit_results` into the loaded HDF5 file, with the full panel state embedded so the file reopens exactly as you left it |
+| **Store in File** | Writes `entry/carbon_fit_results` into the loaded HDF5 file, with the full panel state embedded so the file reopens exactly as you left it. Store writes the last fit only while the controls still hold the setup it was computed with; after any change (a typed value, *Revert*, cursors, model) it refuses and names what changed — fit again first. |
 | **Load Setup from File…** | Restores every control from a saved result file |
 | **Save / Load params to JSON** | Writes a `carbon_fit` section into a shared `pyirena_config.json` for batch and scripted runs |
 | **Copy report / Save report** | Markdown summary; Ctrl/⌘-click also writes the graph beside it |

@@ -192,7 +192,7 @@ The Derived Results panel (below the graph) shows post-fit quantities:
   the saved file, without the save-and-reload round-trip.
   **Ctrl-click** (⌘-click on macOS) *Save report…* also writes the graph as a
   PNG beside the report and embeds it as a figure.
-- **Store in File** saves the results into the data file, and **Load Setup from File…** restores
+- **Store in File** saves the results into the data file (only while the controls still hold the setup the fit was computed with; after a change it refuses and names what changed), and **Load Setup from File…** restores
   the controls from it.
 
 (modeling-hdf5)=
