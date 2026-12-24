@@ -52,3 +52,75 @@ probably decide the Q range too.
 users actually use stored peaks (review, or as a starting point); whether the
 known stored-results background bug (`fit-runner/README.md`, "Remaining"
 item 2) changes the picture.
+
+---
+
+## Size Distribution on data without uncertainties: what σ to use?
+
+*Raised 24-12-2026 by the year-end code review, finding 15
+(`planning/2026-year-end-code-review.md`). Moved here by Jan the same day.*
+
+**Today.** `core/sizes.py` (around line 300) invents `err = 0.05 * I` when a
+file has no uncertainties, where `I` is already background-subtracted. Where
+the signal is small against the background the invented σ collapses and a
+few noisy points dominate χ². Review probe `core_a/p8.py`: lognormal spheres,
+true volume fraction 0.02, flat background 0.5, 2 % noise, MaxEnt gives 0.0197
+with measured σ, 0.0155 (χ²/M = 66) with the invented 5 %, 0.0186 with a 5 %
+fractional error on the observed intensity.
+
+**Why it is a question.** A fixed 5 % is wrong most of the time, whichever
+intensity it is a fraction of. The 2026-11-10 uncertainty policy says not to
+invent a quiet σ (memory `mc_uncertainty_policy`).
+
+**Option to think through (Jan).** An explicit *Estimate errors* option that
+derives σ from the data, for example from the scatter around the smoothest
+(Tikhonov-regularised) solution, discussed earlier with an agent while
+reading another paper. It needs its own session: which smoother, how the
+estimate is recorded in the result, and whether other tools should offer it
+too.
+
+---
+
+## Simple Fits "Hybrid Hermans": what is the correct model?
+
+*Raised 24-12-2026 by the year-end code review, finding 16. Moved here by
+Jan the same day.*
+
+**Today.** `core/simple_fits.py` (lines 253–272) differs from Igor's
+`IR3S_HybridHermans` (`IR3_SystemSpecificModels.ipf`, line 2321) in three
+ways: Igor evaluates the Hermans term at `s = Q*₂/2π` with
+`Q*₂ = q / erf(1.06·q·Rg2/√6)³`, pyIrena at the raw q (so `B/s⁴` diverges
+at low Q). Igor builds the level-3 power law on `Q*₃` from Rg3 with 1.06 for
+P3 ≤ 3, pyIrena from Rg2 with 1.0. Igor has a switch for whether level 2
+cuts off level 3, pyIrena always cuts off. With the registry defaults pyIrena
+gives 7058 at Q = 0.002 where the Igor formula gives 1.09. Probe
+`core_b/sf1.py`.
+
+**Why it is a question.** Igor may itself be wrong. Jan will not port Igor
+literally without knowing which model is correct: check the source papers
+for the hybrid Hermans/Unified model, decide, then fix one or both codes and
+add a validation row (there is none today).
+
+---
+
+## Core-shell particles: which volume does the volume fraction refer to?
+
+*Raised 24-12-2026 with the year-end code review, finding 18. Jan the same
+day.*
+
+**Today.** One convention, stated at `core/form_factors.py` ("VOLUME
+CONVENTION"): `scale` is the volume fraction of the whole particle, core plus
+all shells, and number densities divide by that volume. Finding 18 fixed the
+shapes that broke this convention (core-shell-shell, spheroids), so pyIrena
+is now consistent with itself.
+
+**Why it is a question.** Users disagree about what "the particle volume" of
+a core-shell particle is. When the core has the solvent's contrast some count
+only the shell, some the core, some core plus shell. Igor Irena let the user
+declare it for core-shell and other non-obvious shapes. pyIrena has no such
+choice.
+
+**Things to check before deciding.** How Igor offers the choice and stores it,
+which quantities it changes (volume fraction, number density, specific
+surface), and how a choice would be recorded in saved results so old files
+keep their meaning.

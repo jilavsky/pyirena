@@ -59,7 +59,10 @@ API and plotting (up to 1.2.1 batch always generated 5 %, whatever the
 setting) — and the generated σ is then treated as a measured one: fits weight
 by it and Monte-Carlo uncertainties perturb with it, so those error bars scale
 with the fraction you chose. Modeling also uses it for an NXcanSAS file that
-has no uncertainty dataset (it used a fixed 5 % there).
+has no uncertainty dataset (it used a fixed 5 % there), and so do Data
+Manipulation, averaging and Data Merge in the GUI, batch and the API; the
+fraction is then recorded in the output file's provenance group as
+`generated_uncertainty_fraction`.
 
 **When a converted file has to be re-converted.** Changing the *Q unit*
 setting, or a text file that is newer than its converted `.h5`, means the
