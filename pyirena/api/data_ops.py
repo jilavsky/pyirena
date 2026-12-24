@@ -1179,10 +1179,13 @@ def match_merge_files(
 ) -> dict:
     """Pair up files from two folders for batch merging. Reads only.
 
-    Matches on a key of (text before the first underscore, last integer in
-    the filename stem), so ``sampleA_usaxs_007.h5`` pairs with
-    ``sampleA_saxs_007.h5``. Files with no partner are reported separately
-    rather than silently dropped.
+    Matches on a key of (the filename stem without its order number and
+    without instrument tokens such as ``usaxs``/``saxs``/``waxs``, the order
+    number as an integer), so ``sampleA_usaxs_007.h5`` pairs with
+    ``sampleA_saxs_007.h5`` and ``S1_0001`` with ``S1_001``, but
+    ``Al_alloyA_0007`` does not pair with ``Al_alloyB_0007``. The rule is
+    :meth:`pyirena.core.data_merge.DataMerge.match_files`. Files with no
+    partner are reported separately rather than silently dropped.
 
     Some facilities glue an instrument code onto the sample name instead of
     keeping the base name identical, e.g. ``SmySample_0001.dat`` (folder1)

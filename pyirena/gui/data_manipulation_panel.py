@@ -545,6 +545,9 @@ class DataManipulationPanel(QWidget):
         # Loaded data cache: filename -> data dict
         self._loaded: dict = {}
         self._last_result: Optional[ManipResult] = None
+        # The file the previewed result was computed from; Save writes under
+        # this name, never under whatever is selected now.
+        self._last_result_source: Optional[str] = None
         self._buffer_file: Optional[str] = None      # for Subtract tab
         self._denominator_file: Optional[str] = None  # for Divide tab
         self._out_folder: Optional[str] = None
@@ -1226,15 +1229,17 @@ class DataManipulationPanel(QWidget):
         self._loaded.clear()
         self._buffer_file = None
         self._denominator_file = None
-        self._last_result = None
         self._graph.clear_all()
         self._graph.remove_cursors()
         self._update_sub_labels()
         self._update_div_labels()
-        self._check_enable_buttons()
+        self._invalidate_result()
 
     def _on_selection_changed(self) -> None:
-        self._check_enable_buttons()
+        # A different selection means a different input: the previewed result
+        # no longer belongs to it (review #29 — Save used to write the old
+        # file's result under the newly selected file's name).
+        self._invalidate_result()
         tab = self._tabs.currentIndex()
         if tab == _TAB_AVERAGE:
             n = len(self._fb.get_selected_filenames())
@@ -1287,7 +1292,7 @@ class DataManipulationPanel(QWidget):
         # Clear graph and result when switching tabs
         self._graph.clear_all()
         self._graph.remove_cursors()
-        self._last_result = None
+        self._invalidate_result()
 
         # Clear average dataset tracking when leaving Average tab
         if index != _TAB_AVERAGE:
@@ -1363,11 +1368,13 @@ class DataManipulationPanel(QWidget):
 
     def _set_buffer(self, filename: str) -> None:
         self._buffer_file = filename
+        self._invalidate_result()
         self._update_sub_labels()
         self._plot_subtract_inputs()
 
     def _set_denominator(self, filename: str) -> None:
         self._denominator_file = filename
+        self._invalidate_result()
         self._update_div_labels()
         self._plot_divide_inputs()
 
@@ -1501,7 +1508,7 @@ class DataManipulationPanel(QWidget):
             data['Q'], data['Intensity'], self._error_or_generated(data),
             data.get('dQ'), config,
         )
-        self._show_preview(data, result)
+        self._show_preview(data, result, selected[0])
 
     def _preview_trim(self) -> None:
         selected = self._fb.get_selected_filenames()
@@ -1526,7 +1533,7 @@ class DataManipulationPanel(QWidget):
             data['Q'], data['Intensity'], self._error_or_generated(data),
             data.get('dQ'), config,
         )
-        self._show_preview(data, result)
+        self._show_preview(data, result, selected[0])
 
     def _preview_rebin(self) -> None:
         selected = self._fb.get_selected_filenames()
@@ -1557,7 +1564,7 @@ class DataManipulationPanel(QWidget):
         except ValueError as e:
             self._status.setText(f"Error: {e}")
             return
-        self._show_preview(data, result)
+        self._show_preview(data, result, selected[0])
 
     def _preview_average(self, auto_triggered: bool = False) -> None:
         selected = self._fb.get_selected_filenames()
@@ -1597,7 +1604,7 @@ class DataManipulationPanel(QWidget):
         if len(datasets) < 2:
             if not auto_triggered:
                 self._status.setText("Select at least 2 files to average.")
-            self._last_result = None
+            self._invalidate_result()
             if all_I:
                 self._graph.set_y_range_from_data(*all_I)
             return
@@ -1606,15 +1613,13 @@ class DataManipulationPanel(QWidget):
             result = self._engine.average(datasets, reference_index=0, slit=slit)
         except ValueError as e:
             # Mixed slit geometry: nothing to save.
-            self._last_result = None
-            self._save_btn.setEnabled(False)
+            self._invalidate_result()
             self._status.setText(f"Error: {e}")
             return
-        self._last_result = result
+        self._set_result(result, loaded_names[0])
         self._graph.plot_result(result.q, result.I)
         if all_I:
             self._graph.set_y_range_from_data(*all_I)
-        self._save_btn.setEnabled(self._out_folder is not None)
         self._status.setText(f"Average of {len(datasets)} datasets previewed.")
 
     def _avg_remove_dataset(self, filename: str) -> None:
@@ -1812,27 +1817,17 @@ class DataManipulationPanel(QWidget):
             scale = float(self._sub_scale_edit.text() or "1")
         except ValueError:
             scale = 1.0
-
         auto = self._sub_auto_chk.isChecked()
-        auto_qmin = auto_qmax = None
         if auto:
             self._update_cursor_display()
-            q_min, q_max = self._graph.get_cursor_q_range()
-            auto_qmin = q_min
-            auto_qmax = q_max
 
-        config = SubtractConfig(
-            buffer_scale=scale, auto_scale=auto,
-            auto_q_min=auto_qmin, auto_q_max=auto_qmax,
-        )
-        result = self._engine.subtract(
-            sample_data['Q'], sample_data['Intensity'],
-            self._error_or_generated(sample_data),
-            sample_data.get('dQ'),
-            buffer_data['Q'], buffer_data['Intensity'],
-            self._error_or_generated(buffer_data),
-            config,
-        )
+        # The same call Batch Run makes: slit flags passed, compatibility
+        # checked (review #30 — the preview used to drop both, so a smeared
+        # result was saved as pinhole and a mixed pair was not refused).
+        result = self._run_operation(_TAB_SUBTRACT, samples[0])
+        if result is None:
+            self._invalidate_result()
+            return
         # Update scale display if auto-scaled
         if auto:
             self._sub_scale_edit.setText(f"{result.metadata.get('buffer_scale', scale):.6g}")
@@ -1842,10 +1837,9 @@ class DataManipulationPanel(QWidget):
                               sample_data.get('Error'), color='#2980b9', label='Sample')
         self._graph.plot_data(buffer_data['Q'], buffer_data['Intensity'],
                               buffer_data.get('Error'), color='#e74c3c', label='Buffer')
-        self._last_result = result
+        self._set_result(result, samples[0])
         self._graph.plot_result(result.q, result.I)
         self._graph.set_y_range_from_data(sample_data['Intensity'], buffer_data['Intensity'])
-        self._save_btn.setEnabled(self._out_folder is not None)
         self._status.setText(f"Subtraction previewed (scale={result.metadata.get('buffer_scale', scale):.4g}).")
 
     def _preview_divide(self) -> None:
@@ -1863,39 +1857,42 @@ class DataManipulationPanel(QWidget):
         if num_data is None or den_data is None:
             return
 
-        try:
-            scale = float(self._div_scale_edit.text() or "1")
-        except ValueError:
-            scale = 1.0
-        try:
-            bg = float(self._div_bg_edit.text() or "0")
-        except ValueError:
-            bg = 0.0
-
-        config = DivideConfig(denominator_scale=scale, denominator_background=bg)
-        result = self._engine.divide(
-            num_data['Q'], num_data['Intensity'],
-            self._error_or_generated(num_data),
-            num_data.get('dQ'),
-            den_data['Q'], den_data['Intensity'],
-            self._error_or_generated(den_data),
-            config,
-        )
+        # Same call as Batch Run (slit flags and compatibility check, #30).
+        result = self._run_operation(_TAB_DIVIDE, nums[0])
+        if result is None:
+            self._invalidate_result()
+            return
 
         self._graph.clear_all()
         self._graph.plot_data(num_data['Q'], num_data['Intensity'],
                               num_data.get('Error'), color='#2980b9', label='Numerator')
         self._graph.plot_data(den_data['Q'], den_data['Intensity'],
                               den_data.get('Error'), color='#e74c3c', label='Denominator')
-        self._last_result = result
+        self._set_result(result, nums[0])
         self._graph.plot_result(result.q, result.I)
         self._graph.set_y_range_from_data(num_data['Intensity'], den_data['Intensity'])
-        self._save_btn.setEnabled(self._out_folder is not None)
         self._status.setText("Division previewed.")
 
     # ================================================================== #
     #  Common preview helper                                               #
     # ================================================================== #
+
+    def _set_result(self, result: ManipResult, source: str) -> None:
+        """Hold *result* as the one Save writes, computed from file *source*."""
+        self._last_result = result
+        self._last_result_source = source
+        self._check_enable_buttons()
+
+    def _invalidate_result(self) -> None:
+        """Forget the previewed result and disable Save.
+
+        Called from every path that changes the input (selection, buffer,
+        denominator, folder, tab), so Save can never write one file's result
+        under another file's name.
+        """
+        self._last_result = None
+        self._last_result_source = None
+        self._check_enable_buttons()
 
     def _error_or_generated(self, data: dict):
         """The dataset's uncertainty, or I × the generated-uncertainty fraction.
@@ -1912,14 +1909,13 @@ class DataManipulationPanel(QWidget):
         frac = text_import_settings(self._sm)['error_fraction']
         return np.abs(np.asarray(data['Intensity'], dtype=float)) * frac
 
-    def _show_preview(self, data: dict, result: ManipResult) -> None:
+    def _show_preview(self, data: dict, result: ManipResult, source: str) -> None:
         """Show input data + result on the plot."""
         self._graph.clear_all()
         self._graph.plot_data(data['Q'], data['Intensity'], data.get('Error'))
-        self._last_result = result
+        self._set_result(result, source)
         self._graph.plot_result(result.q, result.I)
         self._graph.set_y_range_from_data(data['Intensity'])
-        self._save_btn.setEnabled(self._out_folder is not None)
         n_in = len(data['Q'])
         n_out = len(result.q)
         self._status.setText(
@@ -1992,23 +1988,9 @@ class DataManipulationPanel(QWidget):
             self._status.setText("Set an output folder first.")
             return
 
-        tab = self._tabs.currentIndex()
-        selected = self._fb.get_selected_filenames()
-
-        if tab == _TAB_AVERAGE:
-            # For average, use first selected file as source reference
-            if not selected:
-                return
-            source_file = selected[0]
-        elif tab == _TAB_SUBTRACT:
-            samples = [f for f in selected if f != self._buffer_file]
-            source_file = samples[0] if samples else None
-        elif tab == _TAB_DIVIDE:
-            nums = [f for f in selected if f != self._denominator_file]
-            source_file = nums[0] if nums else None
-        else:
-            source_file = selected[0] if selected else None
-
+        # Save under the file the result was computed from (recorded with the
+        # result), not whatever happens to be selected now.
+        source_file = self._last_result_source
         if not source_file:
             self._status.setText("No source file identified.")
             return
@@ -2074,7 +2056,7 @@ class DataManipulationPanel(QWidget):
             # Average is a single operation on all selected files
             self._preview_average()
             if self._last_result is not None:
-                out = self._save_result(selected[0], self._last_result)
+                out = self._save_result(self._last_result_source, self._last_result)
                 saved = 1 if out else 0
         elif tab in (_TAB_SUBTRACT, _TAB_DIVIDE):
             # Process each sample file (excluding buffer/denominator)

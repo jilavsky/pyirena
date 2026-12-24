@@ -587,6 +587,10 @@ class SaxsMorphPanel(QWidget):
         self._data_dI: Optional[np.ndarray] = None
         self._file_path: Optional[Path] = None
         self._last_result: Optional[SaxsMorphResult] = None
+        # Bumped by every set_data: a 3D calculation started on the previous
+        # data must not land on the new one.
+        self._data_generation = 0
+        self._calc_generation = 0
 
         self._engine = SaxsMorphEngine()
         self._state = StateManager()
@@ -1181,6 +1185,7 @@ class SaxsMorphPanel(QWidget):
         self._data_q = q
         self._data_I = I
         self._data_dI = dI
+        self._invalidate_result()
 
         self.data_loader.set_filename(filename)
         self.graph._itx_sample_label = filename   # route ITX export into this sample's folder
@@ -1362,6 +1367,7 @@ class SaxsMorphPanel(QWidget):
         # Run the compute in a background QThread so the GUI stays
         # fully responsive (no beach ball on macOS).
         self._calc_start_time = time.perf_counter()
+        self._calc_generation = self._data_generation
         self._calc_worker = _CalcWorker(
             self._engine, cfg, self._data_q, self._data_I, self._data_dI,
             parent=self,
@@ -1372,6 +1378,14 @@ class SaxsMorphPanel(QWidget):
 
     def _on_calc_done(self, result):
         elapsed_s = time.perf_counter() - self._calc_start_time
+        if self._calc_generation != self._data_generation:
+            # New data arrived while this ran: the result belongs to the
+            # previous file and is dropped (review #29).
+            self.btn_calc.setEnabled(True)
+            self._calculating = False
+            self.graph.set_status('Calculation finished for the previous data set '
+                                  'and was discarded; Calculate 3D again.', style='error')
+            return
         self._last_result = result
 
         # Reflect derived value back into the read-only field
@@ -1533,6 +1547,21 @@ class SaxsMorphPanel(QWidget):
             '</small>'
         )
         self.morph_lbl.setText(''.join(html))
+
+    def _invalidate_result(self):
+        """Forget the last result and disable Save Result.
+
+        Called from set_data: Save Result used to write the previous file's
+        voxelgram into the newly loaded file (review #29).
+        """
+        self._data_generation += 1
+        self._last_result = None
+        self.btn_save.setEnabled(False)
+        try:
+            self.result_lbl.setText('No model computed yet.')
+            self.morph_lbl.setText('Morphology: not computed yet.')
+        except AttributeError:
+            pass
 
     # ── Save result ──────────────────────────────────────────────────────
 

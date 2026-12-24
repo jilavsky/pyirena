@@ -158,6 +158,31 @@ def _bound_message(on_bound: list) -> str:
             "range and whether the two datasets really overlap.")
 
 
+#: Filename tokens that name the instrument or reduction step rather than the
+#: sample; left out of the pairing key so ``sampleA_usaxs_007`` pairs with
+#: ``sampleA_saxs_007`` (compared case-insensitively).
+INSTRUMENT_TOKENS = frozenset({'usaxs', 'saxs', 'waxs', 'swaxs', 'maxs', 'smr', 'dsm'})
+
+
+def pairing_key(stem: str) -> Tuple[str, Optional[int]]:
+    """Pairing key of a file stem: ``(name without order number, order number)``.
+
+    See :meth:`DataMerge.match_files` for the rule. The order number is the
+    last ``_``/``-``-separated token made only of digits, as an ``int``;
+    ``None`` when there is none. Instrument tokens (:data:`INSTRUMENT_TOKENS`)
+    are dropped from the name part.
+    """
+    tokens = [t for t in re.split(r'[_\-]', stem) if t != '']
+    number = None
+    for i in range(len(tokens) - 1, -1, -1):
+        if tokens[i].isdigit():
+            number = int(tokens[i])
+            tokens = tokens[:i] + tokens[i + 1:]
+            break
+    name = [t for t in tokens if t.lower() not in INSTRUMENT_TOKENS]
+    return '_'.join(name), number
+
+
 class DataMerge:
     """Core merge engine — no GUI dependencies."""
 
@@ -494,11 +519,26 @@ class DataMerge:
         strip1: str = "",
         strip2: str = "",
     ) -> List[Tuple[str, str]]:
-        """Match files by (prefix-before-first-underscore, last-integer-in-stem).
+        """Match files by (stem without its order number, order number as an integer).
 
-        Files that share both parts of the key are considered a pair.
-        Unmatched files are silently skipped.  If multiple files in one folder
-        share the same key, a warning is printed and the first is used.
+        The key rule: the stem (after *strip*) is split at ``_`` and ``-``;
+        the **order number** is the last token made only of digits, and it is
+        compared as an integer, so ``S1_0001`` pairs with ``S1_001``. The rest
+        of the stem — every other token, in order — must be identical, so
+        ``Al_alloyA_0007`` does not pair with ``Al_alloyB_0007``, except that
+        instrument tokens (``usaxs``, ``saxs``, ``waxs``, …, see
+        :data:`INSTRUMENT_TOKENS`) are ignored, so ``sampleA_usaxs_007``
+        pairs with ``sampleA_saxs_007``. Other instrument codes glued to the
+        name are removed with *strip1*/*strip2*. A token
+        that mixes letters and digits (``v2``, ``84min``) is part of the name,
+        never the order number: ``S1_0001_v2`` has key ``("S1_v2", 1)``. A
+        stem without an all-digit token pairs only with the identical stem.
+        (Until 2026-12 the key was the text before the first underscore plus
+        the last digit run anywhere, compared as text; review finding 34.)
+
+        Files that share the key are considered a pair. Unmatched files are
+        skipped. If multiple files in one folder share the same key, a
+        warning is logged and the first is used.
 
         Some facilities glue an instrument code onto the sample name instead
         of keeping the base name identical across sets, e.g.
@@ -522,20 +562,16 @@ class DataMerge:
         -------
         list of (name1, name2) tuples sorted by the common key.
         """
-        def _extract_key(fname: str, strip_pattern: str) -> Optional[Tuple[str, str]]:
+        def _extract_key(fname: str, strip_pattern: str):
             stem = Path(fname).stem
             if strip_pattern:
                 try:
                     stem = re.sub(strip_pattern, '', stem, count=1)
                 except re.error:
                     log.warning("Invalid strip pattern %r; ignoring.", strip_pattern)
-            prefix = stem.split('_')[0]
-            numbers = re.findall(r'\d+', stem)
-            if not numbers:
-                return None
-            return (prefix, numbers[-1])
+            return pairing_key(stem)
 
-        dict1: dict[Tuple[str, str], str] = {}
+        dict1: dict = {}
         for f in filenames1:
             k = _extract_key(f, strip1)
             if k is None:
@@ -546,7 +582,7 @@ class DataMerge:
             else:
                 dict1[k] = f
 
-        dict2: dict[Tuple[str, str], str] = {}
+        dict2: dict = {}
         for f in filenames2:
             k = _extract_key(f, strip2)
             if k is None:
@@ -557,7 +593,8 @@ class DataMerge:
             else:
                 dict2[k] = f
 
-        common_keys = sorted(set(dict1.keys()) & set(dict2.keys()))
+        common_keys = sorted(set(dict1.keys()) & set(dict2.keys()),
+                             key=lambda k: (k[0], -1 if k[1] is None else k[1]))
         return [(dict1[k], dict2[k]) for k in common_keys]
 
     # ------------------------------------------------------------------ #
