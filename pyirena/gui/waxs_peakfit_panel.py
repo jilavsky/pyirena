@@ -39,7 +39,6 @@ from pyirena.core.waxs_peakfit import (
     compute_adaptive_background,
     default_bg_params,
     default_peak_params,
-    describe_chi2_weighting,
     eval_background,
     eval_model,
     eval_peak,
@@ -237,6 +236,12 @@ class PeakRowWidget(QWidget):
         self._limit_widgets: List[QWidget] = []  # Lo/Hi fields + header labels
         self._param_rows: Dict[str, dict] = {}   # pname → {val, fit, lo, hi widgets}
         self._show_limits: bool = True            # current limits-column visibility
+        # The last fit's values for this peak at full precision, with their
+        # 1σ uncertainties. They travel with the row (sorting, removing
+        # other peaks) so a σ always stays with its own peak; they count only
+        # while the displayed values are still the fitted ones.
+        self._fit_values: Optional[Dict] = None
+        self._fit_std: Dict[str, float] = {}
         self._setup_ui(peak_dict)
 
     # ── UI construction ──────────────────────────────────────────────────
@@ -415,6 +420,44 @@ class PeakRowWidget(QWidget):
         self._shape_combo.setCurrentText(shape)
         self._shape_combo.blockSignals(False)
         self._build_param_rows(peak_dict)
+
+    def set_fit(self, peak_dict: Dict, std: Optional[Dict] = None):
+        """Show a fitted peak and remember it, with its uncertainties, as this row's fit."""
+        self.set_params(peak_dict)
+        self._fit_values = copy.deepcopy(peak_dict)
+        self._fit_std = {k: float(v) for k, v in (std or {}).items()}
+
+    def clear_fit(self):
+        """Forget this row's fit record (new data, or a fit that failed)."""
+        self._fit_values = None
+        self._fit_std = {}
+
+    def fit_record(self) -> Optional[tuple]:
+        """``(fitted peak dict, σ dict)`` while the row still shows its fit, else None.
+
+        The fields show 6 significant figures, so a value counts as unchanged
+        when it matches the fitted one to 1e-5 relative. A changed shape or
+        value, a Revert, or a row added after the fit gives None.
+        """
+        fit = self._fit_values
+        if fit is None:
+            return None
+        now = self.get_params()
+        if now.get("shape") != fit.get("shape"):
+            return None
+        for pname in _PEAK_PARAM_NAMES.get(now["shape"], []):
+            if pname not in now or pname not in fit:
+                continue
+            shown = float(now[pname]["value"])
+            fitted = float(fit[pname]["value"])
+            if not np.isclose(shown, fitted, rtol=1e-5, atol=1e-12):
+                return None
+        return copy.deepcopy(fit), dict(self._fit_std)
+
+    def uncertainties(self) -> Dict[str, float]:
+        """This peak's fitted σ values, or {} when the row no longer shows its fit."""
+        rec = self.fit_record()
+        return rec[1] if rec is not None else {}
 
     def set_q0(self, value: float):
         """Set the Q0 value field directly (used after pre-search)."""
@@ -1179,6 +1222,7 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
         self._pre_fit_peaks:     Optional[List] = None
         self._result_annotation: Optional[pg.TextItem] = None
         self._last_fit_result:   Optional[Dict] = None   # for std propagation to file
+        self._last_fit_context:  Optional[Dict] = None   # data/range the last fit used
 
         # ── Graph window (embedded on right side) ─────────────────────────
         self._graph = WAXSPeakFitGraphWindow()
@@ -1908,11 +1952,26 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
         bg_params = self._get_bg_params()
         peaks     = self._get_peaks()
 
-        # Background — adaptive shapes pre-compute from data
+        # Background — adaptive shapes pre-compute from data. The fit
+        # evaluates them on the data inside the cursor range only, and the
+        # result depends on the window (up to ~6 % at its edges), so inside
+        # the range the drawn background is computed the same way; outside
+        # it, from the whole curve, as before.
         if bg_shape in BG_ADAPTIVE:
             if self._I is None:
                 return None, None, []
             I_bg = compute_adaptive_background(q, self._I, bg_shape, bg_params)
+            try:
+                qmin, qmax = self._graph.get_q_range()
+            except Exception:
+                qmin = qmax = None
+            if qmin is not None:
+                inside = ((q >= qmin) & (q <= qmax) & np.isfinite(self._I)
+                          & np.isfinite(q) & (q > 0))
+                if inside.sum() >= 3:
+                    I_bg = np.asarray(I_bg, float).copy()
+                    I_bg[inside] = compute_adaptive_background(
+                        q[inside], self._I[inside], bg_shape, bg_params)
         else:
             bg_names = bg_param_names(bg_shape)
             coeffs   = [float(bg_params[n]["value"]) for n in bg_names if n in bg_params]
@@ -2095,13 +2154,21 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
                              progress=True)
 
         self._jobs.start(
-            job, lambda out: self._finish_fit(out, presearch, q_fit, I_fit, dI_fit),
+            job, lambda out: self._finish_fit(out, presearch, q_fit, I_fit, dI_fit,
+                                              fit_range=(qmin, qmax), bg_shape=bg_shape),
             on_error=lambda m: self._set_status(f"Fit error: {m}", error=True),
             on_progress=progress, button=self._fit_btn, busy_text="Fitting…")
 
-    def _finish_fit(self, out, presearch, q_fit, I_fit, dI_fit):
+    def _finish_fit(self, out, presearch, q_fit, I_fit, dI_fit, fit_range=None, bg_shape=None):
         """Apply a finished background fit (GUI thread)."""
         peaks_now, result = out
+        # What the fit ran on, for Store: the fitted points (σ as repaired for
+        # the fit), the cursor range and the background shape.
+        self._last_fit_context = {
+            "q": np.asarray(q_fit, float), "I": np.asarray(I_fit, float),
+            "dI": None if dI_fit is None else np.asarray(dI_fit, float),
+            "q_range": fit_range, "bg_shape": bg_shape or self._bg_combo.currentText(),
+        }
         if presearch:
             # Show the pre-searched Q0 start values, as before the fit.
             for row_w, pk in zip(self._peak_rows, peaks_now):
@@ -2157,9 +2224,15 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
                 row["val"].set_float(val)
 
         peaks_new = result.get("peaks", [])
+        peaks_std = result.get("peaks_std", [])
+        ok = bool(result.get("success", False))
         for i, row_widget in enumerate(self._peak_rows):
             if i < len(peaks_new):
-                row_widget.set_params(peaks_new[i])
+                if ok:
+                    row_widget.set_fit(peaks_new[i], peaks_std[i] if i < len(peaks_std) else {})
+                else:
+                    row_widget.set_params(peaks_new[i])
+                    row_widget.clear_fit()
 
     def _revert(self):
         if self._pre_fit_bg_params is not None:
@@ -2269,10 +2342,17 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
             v = p.get("Q0", {})
             return float(v.get("value", 0) if isinstance(v, dict) else v)
 
-        sorted_params = sorted(params_list, key=_q0)
-        self._clear_peaks()
-        for p in sorted_params:
-            self._add_peak_row(p)
+        # Move the row widgets themselves, so each keeps its fit record (the
+        # fitted values and σ). Rebuilding rows from their parameters lost it,
+        # and Store then matched uncertainties to peaks by list position.
+        order = sorted(range(len(rows)), key=lambda i: _q0(params_list[i]))
+        layout = self._peaks_vbox
+        for row in rows:
+            layout.removeWidget(row)
+        for new_i, old_i in enumerate(order):
+            row = rows[old_i]
+            layout.insertWidget(layout.count() - 1, row)   # before the stretch
+            row.set_index(new_i)
         self._graph_model()
         self._set_status("Peaks sorted by Q position.")
 
@@ -2365,11 +2445,8 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
         from datetime import datetime as _dt
 
         cached = self._last_fit_result or {}
-        cached_peak_std = cached.get("peaks_std", [])
-        peaks_std = [
-            cached_peak_std[i] if i < len(cached_peak_std) else {}
-            for i in range(len(peaks))
-        ]
+        # Each row carries its own fitted σ (empty once the row was edited).
+        peaks_std = [row.uncertainties() for row in self._peak_rows]
         try:
             q_min, q_max = self._graph.get_q_range()
         except Exception:
@@ -2396,56 +2473,56 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
         return {"Q": self._q, "I": self._I, "I_error": self._dI}
 
     def _store_in_file(self):
+        """Store the last successful fit — exactly what the fit produced.
+
+        Peaks are stored in the order shown, each with its own σ (carried by
+        its row, so sorting cannot swap them). χ², degrees of freedom, the
+        weighting, the model, the background and the residuals are the fit's
+        own, over the points the fit used; they used to be recomputed over the
+        whole data range with σ weights, and an adaptive background was
+        re-evaluated on the full data. Refused, with a status message, when
+        there is no successful fit or the peaks or background were changed
+        since it.
+        """
         if self._filepath is None:
             QMessageBox.warning(self, "No file", "No data file is open.")
             return False
-        # Need a fit result to store; run model evaluation first
-        I_model, I_bg, _ = self._compute_model()
-        if I_model is None:
-            self._set_status("Compute model first.", error=True)
+        fit = self._last_fit_result
+        ctx = self._last_fit_context
+        if not fit or ctx is None or not fit.get("success", False):
+            self._set_status("Fit the data before storing results "
+                             "(Store in File saves the last successful fit).", error=True)
             return False
-        bg_shape  = self._bg_combo.currentText()
-        bg_params = self._get_bg_params()
-        peaks     = self._get_peaks()
 
-        dI = self._dI
-        s  = dI if dI is not None else np.ones_like(self._I)
-        s  = np.where(s > 0, s, 1.0)
-        residuals = (self._I - I_model) / s
-
-        # Pull per-parameter std deviations from the most recent fit result.
-        # If the user added/removed peaks since the last fit the lists may be
-        # mismatched in length — pad with empty dicts for unfit peaks.
-        cached = self._last_fit_result or {}
-        cached_bg_std   = cached.get("bg_params_std", {})
-        cached_peak_std = cached.get("peaks_std", [])
-        peaks_std = [
-            cached_peak_std[i] if i < len(cached_peak_std) else {}
-            for i in range(len(peaks))
-        ]
+        rows = self._peak_rows
+        records = [row.fit_record() for row in rows]
+        if len(rows) != len(fit.get("peaks", [])) or any(r is None for r in records):
+            self._set_status("Peaks changed since the last fit — fit again before storing.",
+                             error=True)
+            return False
+        if not self._background_matches_fit(fit, ctx):
+            self._set_status("Background changed since the last fit — fit again before "
+                             "storing.", error=True)
+            return False
 
         result = {
-            "bg_shape":      bg_shape,
-            "bg_params":     bg_params,
-            "bg_params_std": cached_bg_std,
-            "peaks":         peaks,
-            "peaks_std":     peaks_std,
-            "I_model":       I_model,
-            "I_bg":          I_bg,
-            "residuals":     residuals,
-            "chi2":          float(np.sum((residuals[np.isfinite(residuals)]) ** 2)),
-            "dof":           max(1, np.sum(np.isfinite(self._I)) - len(peaks) * 3),
-            "reduced_chi2":  float(np.nanmean(residuals ** 2)),
-            # The fit's weighting, and what the χ² above measures: Store
-            # recomputes it with σ weights (unit weights without σ),
-            # whatever weighting the fit used.
-            "weight_mode":   cached.get("weight_mode")
-                             or _WEIGHT_MAP.get(self._weight_combo.currentIndex(), "standard"),
-            "chi2_weighting": describe_chi2_weighting("standard", self._dI is not None),
+            "bg_shape":       ctx["bg_shape"],
+            "bg_params":      fit.get("bg_params", {}),
+            "bg_params_std":  fit.get("bg_params_std", {}),
+            "peaks":          [r[0] for r in records],
+            "peaks_std":      [r[1] for r in records],
+            "I_model":        fit.get("I_model"),
+            "I_bg":           fit.get("I_bg"),
+            "residuals":      fit.get("residuals"),
+            "chi2":           fit.get("chi2"),
+            "dof":            fit.get("dof"),
+            "reduced_chi2":   fit.get("reduced_chi2"),
+            "weight_mode":    fit.get("weight_mode"),
+            "chi2_weighting": fit.get("chi2_weighting"),
         }
+        q_fit_min, q_fit_max = ctx["q_range"] or (float(ctx["q"].min()), float(ctx["q"].max()))
         try:
             from pyirena.io.nxcansas_waxs_peakfit import save_waxs_peakfit_results
-            q_fit_min, q_fit_max = self._graph.get_q_range()
             # Snapshot the full GUI state for round-trip restore via
             # "Load Setup from File…".
             try:
@@ -2453,9 +2530,9 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
             except Exception:
                 setup_state = None
             save_waxs_peakfit_results(
-                self._filepath, result, self._q,
-                intensity_data=self._I,
-                intensity_error=self._dI,
+                self._filepath, result, ctx["q"],
+                intensity_data=ctx["I"],
+                intensity_error=ctx["dI"],
                 q_min=q_fit_min,
                 q_max=q_fit_max,
                 setup_state=setup_state,
@@ -2465,6 +2542,20 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
         except Exception as exc:
             self._set_status(f"Save error: {exc}", error=True)
         return False
+
+    def _background_matches_fit(self, fit: Dict, ctx: Dict) -> bool:
+        """Whether the background controls still hold what the last fit used."""
+        if self._bg_combo.currentText() != ctx.get("bg_shape"):
+            return False
+        fitted = fit.get("bg_params", {}) or {}
+        for name, pd in self._get_bg_params().items():
+            if name not in fitted:
+                continue
+            shown = float(pd.get("value", 0.0))
+            value = float(fitted[name].get("value", 0.0))
+            if not np.isclose(shown, value, rtol=1e-5, atol=1e-12):
+                return False
+        return True
 
     def _results_to_graphs(self):
         """Replace annotation with key fit results on the graph."""
@@ -2701,6 +2792,9 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
         # parameter σ from the cached result, so without this it wrote the
         # previous file's uncertainties into the new file, silently.
         self._last_fit_result = None
+        self._last_fit_context = None
+        for row in self._peak_rows:
+            row.clear_fit()
 
         if hasattr(self, 'data_loader'):
             self.data_loader.set_filename(label)

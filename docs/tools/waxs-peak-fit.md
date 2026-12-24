@@ -338,7 +338,7 @@ restore.
 |--------|--------|
 | Reset to Defaults | Clear all peaks; reset background to SNIP, weighting to Equal |
 | Save State | Persist GUI state to pyIrena state file |
-| Store in File | Save fit results to `entry/waxs_peakfit_results` in the HDF5 file |
+| Store in File | Save the last successful fit to `entry/waxs_peakfit_results` in the HDF5 file: each peak with its own uncertainties, the fit's χ² and weighting, and the model, background and residuals over the fitted Q range. Refused (status line) when there is no fit, or the peaks or background were changed since the fit — fit again first |
 | Copy results | Put the current peaks on the clipboard as Markdown — per-peak A, Q₀, FWHM, η with 1σ uncertainties and the integrated area, plus χ², background shape and Q range. Describes the peak rows on screen, so it works before a fit as well as after one |
 | Save report… | The same text as a `.md` file. **Ctrl-click** (⌘-click on macOS) also saves the graph as a PNG beside it and embeds it as a figure |
 | Results to graphs | Overlay a text annotation with fitted values on the main plot |
@@ -362,7 +362,7 @@ embedded so **Load Setup from File…** can restore it; see {ref}`hdf5-results-g
 | `chi_squared` | χ² (scalar dataset; an attribute in older files) |
 | `reduced_chi_squared` | χ² / dof (scalar dataset; an attribute in older files) |
 | `.attrs['weight_mode']` | Weighting the fit used: `standard`, `equal` or `relative` |
-| `.attrs['chi2_weighting']` | What the stored χ² measures, in words. The three weightings give very different numbers for one fit (for example 0.83, 0.033 or 162), so compare χ² only between results with the same weighting. *Store in File* in the panel recomputes χ² with σ weights. Both attributes are absent in files written before 24 December 2026 |
+| `.attrs['chi2_weighting']` | What the stored χ² measures, in words. The three weightings give very different numbers for one fit (for example 0.83, 0.033 or 162), so compare χ² only between results with the same weighting. *Store in File*, batch and the API all store the fit's own χ², degrees of freedom and weighting. Both attributes are absent in files written before 24 December 2026 |
 | `Q` | Q array in fit range (Å⁻¹) |
 | `I_fit` | Total model curve |
 | `I_bg` | Background-only curve |
