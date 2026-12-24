@@ -1969,9 +1969,13 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
                 self.graph_window.data_folder = str(Path(filepath).parent)
             self.graph_window.init_plots()
             self.graph_window.plot_data(q, intensity, error, label)
-            # Restore saved cursor Q range (cursors exist after plot_data)
+            # Restore saved cursor Q range (cursors exist after plot_data),
+            # clamped to this file's data by the shared rule (#32).
             if self._pending_cursor_q_range is not None:
-                self.graph_window.set_cursor_range(*self._pending_cursor_q_range)
+                from pyirena.gui.q_range_ui import clamp_q_range
+                rng = clamp_q_range(*self._pending_cursor_q_range, q)
+                if rng is not None:
+                    self.graph_window.set_cursor_range(*rng)
                 self._pending_cursor_q_range = None
 
         self.status_label.setText(f"Loaded: {label} ({len(q)} points)")
@@ -2820,6 +2824,14 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             try:
                 self._pending_cursor_q_range = (float(q_min), float(q_max))
             except (TypeError, ValueError):
+                self._pending_cursor_q_range = None
+            # Data already loaded: apply now, where it can be seen, instead of
+            # holding it back for the next file (#32).
+            if self._pending_cursor_q_range is not None and self.data is not None:
+                from pyirena.gui.q_range_ui import clamp_q_range
+                rng = clamp_q_range(*self._pending_cursor_q_range, self.data['Q'])
+                if rng is not None:
+                    self.graph_window.set_cursor_range(*rng)
                 self._pending_cursor_q_range = None
 
         self.rmin_edit.setText(str(state.get('r_min', 10.0)))

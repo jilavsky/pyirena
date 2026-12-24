@@ -846,21 +846,14 @@ class UnifiedFitGraphWindow(QWidget):
         if len(q) > 0:
             q_min, q_max = q.min(), q.max()
 
-            if self.cursor_left is None:
-                self.cursor_left = q_min * (q_max / q_min) ** 0.1
-                self.cursor_right = q_min * (q_max / q_min) ** 0.9
-            else:
-                # Clamp each cursor to the data boundary it overshot — preserving
-                # the user's intent (e.g. "include all low-Q data") rather than
-                # resetting both cursors to a central default.
-                if self.cursor_left < q_min:
-                    self.cursor_left = q_min
-                if self.cursor_right > q_max:
-                    self.cursor_right = q_max
-                # Degenerate: both cursors ended up on the same side of the data
-                if self.cursor_left >= self.cursor_right:
-                    self.cursor_left = q_min
-                    self.cursor_right = q_max
+            # The shared rule (review #32): clamp each saved cursor to the data
+            # boundary it overshot, preserving "include all low-Q data"; with
+            # nothing saved, the 10 %–90 % log-range default.
+            from pyirena.gui.q_range_ui import clamp_q_range
+            default = (q_min * (q_max / q_min) ** 0.1, q_min * (q_max / q_min) ** 0.9)
+            rng = clamp_q_range(self.cursor_left, self.cursor_right, q, default=default)
+            if rng is not None:
+                self.cursor_left, self.cursor_right = rng
 
         if self.cursor_left is not None and self.cursor_right is not None:
             self.add_cursors()
@@ -3564,11 +3557,30 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
             self._apply_slit_state(state)
             self._sync_smearing_to_model()
 
-        # Set cursor positions
+        # Set cursor positions. With data loaded, move the drawn cursors too:
+        # the fit uses this range, and it must be the one on screen (#32).
         if state.get('cursor_left') is not None:
             self.graph_window.cursor_left = state['cursor_left']
         if state.get('cursor_right') is not None:
             self.graph_window.cursor_right = state['cursor_right']
+        g = self.graph_window
+        if (getattr(self, 'data', None) is not None
+                and g.cursor_left_line is not None and g.cursor_right_line is not None
+                and g.cursor_left is not None and g.cursor_right is not None):
+            # Only the drawn lines move (clamped to this data); the saved
+            # values stay as they are, so a setup restored before the next
+            # file loads is applied to that file unchanged.
+            from pyirena.gui.q_range_ui import clamp_q_range
+            rng = clamp_q_range(g.cursor_left, g.cursor_right, self.data['Q'])
+            if rng is not None:
+                g._cursor_updating = True
+                try:
+                    g.cursor_left_line.setValue(np.log10(rng[0]))
+                    g.cursor_right_line.setValue(np.log10(rng[1]))
+                finally:
+                    g._cursor_updating = False
+                if hasattr(self, 'q_range_fields'):
+                    self.q_range_fields.refresh()
 
         # Set level parameters
         for i, level_state in enumerate(state.get('levels', [])[:5]):

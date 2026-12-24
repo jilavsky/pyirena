@@ -279,6 +279,7 @@ def test_saxs_morph_new_data_drops_result_and_late_calculation(app):
     stub._data_generation = 0
     stub._calc_generation = 0
     stub._last_result = None
+    stub._pending_q_range = None
     stub._invalidate_result = lambda: SaxsMorphPanel._invalidate_result(stub)
     q = np.geomspace(1e-3, 0.3, 120)
     I = 1e-3 * q ** -4 + 0.1

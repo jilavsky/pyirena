@@ -583,6 +583,7 @@ class SaxsMorphPanel(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
 
         self._data_q: Optional[np.ndarray] = None
+        self._pending_q_range = None   # from Load Setup, for the next file
         self._data_I: Optional[np.ndarray] = None
         self._data_dI: Optional[np.ndarray] = None
         self._file_path: Optional[Path] = None
@@ -1079,6 +1080,20 @@ class SaxsMorphPanel(QWidget):
             v = st.get(key)
             edit.setText('' if v is None else _fmt(v))
 
+        # Fit Q range (#32): applied now when data are loaded, else when the
+        # next file loads. It used to be ignored.
+        if st.get('q_min') is not None or st.get('q_max') is not None:
+            if getattr(self, '_data_q', None) is not None:
+                from pyirena.gui.q_range_ui import clamp_q_range
+                q = np.asarray(self._data_q, dtype=float)
+                q = q[q > 0]
+                rng = clamp_q_range(st.get('q_min', q.min()), st.get('q_max', q.max()), q)
+                if rng is not None:
+                    self.graph.set_q_range(*rng)
+                    self._on_cursor_moved()
+            else:
+                self._pending_q_range = (st.get('q_min'), st.get('q_max'))
+
         self._on_mode_changed()
 
     def save_state(self):
@@ -1204,12 +1219,23 @@ class SaxsMorphPanel(QWidget):
         q_min, q_max = float(q_pos.min()), float(q_pos.max())
         self.graph.add_cursors(np.log10(q_min), np.log10(q_max))
 
-        # Restore saved Q range if it falls within data
-        st = self._state.get('saxs_morph') or {}
-        sq_min = st.get('q_min')
-        sq_max = st.get('q_max')
-        if sq_min and sq_max and q_min <= sq_min < sq_max <= q_max:
-            self.graph.set_q_range(sq_min, sq_max)
+        # Restore the Q range — from a setup just applied (Load Setup), else
+        # the saved session — each bound clamped to this file's data by the
+        # shared rule (#32). It used to fall back to the full range when the
+        # new grid ended slightly earlier than the saved range.
+        pending = getattr(self, '_pending_q_range', None)
+        if pending is not None:
+            sq_min, sq_max = pending
+            self._pending_q_range = None
+        else:
+            st = self._state.get('saxs_morph') or {}
+            sq_min, sq_max = st.get('q_min'), st.get('q_max')
+        if sq_min is not None or sq_max is not None:
+            from pyirena.gui.q_range_ui import clamp_q_range
+            rng = clamp_q_range(sq_min if sq_min is not None else q_min,
+                                sq_max if sq_max is not None else q_max, q_pos)
+            if rng is not None:
+                self.graph.set_q_range(*rng)
 
         self._on_cursor_moved()
         # Show the Q_box marker as soon as data is loaded so the user

@@ -287,3 +287,45 @@ def _parse(text: str) -> Optional[float]:
         return float(text)
     except ValueError:
         return None
+
+
+def clamp_q_range(saved_min, saved_max, q, default=None):
+    """The fit Q range to use when new data arrive — one rule for every tool.
+
+    The Unified Fit rule (review finding 32 replaced five different ones):
+    each saved bound is clamped to the boundary of the new data it overshoots,
+    so "start at the first point" survives a file whose grid begins or ends
+    slightly differently; if the clamped bounds cross, or nothing was saved,
+    the result is *default* (the tool's own starting range) or, without one,
+    the whole data range.
+
+    Args:
+        saved_min, saved_max: The range to keep (Å⁻¹); either may be None.
+        q: The new data's Q values.
+        default: ``(lo, hi)`` used when there is no usable saved range.
+
+    Returns:
+        ``(lo, hi)`` inside the data, ``lo < hi``; ``None`` when *q* has no
+        positive finite values.
+    """
+    import numpy as np
+
+    q = np.asarray(q, dtype=float)
+    q = q[np.isfinite(q) & (q > 0)]
+    if q.size == 0:
+        return None
+    q_min, q_max = float(q.min()), float(q.max())
+    fallback = default if default is not None else (q_min, q_max)
+    try:
+        lo, hi = float(saved_min), float(saved_max)
+    except (TypeError, ValueError):
+        return tuple(float(v) for v in fallback)
+    if not (np.isfinite(lo) and np.isfinite(hi)):
+        return tuple(float(v) for v in fallback)
+    if lo > hi:
+        lo, hi = hi, lo
+    lo = max(lo, q_min)
+    hi = min(hi, q_max)
+    if lo >= hi:
+        return (q_min, q_max)
+    return (lo, hi)
