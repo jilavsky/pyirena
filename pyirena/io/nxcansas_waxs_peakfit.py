@@ -99,11 +99,19 @@ def save_waxs_peakfit_results(
         ``peaks``, ``peaks_std``, ``chi2``, ``reduced_chi2``, ``dof``,
         ``I_model``, ``I_bg``, ``residuals``.
     q : array
-        Full Q array in Å⁻¹ (same length as ``result['I_model']``).
+        Q in Å⁻¹, same length as ``result['I_model']``. Every interface (GUI
+        Store in File, batch, control API) passes the points the fit used —
+        the fit Q range, invalid points removed — so ``Q``, ``I_fit``,
+        ``I_bg``, ``residuals`` and the data arrays all cover the fitted range
+        only. Nothing is stored outside it: an adaptive background depends on
+        the window it was computed over, so a curve extended beyond the
+        fitted range would not be the fitted model. (GUI files written before
+        2026-12-24 held the whole measured range, with the model and an
+        adaptive background re-evaluated on it.)
     intensity_data : array or None
-        Raw measured intensity.
+        Measured intensity on *q*.
     intensity_error : array or None
-        Measurement uncertainty.
+        The uncertainty the fit used on *q* (σ ≤ 0 repaired as for the fit).
     q_min, q_max : float or None
         Q range used for fitting (written as metadata).
     setup_state : dict or None
