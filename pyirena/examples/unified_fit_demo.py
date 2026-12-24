@@ -11,7 +11,7 @@ Moved here from the ``__main__`` block of ``pyirena/core/unified.py``.
 
 import numpy as np
 
-from pyirena.core.unified import UnifiedFitModel
+from pyirena.core.unified import UnifiedFitModel, compute_invariant_sv
 
 
 def main():
@@ -65,11 +65,15 @@ def main():
     print(f"  B:   True = {true_B:.4e}, Fitted = {fit_model.levels[0].B:.4e}")
     print(f"  Bkg: True = {true_background:.4f}, Fitted = {fit_model.background:.4f}")
 
-    # Calculate invariant
-    inv_results = fit_model.calculate_invariant(0)
-    print(f"\nInvariant Q = {inv_results['invariant']:.4e} cm⁻¹ Å⁻³")
-    if inv_results['surface_to_volume'] is not None:
-        print(f"Surface/Volume = {inv_results['surface_to_volume']:.4e} m²/cm³")
+    # Invariant and surface-to-volume ratio of level 1 (Igor-equivalent, the
+    # same calculation the GUI and batch report)
+    lv = fit_model.levels[0]
+    invariant, sv = compute_invariant_sv(
+        lv.G, lv.Rg, lv.B, lv.P, lv.RgCO, lv.ETA, lv.PACK, lv.correlations)
+    if invariant is not None:
+        print(f"\nInvariant Q = {invariant:.4e} cm⁻⁴")
+    if sv is not None:
+        print(f"Surface/Volume = {sv:.4e} m²/cm³")
 
 
 if __name__ == "__main__":

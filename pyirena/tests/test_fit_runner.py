@@ -244,3 +244,98 @@ def test_wrapper_without_the_tools_section_is_refused(tool):
     from pyirena.core.tool_config import ConfigError, unwrap_config
     with pytest.raises(ConfigError):
         unwrap_config({"_pyirena_config": {"tool": "x"}, "other": {}}, tool)
+
+
+# ── Q order and duplicate Q (year-end review 2026) ───────────────────────────
+
+def test_prepare_sorts_q_and_carries_an_index():
+    q = np.array([0.03, 0.01, 0.02])
+    I = np.array([3.0, 1.0, 2.0])
+    e = np.array([0.3, 0.1, 0.2])
+    fa = prepare_fit_arrays(q, I, e)
+    assert np.array_equal(fa.q, [0.01, 0.02, 0.03])
+    assert np.array_equal(fa.intensity, [1.0, 2.0, 3.0])
+    assert np.array_equal(fa.error, [0.1, 0.2, 0.3])
+    assert np.array_equal(fa.index, [1, 2, 0])          # carries dq etc.
+    assert fa.was_reordered
+    assert any('sorted' in n for n in fa.notes())
+
+
+def test_prepare_merges_equal_q_with_inverse_variance_weights():
+    q = np.array([0.01, 0.02, 0.02, 0.03])
+    I = np.array([1.0, 2.0, 4.0, 3.0])
+    e = np.array([0.1, 1.0, 2.0, 0.3])
+    fa = prepare_fit_arrays(q, I, e)
+    assert np.array_equal(fa.q, [0.01, 0.02, 0.03])
+    w = np.array([1.0, 0.25])
+    assert fa.intensity[1] == pytest.approx(np.sum(w * [2.0, 4.0]) / w.sum())
+    assert fa.error[1] == pytest.approx(1 / np.sqrt(w.sum()))
+    assert fa.n_duplicates_merged == 1
+    assert np.array_equal(fa.index, [0, 1, 3])
+    # Without σ: plain mean, error stays None.
+    fa = prepare_fit_arrays(q, I, None)
+    assert fa.intensity[1] == pytest.approx(3.0) and fa.error is None
+
+
+def test_prepare_leaves_sorted_unique_data_unchanged():
+    q = np.geomspace(1e-3, 0.3, 50)
+    I = q ** -3
+    fa = prepare_fit_arrays(q, I, 0.02 * I)
+    assert np.array_equal(fa.q, q) and np.array_equal(fa.intensity, I)
+    assert not fa.was_reordered and fa.n_duplicates_merged == 0
+    assert fa.notes() == []
+
+
+@pytest.mark.parametrize("layout", ["descending", "duplicated"])
+def test_smeared_fits_accept_unsorted_or_duplicated_q(layout):
+    """Slit smearing needs a strictly increasing grid; the shared point rule
+    sorts and merges first, so no tool raises from inside its fit."""
+    from pyirena.core.fit_runner import run_sizes, run_unified
+    from pyirena.core.simple_fits import SimpleFitModel
+    from pyirena.core.sizes import SizesDistribution
+    from pyirena.core.unified import UnifiedFitModel
+
+    q = np.geomspace(1e-3, 0.3, 120)
+    u = UnifiedFitModel(1)
+    u.levels[0].Rg, u.levels[0].G, u.levels[0].B = 50.0, 100.0, 1e-3
+    u.use_slit_smearing, u.slit_length = True, 0.02
+    I = u.calculate_intensity_smeared(q) + 0.01
+    if layout == "descending":
+        q, I = q[::-1], I[::-1]
+    else:
+        q, I = np.concatenate([q, q[60:63]]), np.concatenate([I, I[60:63]])
+    e = 0.02 * I
+
+    assert run_unified(u, q, I, e).success
+    s = SizesDistribution()
+    s.use_slit_smearing, s.slit_length = True, 0.02
+    assert run_sizes(s, q, I, e).success
+    m = SimpleFitModel()
+    m.set_model('Guinier')
+    m.use_slit_smearing, m.slit_length = True, 0.02
+    r = m.fit(q, I, e)
+    assert r['success'] and np.all(np.isfinite(r['I_model']))
+    assert r['I_model'].shape == q.shape                 # caller's order
+
+
+def test_simple_fit_repairs_zero_sigma_in_direct_use():
+    """One σ = 0 point used to be floored at 1e-30 and dominate the fit
+    (Guinier Rg 59 → 15 Å with success reported)."""
+    from pyirena.core.simple_fits import SimpleFitModel
+    rng = np.random.default_rng(4)
+    q = np.geomspace(2e-3, 0.02, 60)
+    I = 100 * np.exp(-(q * 60) ** 2 / 3)
+    e = 0.01 * I
+    I = I + e * rng.standard_normal(q.size)
+    m = SimpleFitModel()
+    m.set_model('Guinier')
+    ref = m.fit(q, I, e)['params']['Rg']
+    e2 = e.copy()
+    e2[45] = 0.0
+    I2 = I.copy()
+    I2[45] *= 1.3
+    m = SimpleFitModel()
+    m.set_model('Guinier')
+    r = m.fit(q, I2, e2)
+    assert r['success']
+    assert abs(r['params']['Rg'] - ref) / ref < 0.03

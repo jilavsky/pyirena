@@ -805,6 +805,24 @@ def _resolve_model_name(name: str) -> str:
 # SimpleFitModel
 # ===========================================================================
 
+def _on_input_grid(model_fn, q: np.ndarray) -> np.ndarray:
+    """Evaluate *model_fn* for every point of the caller's Q array.
+
+    The model (possibly slit smeared, which needs a strictly increasing grid)
+    is evaluated once on the sorted unique valid Q values and mapped back, so
+    an unsorted or duplicated input grid works. Invalid Q (non-finite or ≤ 0)
+    gets NaN.
+    """
+    q = np.asarray(q, dtype=float)
+    out = np.full(q.shape, np.nan)
+    ok = np.isfinite(q) & (q > 0)
+    if not np.any(ok):
+        return out
+    q_unique, inverse = np.unique(q[ok], return_inverse=True)
+    out[ok] = np.asarray(model_fn(q_unique), dtype=float)[inverse]
+    return out
+
+
 class SimpleFitModel:
     """
     Single-model fitting for SAS data.
@@ -1125,7 +1143,13 @@ class SimpleFitModel:
         intensity : array
             Measured intensity.
         error : array or None
-            Measurement uncertainty.  If None, set to ``intensity × 0.05``.
+            Measurement uncertainty.  If None, relative weights
+            ``|intensity| × 0.05`` are used.  Points with σ ≤ 0 or non-finite
+            σ get ``|I| × 0.05`` (the shared rule of
+            :func:`pyirena.core.fit_data.prepare_fit_arrays`, which the GUI,
+            batch and API apply first with the user's generated-uncertainty
+            fraction); a point with I = 0 and no usable σ is dropped. Unsorted
+            or duplicated Q is sorted and merged the same way.
         fixed_params : dict or None
             Parameters that should be held fixed during fitting.
             Keys are parameter names; values are the fixed values to use.
@@ -1152,20 +1176,28 @@ class SimpleFitModel:
         # When no real error is supplied, absolute_sigma=False makes scipy
         # rescale pcov by reduced χ² so parameter stds reflect the actual
         # residual scatter (the textbook "unknown σ scale" behaviour).
+        # σ ≤ 0 used to be floored at 1e-30 here, giving that one point ~1e60
+        # weight (a Guinier Rg moved from 59.4 to 14.8 Å with success
+        # reported). Use the shared point/σ rule instead.
+        from pyirena.core.fit_data import _usable_sigma, prepare_fit_arrays
         if error is None:
-            dI = np.maximum(I * 0.05, 1e-30)
+            error_in = np.abs(I) * 0.05
             absolute_sigma_for_cov = False
         else:
-            dI = np.asarray(error, dtype=float)
-            dI = np.maximum(dI, 1e-30)
+            error_in = np.asarray(error, dtype=float)
             absolute_sigma_for_cov = True
-
-        # Filter to finite, positive q points
-        mask = np.isfinite(q) & np.isfinite(I) & np.isfinite(dI) & (q > 0)
-        qf, If, dIf = q[mask], I[mask], dI[mask]
+        prep = prepare_fit_arrays(q, I, error_in, error_fraction=0.05)
+        qf, If, dIf = prep.q, prep.intensity, prep.error
 
         if len(qf) < 2:
             return self._failure('Not enough valid data points (need ≥ 2).')
+
+        # Per-point σ aligned with the caller's arrays, for the full-range
+        # residuals (NaN where a point was dropped).
+        dI = np.full(q.shape, np.nan)
+        e_kept = error_in[prep.mask]
+        dI[prep.mask] = np.where(_usable_sigma(e_kept),
+                                 e_kept, np.abs(I[prep.mask]) * 0.05)
 
         fixed = dict(fixed_params) if fixed_params else {}
         specs = self._active_param_specs()
@@ -1233,7 +1265,7 @@ class SimpleFitModel:
                 residuals_fit = (If - I_model_fit) / dIf
                 chi2 = float(np.sum(residuals_fit**2))
                 dof = max(len(qf), 1)
-                I_model = base_func(q, *all_vals)
+                I_model = _on_input_grid(lambda qq: base_func(qq, *all_vals), q)
                 residuals_full = (I - I_model) / dI
             except Exception as exc:
                 return self._failure(str(exc))
@@ -1335,7 +1367,7 @@ class SimpleFitModel:
 
         # Model intensity and residuals (using free_vals order)
         free_vals_opt = [free_fitted[n] for n in free_names]
-        I_model = func(q, *free_vals_opt)
+        I_model = _on_input_grid(lambda qq: func(qq, *free_vals_opt), q)
         residuals_full = (I - I_model) / dI
         I_model_fit = func(qf, *free_vals_opt)
         residuals_fit = (If - I_model_fit) / dIf
@@ -1349,7 +1381,10 @@ class SimpleFitModel:
         if self.use_slit_smearing and self.slit_length > 0:
             raw = self._build_fit_func()
             all_vals_opt = [fitted_params[n] for n in all_names]
-            I_model_ideal = raw(q, *all_vals_opt)
+            I_model_ideal = _on_input_grid(lambda qq: raw(qq, *all_vals_opt), q)
+
+        notes = prep.notes()
+        warning = '; '.join([w for w in [_slit_warning, *notes] if w]) or None
 
         return {
             'success': True,
@@ -1366,7 +1401,7 @@ class SimpleFitModel:
             'derived': derived,
             'slit_length': float(self.slit_length) if self.use_slit_smearing else 0.0,
             'data_is_slit_smeared': bool(self.use_slit_smearing and self.slit_length > 0),
-            'warning': _slit_warning,
+            'warning': warning,
             'error': None,
         }
 
@@ -1616,11 +1651,13 @@ class SimpleFitModel:
 
         q = np.asarray(q, dtype=float)
         I = np.asarray(intensity, dtype=float)
+        # σ ≤ 0 → |I| × 0.05 (the shared fit_data rule), not a 1e-30 floor that
+        # would give one point all the weight in R². I > 0 is required below.
         if error is None:
-            dI = np.maximum(I * 0.05, 1e-30)
+            dI = np.abs(I) * 0.05
         else:
             dI = np.asarray(error, dtype=float)
-            dI = np.maximum(dI, 1e-30)
+            dI = np.where(np.isfinite(dI) & (dI > 0), dI, np.abs(I) * 0.05)
 
         mask = np.isfinite(q) & np.isfinite(I) & (q > 0) & (I > 0)
         q, I, dI = q[mask], I[mask], dI[mask]
