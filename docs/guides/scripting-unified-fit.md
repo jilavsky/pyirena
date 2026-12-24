@@ -116,10 +116,13 @@ model.levels[0].fit_P = False  # Fix P = 4
 
 results = model.fit(q, intensity, error)
 
-# Calculate surface/volume ratio
-inv = model.calculate_invariant(0)
-if inv['surface_to_volume'] is not None:
-    print(f"Surface/Volume = {inv['surface_to_volume']:.4e} m²/cm³")
+# Calculate surface/volume ratio (Igor-equivalent; same numbers as GUI and batch)
+from pyirena.core.unified import compute_invariant_sv
+lv = model.levels[0]
+invariant, sv = compute_invariant_sv(lv.G, lv.Rg, lv.B, lv.P, lv.RgCO,
+                                     lv.ETA, lv.PACK, lv.correlations)
+if sv is not None:
+    print(f"Surface/Volume = {sv:.4e} m²/cm³")
 ```
 
 ### Scenario 2: Mass Fractal
@@ -297,13 +300,21 @@ results = model.fit(q, intensity, error)
 
 ### Invariant Calculation
 ```python
-inv = model.calculate_invariant(
-    level_idx=0,
-    q_min=0.001,
-    q_max=1.0
-)
-print(f"Invariant: {inv['invariant']:.4e} cm⁻¹ Å⁻³")
+from pyirena.core.unified import compute_invariant_sv
+
+lv = model.levels[0]
+invariant, sv = compute_invariant_sv(lv.G, lv.Rg, lv.B, lv.P, lv.RgCO,
+                                     lv.ETA, lv.PACK, lv.correlations)
+print(f"Invariant: {invariant:.4e} cm⁻⁴")   # None when not computable
 ```
+
+`compute_invariant_sv` is the port of Irena's `IR1A_SurfToVolCalcInvarVec`:
+Simpson integration of the level's ideal (pinhole) intensity × Q² from 0 to
+2π/(Rg/10), plus the analytic Porod tail when there is no RgCO cutoff. Sv is
+reported only for 3.95 ≤ P ≤ 4.05. It does not change the model. (The former
+`UnifiedFitModel.calculate_invariant` method was removed in December 2026: it
+integrated a different Q range from the GUI and could set a linked RgCO to
+zero on the model.)
 
 ### Size Distribution Moments
 ```python
@@ -359,7 +370,7 @@ true parameters (`pyirena/examples/unified_fit_demo.py`).
 | Print results | `print(model.get_parameter_summary())` |
 | Plot fit | `plot_fit_results(model)` |
 | Export results | `export_fit_results(model, 'out.txt')` |
-| Calculate invariant | `inv = model.calculate_invariant(0)` |
+| Calculate invariant | `inv, sv = compute_invariant_sv(lv.G, lv.Rg, lv.B, lv.P, lv.RgCO, lv.ETA, lv.PACK, lv.correlations)` |
 | Enable mass fractal | `model.levels[0].mass_fractal = True` |
 | Enable correlations | `model.levels[0].correlations = True` |
 | Link levels | `model.levels[1].link_RGCO = True` |

@@ -35,9 +35,6 @@ import numpy as np
 #: Fewer successful refits than this and no uncertainty is reported.
 MIN_SUCCESSFUL_RUNS = 2
 
-#: Floor applied to perturbed intensities by tools whose models need I > 0.
-POSITIVE_FLOOR = 1e-30
-
 
 def check_sigma(sigma, n_points: int) -> Optional[str]:
     """Return why *sigma* cannot drive a Monte-Carlo estimate, or None if it can.

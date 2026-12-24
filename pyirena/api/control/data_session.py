@@ -299,14 +299,16 @@ def open_dataset_from_data(
     from pyirena.core.fit_data import prepare_fit_arrays
     prep = prepare_fit_arrays(q_arr, I_arr, err_arr, error_fraction)
     q_c, I_c, e_c = prep.q, prep.intensity, prep.error
-    dq_c = dq_arr[prep.mask] if dq_arr is not None and len(dq_arr) == len(q_arr) else None
+    dq_c = dq_arr[prep.index] if dq_arr is not None and len(dq_arr) == len(q_arr) else None
     n_q_removed = int(np.sum(~np.isfinite(q_arr) | (q_arr <= 0)))
     report = {
         "n_original": int(len(q_arr)),
         "n_kept": int(len(q_c)),
         "n_q_removed": n_q_removed,
-        "n_i_removed": int(len(q_arr) - len(q_c) - n_q_removed),
+        "n_i_removed": int(len(q_arr) - len(q_c) - n_q_removed
+                           - prep.n_duplicates_merged),
         "n_e_synthesized": int(prep.n_sigma_repaired),
+        "n_duplicates_merged": int(prep.n_duplicates_merged),
     }
 
     if len(q_c) < _MIN_INPUT_POINTS:

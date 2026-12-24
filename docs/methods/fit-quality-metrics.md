@@ -51,6 +51,8 @@ Reported uncertainties σ on scattering data are frequently **mis-scaled** — t
 
 **What it is:** The largest |(I − M)/I| — the fractional error at the worst point, expressed as a percentage.
 
+**Which points count:** every point where I is clearly away from zero. With σ, that means |I| > σ at that point. Without σ, it means |I| above 0.1 % of the median |I| of its ten nearest neighbours. Both tests are local, so the weak high-Q end of a curve spanning many decades is included. Points near zero (an over-subtracted background) are NaN in `frac_residual` and are skipped.
+
 **Why it matters:**
 - **σ-independent:** whether or not σ are reliable, a point where the model is 50 % off from the data is a real misfit.
 - **Gross-misfit detector:** rules out the argument *"normalized residuals are 20–50, but σ are unreliable so that's fine"* — **wrong**. If σ ≈ 5 % and normalized residual = 20, then |(I−M)/I| ≈ 100 % — the model is completely wrong at that point.
@@ -93,6 +95,8 @@ Reported uncertainties σ on scattering data are frequently **mis-scaled** — t
 ### Per-Band Breakdown: `bands` (Q-decade windows)
 
 **What it is:** the same metrics (reduced χ², robust scale, max fractional misfit) computed in 3–4 log-spaced Q windows.
+
+A band's reduced χ² divides its sum of squared normalized residuals by its share of the degrees of freedom, n_band × (N − n_params) / N. The fitted parameters belong to the whole curve, so each band is charged for them in proportion to its points. The global reduced χ² is the point-weighted mean of the band values.
 
 **Why it matters:** uneven per-band χ² is a red flag for localized misfit.
 
