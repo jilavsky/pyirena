@@ -523,9 +523,11 @@ worth knowing comes back in `slit_warning`.
 
 #### `match_merge_files(folder1, folder2, strip1=None, strip2=None)`
 
-Read-only. Pairs files across two folders on (text before the first
-underscore, last integer in the name), so `sampleA_usaxs_007.h5` pairs with
-`sampleA_saxs_007.h5`. Call it before looping `merge_datasets` over a run,
+Read-only. Pairs files across two folders on (the name without its order
+number and without instrument words such as `usaxs`/`saxs`/`waxs`, the order
+number compared as an integer), so `sampleA_usaxs_007.h5` pairs with
+`sampleA_saxs_007.h5` and `S1_0001` with `S1_001`, while `Al_alloyA_0007`
+does not pair with `Al_alloyB_0007`. Call it before looping `merge_datasets` over a run,
 and check `unmatched_1` / `unmatched_2` for files with no partner. When the
 two datasets glue an instrument code onto the sample name
 (`SmySample_0001.dat` vs `WmySample_0001.dat`), pass regexes `strip1="^S"`,

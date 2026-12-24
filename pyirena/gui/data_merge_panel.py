@@ -1395,6 +1395,7 @@ class DataMergePanel(QWidget):
         if data is None:
             return
         self._data1 = data
+        self._invalidate_merge()
         self._graph.plot_ds1(data['Q'], data['Intensity'], data.get('Error'))
         self._refresh_ds_slit_check(self._ds1, data)
         self._init_cursors_from_data()
@@ -1411,6 +1412,7 @@ class DataMergePanel(QWidget):
         if data is None:
             return
         self._data2 = data
+        self._invalidate_merge()
         self._graph.plot_ds2(data['Q'], data['Intensity'], data.get('Error'))
         self._refresh_ds_slit_check(self._ds2, data)
         self._init_cursors_from_data()
@@ -1465,6 +1467,7 @@ class DataMergePanel(QWidget):
         data['filepath'] = str(fp)
         data.setdefault('slit_length', 0.0)
         data.setdefault('is_slit_smeared', False)
+        self._invalidate_merge()
         if dataset_number == 1:
             self._data1 = data
             self._graph.plot_ds1(data['Q'], data['Intensity'], data.get('Error'))
@@ -1773,6 +1776,15 @@ class DataMergePanel(QWidget):
         sel1 = self._ds1.get_selected_filenames()
         sel2 = self._ds2.get_selected_filenames()
         if sel1 and sel2:
+            if len(sel1) != len(sel2):
+                # Pairing by row position with unequal counts used to drop
+                # the extra files silently (review #34).
+                QMessageBox.warning(
+                    self, "Unequal Selections",
+                    f"{len(sel1)} DS1 file(s) and {len(sel2)} DS2 file(s) are selected. "
+                    "Hand-selected files are paired by position, so select the same "
+                    "number in both lists, or use 'Match files'.")
+                return
             pairs = list(zip(sel1, sel2))
         else:
             pairs = self._get_matched_pairs()
@@ -1784,6 +1796,9 @@ class DataMergePanel(QWidget):
             QMessageBox.warning(self, "No Output Folder", "Select an output folder first.")
             return
         if not self._check_has_fit_target():
+            return
+        if not self._confirm_pairs(pairs):
+            self._status.setText("Batch merge cancelled.")
             return
 
         from pyirena.io.nxcansas_data_merge import save_merged_data
@@ -1885,6 +1900,12 @@ class DataMergePanel(QWidget):
                     slit_length_ds2=float(d2.get('slit_length', 0.0) or 0.0),
                 )
                 result = self._engine.optimize(q1, I1, dI1, q2, I2, dI2, config)
+                if not result.success:
+                    # Never save an unfitted merge as a success (review #34):
+                    # with no DS1 point in the cursor range the optimiser
+                    # returns scale 1 and success=False.
+                    raise RuntimeError(
+                        f"optimisation failed: {result.message or 'did not converge'}")
                 q_m, I_m, dI_m, dQ_m = self._engine.merge(
                     q1, I1, dI1, d1.get('dQ'), q2, I2, dI2, d2.get('dQ'), result, config
                 )
@@ -1910,9 +1931,8 @@ class DataMergePanel(QWidget):
                     merge_result_dict=prov,
                     ds2_path=Path(path2),
                 )
-                status = "OK" if result.success else "WARN(not converged)"
-                log.info("[batch] %s  %s + %s → %s  scale=%.4g  BG=%.4g",
-                         status, f1, f2, out.name, result.scale, result.background)
+                log.info("[batch] OK  %s + %s → %s  scale=%.4g  BG=%.4g",
+                         f1, f2, out.name, result.scale, result.background)
                 n_ok += 1
 
             except (KeyboardInterrupt, SystemExit):
@@ -1938,6 +1958,24 @@ class DataMergePanel(QWidget):
             )
         else:
             QMessageBox.information(self, "Batch Complete", msg)
+
+    def _confirm_pairs(self, pairs: List[Tuple[str, str]]) -> bool:
+        """Show the DS1 + DS2 pairs about to be merged; True to go ahead."""
+        shown = pairs[:40]
+        lines = [f"{a}  +  {b}" for a, b in shown]
+        if len(pairs) > len(shown):
+            lines.append(f"… and {len(pairs) - len(shown)} more")
+        box = QMessageBox(self)
+        box.setWindowTitle("Confirm Batch Merge")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText(f"Merge {len(pairs)} pair(s)? Check that each DS1 file is "
+                    "paired with the right DS2 file.")
+        box.setDetailedText("\n".join(f"{a}  +  {b}" for a, b in pairs))
+        box.setInformativeText("\n".join(lines))
+        box.setStandardButtons(QMessageBox.StandardButton.Ok
+                               | QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(QMessageBox.StandardButton.Ok)
+        return box.exec() == QMessageBox.StandardButton.Ok
 
     # ================================================================== #
     #  File matching                                                       #
@@ -2246,6 +2284,7 @@ class DataMergePanel(QWidget):
 
     def _on_ds1_folder_changed(self, _folder: str) -> None:
         """Called when the user selects a new DS1 folder via the button."""
+        self._invalidate_merge()
         # Clear output folder — the old path is no longer relevant for the new dataset.
         self._out_folder = None
         self._out_folder_label.setText("(not set)")
@@ -2256,6 +2295,7 @@ class DataMergePanel(QWidget):
 
     def _on_ds2_folder_changed(self, _folder: str) -> None:
         """Called when the user selects a new DS2 folder via the button."""
+        self._invalidate_merge()
         # Uncheck Match — existing pairs are invalid after a folder change.
         if self._match_chk.isChecked():
             self._match_chk.setChecked(False)
@@ -2299,6 +2339,26 @@ class DataMergePanel(QWidget):
             self._out_folder_label.setToolTip(folder)
             self._save_btn.setEnabled(self._last_q_merged is not None)
             self.save_state()
+
+    def _invalidate_merge(self) -> None:
+        """Forget the merged curve and disable Save.
+
+        Called from every path that changes DS1 or DS2 (loading, reloading
+        the other smearing copy, changing folder): Save used to write the
+        previous pair's merged curve under the newly loaded file's name
+        (review #29).
+        """
+        self._last_result = None
+        self._last_config = None
+        self._last_q_merged = None
+        self._last_I_merged = None
+        self._last_dI_merged = None
+        self._last_dQ_merged = None
+        try:
+            self._graph.clear_merged()
+        except Exception:
+            log.debug("clear_merged failed", exc_info=True)
+        self._save_btn.setEnabled(False)
 
     def _check_enable_buttons(self) -> None:
         both_loaded = self._data1 is not None and self._data2 is not None
