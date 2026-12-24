@@ -247,3 +247,36 @@ def test_slit_length_must_match(tmp_path):
     res = ctrl.save_fit(sid, output_path=str(b))
     assert res.get("code") == "TARGET_DATA_MISMATCH"
     assert "slit length" in res["error"]
+
+
+# ── Slit geometry survives a save from arrays ───────────────────────────────
+
+def test_smeared_array_session_saved_to_new_file_reopens_smeared(tmp_path):
+    """The new file must carry the scalar dQl, not only the results group."""
+    q = np.geomspace(0.001, 0.2, 100)
+    intensity = 10 * np.exp(-(40 * q) ** 2 / 3) + 0.1
+    sid = ctrl.open_dataset_from_data(list(q), list(intensity),
+                                      error=list(0.05 * intensity),
+                                      is_slit_smeared=True,
+                                      slit_length=0.015)["session_id"]
+    _fit_unified(sid)
+    out = tmp_path / "from_arrays.h5"
+    assert "error" not in ctrl.save_fit(sid, output_path=str(out))
+
+    back = readGenericNXcanSAS(str(out.parent), out.name)
+    assert back["slit_length"] == pytest.approx(0.015)
+    reopened = ctrl.open_dataset(str(out))
+    s = get_session(reopened["session_id"])
+    assert s.is_slit_smeared is True
+    assert s.slit_length == pytest.approx(0.015)
+
+
+def test_pinhole_array_session_saved_to_new_file_has_no_dql(tmp_path):
+    sid = _array_session()
+    _fit_unified(sid)
+    out = tmp_path / "pinhole.h5"
+    assert "error" not in ctrl.save_fit(sid, output_path=str(out))
+    with h5py.File(out) as f:
+        names = []
+        f.visit(names.append)
+    assert not any(n.endswith("dQl") for n in names)

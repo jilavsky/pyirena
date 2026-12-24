@@ -57,6 +57,7 @@ import numpy as np
 try:
     import h5py
 
+    from pyirena.io._group_swap import replacing_group
     from pyirena.io.h5open import open_h5
 except ImportError:                                    # pragma: no cover
     h5py = None                                        # type: ignore
@@ -140,99 +141,96 @@ def save_carbon_fit_results(
 
     filepath = Path(filepath)
     with open_h5(filepath, "a") as f:
-        if _GROUP in f:
-            del f[_GROUP]
-        grp = f.require_group(_GROUP)
+        with replacing_group(f, _GROUP) as grp:
+            grp.attrs["NX_class"] = "NXprocess"
+            grp.attrs["program"] = _PROGRAM
+            grp.attrs["timestamp"] = str(result.timestamp
+                                         or datetime.now().isoformat(timespec="seconds"))
+            grp.attrs["success"] = bool(result.success)
+            grp.attrs["message"] = str(result.message)
+            if model is not None:
+                grp.attrs["schema_version"] = int(model.SCHEMA_VERSION)
+                grp.attrs["saxs_mode"] = str(model.saxs.mode)
+                grp.attrs["waxs_envelope"] = str(model.waxs.envelope)
+                grp.attrs["n_peaks"] = int(sum(1 for p in model.peaks if p.enabled))
+                grp.attrs["formula"] = str(model.material.formula)
+                grp.attrs["q_min"] = float(model.q_min)
+                grp.attrs["q_max"] = float(model.q_max)
 
-        grp.attrs["NX_class"] = "NXprocess"
-        grp.attrs["program"] = _PROGRAM
-        grp.attrs["timestamp"] = str(result.timestamp
-                                     or datetime.now().isoformat(timespec="seconds"))
-        grp.attrs["success"] = bool(result.success)
-        grp.attrs["message"] = str(result.message)
-        if model is not None:
-            grp.attrs["schema_version"] = int(model.SCHEMA_VERSION)
-            grp.attrs["saxs_mode"] = str(model.saxs.mode)
-            grp.attrs["waxs_envelope"] = str(model.waxs.envelope)
-            grp.attrs["n_peaks"] = int(sum(1 for p in model.peaks if p.enabled))
-            grp.attrs["formula"] = str(model.material.formula)
-            grp.attrs["q_min"] = float(model.q_min)
-            grp.attrs["q_max"] = float(model.q_max)
+            for name, value in (("chi_squared", result.chi_squared),
+                                ("reduced_chi_squared", result.reduced_chi_squared),
+                                ("n_points", result.n_points),
+                                ("n_params", result.n_params)):
+                grp.create_dataset(name, data=float(value), dtype="float64")
 
-        for name, value in (("chi_squared", result.chi_squared),
-                            ("reduced_chi_squared", result.reduced_chi_squared),
-                            ("n_points", result.n_points),
-                            ("n_params", result.n_params)):
-            grp.create_dataset(name, data=float(value), dtype="float64")
+            for name, arr, units in (
+                ("Q", result.q, "1/angstrom"),
+                ("intensity_data", result.I_data, "1/cm"),
+                ("intensity_error", result.I_error, "1/cm"),
+                ("I_model", result.I_model, "1/cm"),
+                ("I_porod", result.I_porod, "1/cm"),
+                ("I_mp", result.I_mp, "1/cm"),
+                ("I_waxs", result.I_waxs, "1/cm"),
+                ("residuals", result.residuals, "dimensionless"),
+            ):
+                if arr is None:
+                    continue
+                ds = grp.create_dataset(name, data=np.asarray(arr, dtype=float),
+                                        dtype="float64")
+                ds.attrs["units"] = units
 
-        for name, arr, units in (
-            ("Q", result.q, "1/angstrom"),
-            ("intensity_data", result.I_data, "1/cm"),
-            ("intensity_error", result.I_error, "1/cm"),
-            ("I_model", result.I_model, "1/cm"),
-            ("I_porod", result.I_porod, "1/cm"),
-            ("I_mp", result.I_mp, "1/cm"),
-            ("I_waxs", result.I_waxs, "1/cm"),
-            ("residuals", result.residuals, "dimensionless"),
-        ):
-            if arr is None:
-                continue
-            ds = grp.create_dataset(name, data=np.asarray(arr, dtype=float),
-                                    dtype="float64")
-            ds.attrs["units"] = units
+            # ── Parameters, with everything a reader needs to interpret them ──
+            meta = {}
+            if model is not None:
+                meta = {r.key: r for r in model.parameter_refs(active_only=False)}
 
-        # ── Parameters, with everything a reader needs to interpret them ──
-        meta = {}
-        if model is not None:
-            meta = {r.key: r for r in model.parameter_refs(active_only=False)}
+            p_grp = grp.create_group("params")
+            s_grp = grp.create_group("params_std")
+            for key, value in (result.params or {}).items():
+                ds = p_grp.create_dataset(_h5_name(key), data=float(value),
+                                          dtype="float64")
+                ds.attrs["param_key"] = key
+                ref = meta.get(key)
+                if ref is not None:
+                    lo, hi = ref.limits
+                    ds.attrs["label"] = ref.label
+                    ds.attrs["units"] = ref.unit
+                    ds.attrs["fit"] = bool(ref.fit)
+                    ds.attrs["limit_low"] = float(lo)
+                    ds.attrs["limit_high"] = float(hi)
+                std = (result.errors or {}).get(key)
+                sd = s_grp.create_dataset(_h5_name(key),
+                                          data=float(std if std is not None else np.nan),
+                                          dtype="float64")
+                sd.attrs["param_key"] = key
 
-        p_grp = grp.create_group("params")
-        s_grp = grp.create_group("params_std")
-        for key, value in (result.params or {}).items():
-            ds = p_grp.create_dataset(_h5_name(key), data=float(value),
-                                      dtype="float64")
-            ds.attrs["param_key"] = key
-            ref = meta.get(key)
-            if ref is not None:
-                lo, hi = ref.limits
-                ds.attrs["label"] = ref.label
-                ds.attrs["units"] = ref.unit
-                ds.attrs["fit"] = bool(ref.fit)
-                ds.attrs["limit_low"] = float(lo)
-                ds.attrs["limit_high"] = float(hi)
-            std = (result.errors or {}).get(key)
-            sd = s_grp.create_dataset(_h5_name(key),
-                                      data=float(std if std is not None else np.nan),
-                                      dtype="float64")
-            sd.attrs["param_key"] = key
+            quality = getattr(result, "quality", None) or {}
+            if quality:
+                q_grp = grp.create_group("fit_quality")
+                for key, value in quality.items():
+                    # Only the scalars: fit_quality_metrics also returns per-point
+                    # arrays and the per-band table, which belong to the live fit
+                    # rather than to the saved summary.
+                    if isinstance(value, (bool, int, float)) and not isinstance(value, bool):
+                        q_grp.create_dataset(key, data=float(value), dtype="float64")
+                    elif isinstance(value, bool):
+                        q_grp.attrs[key] = bool(value)
 
-        quality = getattr(result, "quality", None) or {}
-        if quality:
-            q_grp = grp.create_group("fit_quality")
-            for key, value in quality.items():
-                # Only the scalars: fit_quality_metrics also returns per-point
-                # arrays and the per-band table, which belong to the live fit
-                # rather than to the saved summary.
-                if isinstance(value, (bool, int, float)) and not isinstance(value, bool):
-                    q_grp.create_dataset(key, data=float(value), dtype="float64")
-                elif isinstance(value, bool):
-                    q_grp.attrs[key] = bool(value)
+            d_grp = grp.create_group("derived")
+            for key, value in (result.derived or {}).items():
+                ds = d_grp.create_dataset(key, data=float(value), dtype="float64")
+                ds.attrs["units"] = _derived_units(key)
 
-        d_grp = grp.create_group("derived")
-        for key, value in (result.derived or {}).items():
-            ds = d_grp.create_dataset(key, data=float(value), dtype="float64")
-            ds.attrs["units"] = _derived_units(key)
-
-        state = setup_state
-        if state is None and model is not None:
-            state = model.to_dict()
-        if state is not None:
-            try:
-                from pyirena.io.setup_config import write_setup_config
-                write_setup_config(grp, _TOOL, state)
-            except Exception:
-                log.warning("carbon_fit: could not embed setup config",
-                            exc_info=True)
+            state = setup_state
+            if state is None and model is not None:
+                state = model.to_dict()
+            if state is not None:
+                try:
+                    from pyirena.io.setup_config import write_setup_config
+                    write_setup_config(grp, _TOOL, state)
+                except Exception:
+                    log.warning("carbon_fit: could not embed setup config",
+                                exc_info=True)
 
 
 # ===========================================================================

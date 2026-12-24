@@ -1075,7 +1075,15 @@ def get_residuals(session_id: str) -> dict:
 
 
 def _n_free_params(model) -> int:
-    """Number of free (non-fixed) fit parameters — used for degrees of freedom."""
+    """Number of parameters the last fit varied — used for degrees of freedom.
+
+    The optimiser's own count when a fit has run (linked and fixed parameters
+    excluded), so the live report, the saved ``fit_quality`` and the core's
+    reduced χ² agree; before any fit, the non-fixed rows of the table.
+    """
+    n = int(getattr(model, "n_fit_params", 0) or 0)
+    if n > 0:
+        return n
     return sum(1 for row in _param_table(model) if not row.get("fixed", False))
 
 
@@ -1385,6 +1393,8 @@ def save_fit(session_id: str, output_path: Optional[str] = None) -> dict:
             error=model.error_data,
             slit_length=slit_length,
             intensity_model_ideal=intensity_model_ideal,
+            fit_quality=model.fit_quality(),
+            fit_q_range=(float(np.min(model.q_data)), float(np.max(model.q_data))),
             # Monte-Carlo uncertainties from run_fit(n_mc_runs=…), stored the
             # way the GUI's Store in File stores "Analyze Results".
             uncertainties=_mc_levels(s),

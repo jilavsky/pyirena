@@ -53,6 +53,7 @@ from typing import Optional
 import h5py
 import numpy as np
 
+from pyirena.io._group_swap import replacing_group
 from pyirena.io.h5open import open_h5
 
 _GROUP = 'entry/simple_fit_results'
@@ -101,142 +102,139 @@ def save_simple_fit_results(
 
     mode = 'a' if filepath.exists() else 'w'
     with open_h5(filepath, mode) as f:
-        if _GROUP in f:
-            del f[_GROUP]
+        with replacing_group(f, _GROUP) as grp:
+            grp.attrs['NX_class']         = 'NXprocess'
+            grp.attrs['program']          = _PROGRAM
+            grp.attrs['timestamp']        = timestamp
+            grp.attrs['model']            = str(result.get('model', ''))
+            grp.attrs['success']          = bool(result.get('success', False))
+            if result.get('dof') is not None:
+                grp.attrs['dof'] = int(result['dof'])
+            # Fit quality stored as scalar datasets (browseable/collectable in HDF5 viewer)
+            if result.get('chi2') is not None:
+                grp.create_dataset('chi_squared', data=float(result['chi2']))
+            if result.get('reduced_chi2') is not None:
+                grp.create_dataset('reduced_chi_squared', data=float(result['reduced_chi2']))
 
-        grp = f.require_group(_GROUP)
-        grp.attrs['NX_class']         = 'NXprocess'
-        grp.attrs['program']          = _PROGRAM
-        grp.attrs['timestamp']        = timestamp
-        grp.attrs['model']            = str(result.get('model', ''))
-        grp.attrs['success']          = bool(result.get('success', False))
-        if result.get('dof') is not None:
-            grp.attrs['dof'] = int(result['dof'])
-        # Fit quality stored as scalar datasets (browseable/collectable in HDF5 viewer)
-        if result.get('chi2') is not None:
-            grp.create_dataset('chi_squared', data=float(result['chi2']))
-        if result.get('reduced_chi2') is not None:
-            grp.create_dataset('reduced_chi_squared', data=float(result['reduced_chi2']))
+            if model_obj is not None:
+                grp.attrs['use_complex_bg'] = bool(model_obj.use_complex_bg)
+                grp.attrs['n_mc_runs']      = int(model_obj.n_mc_runs)
+                grp.attrs['invariant_porod_tail'] = bool(
+                    getattr(model_obj, 'invariant_porod_tail', False))
 
-        if model_obj is not None:
-            grp.attrs['use_complex_bg'] = bool(model_obj.use_complex_bg)
-            grp.attrs['n_mc_runs']      = int(model_obj.n_mc_runs)
-            grp.attrs['invariant_porod_tail'] = bool(
-                getattr(model_obj, 'invariant_porod_tail', False))
+            if result.get('warning'):
+                grp.attrs['warning'] = str(result['warning'])
 
-        if result.get('warning'):
-            grp.attrs['warning'] = str(result['warning'])
+            q = result.get('q')
+            if q is not None:
+                if q.size > 0:
+                    grp.attrs['q_min'] = float(q[q > 0].min()) if np.any(q > 0) else float(q.min())
+                    grp.attrs['q_max'] = float(q.max())
 
-        q = result.get('q')
-        if q is not None:
-            if q.size > 0:
-                grp.attrs['q_min'] = float(q[q > 0].min()) if np.any(q > 0) else float(q.min())
-                grp.attrs['q_max'] = float(q.max())
+            # ── Arrays ────────────────────────────────────────────────────────────
+            if q is not None:
+                grp.create_dataset('Q', data=q.astype('f8'), compression='gzip')
+                grp['Q'].attrs['units'] = '1/angstrom'
 
-        # ── Arrays ────────────────────────────────────────────────────────────
-        if q is not None:
-            grp.create_dataset('Q', data=q.astype('f8'), compression='gzip')
-            grp['Q'].attrs['units'] = '1/angstrom'
+            I_model = result.get('I_model')
+            if I_model is not None:
+                grp.create_dataset('I_model', data=I_model.astype('f8'), compression='gzip')
+                grp['I_model'].attrs['units'] = 'arb'
 
-        I_model = result.get('I_model')
-        if I_model is not None:
-            grp.create_dataset('I_model', data=I_model.astype('f8'), compression='gzip')
-            grp['I_model'].attrs['units'] = 'arb'
+            # Slit-smearing provenance + ideal (pinhole) model curve.
+            grp.attrs['slit_length'] = float(result.get('slit_length', 0.0) or 0.0)
+            grp.attrs['data_is_slit_smeared'] = bool(result.get('data_is_slit_smeared', False))
+            I_model_ideal = result.get('I_model_ideal')
+            if I_model_ideal is not None:
+                grp.create_dataset('I_model_ideal',
+                                   data=np.asarray(I_model_ideal, dtype='f8'),
+                                   compression='gzip')
+                grp['I_model_ideal'].attrs['units'] = 'arb'
 
-        # Slit-smearing provenance + ideal (pinhole) model curve.
-        grp.attrs['slit_length'] = float(result.get('slit_length', 0.0) or 0.0)
-        grp.attrs['data_is_slit_smeared'] = bool(result.get('data_is_slit_smeared', False))
-        I_model_ideal = result.get('I_model_ideal')
-        if I_model_ideal is not None:
-            grp.create_dataset('I_model_ideal',
-                               data=np.asarray(I_model_ideal, dtype='f8'),
-                               compression='gzip')
-            grp['I_model_ideal'].attrs['units'] = 'arb'
+            residuals = result.get('residuals')
+            if residuals is not None:
+                grp.create_dataset('residuals', data=residuals.astype('f8'), compression='gzip')
+                grp['residuals'].attrs['units'] = 'dimensionless'
 
-        residuals = result.get('residuals')
-        if residuals is not None:
-            grp.create_dataset('residuals', data=residuals.astype('f8'), compression='gzip')
-            grp['residuals'].attrs['units'] = 'dimensionless'
+            if intensity_data is not None:
+                grp.create_dataset('intensity_data',
+                                   data=np.asarray(intensity_data, dtype='f8'),
+                                   compression='gzip')
+                grp['intensity_data'].attrs['units'] = '1/cm'
 
-        if intensity_data is not None:
-            grp.create_dataset('intensity_data',
-                               data=np.asarray(intensity_data, dtype='f8'),
-                               compression='gzip')
-            grp['intensity_data'].attrs['units'] = '1/cm'
+            if intensity_error is not None:
+                grp.create_dataset('intensity_error',
+                                   data=np.asarray(intensity_error, dtype='f8'),
+                                   compression='gzip')
+                grp['intensity_error'].attrs['units'] = '1/cm'
 
-        if intensity_error is not None:
-            grp.create_dataset('intensity_error',
-                               data=np.asarray(intensity_error, dtype='f8'),
-                               compression='gzip')
-            grp['intensity_error'].attrs['units'] = '1/cm'
+            # Extra arrays from calculation models (e.g. Invariant running integral)
+            _EXTRA_UNITS = {
+                'Q_integral':       '1/angstrom',
+                'running_integral': '1/cm^4',
+                'I_corrected':      '1/cm',
+            }
+            for name, arr in (result.get('extra_arrays') or {}).items():
+                if arr is None:
+                    continue
+                ds = grp.create_dataset(name, data=np.asarray(arr, dtype='f8'),
+                                        compression='gzip')
+                if name in _EXTRA_UNITS:
+                    ds.attrs['units'] = _EXTRA_UNITS[name]
 
-        # Extra arrays from calculation models (e.g. Invariant running integral)
-        _EXTRA_UNITS = {
-            'Q_integral':       '1/angstrom',
-            'running_integral': '1/cm^4',
-            'I_corrected':      '1/cm',
-        }
-        for name, arr in (result.get('extra_arrays') or {}).items():
-            if arr is None:
-                continue
-            ds = grp.create_dataset(name, data=np.asarray(arr, dtype='f8'),
-                                    compression='gzip')
-            if name in _EXTRA_UNITS:
-                ds.attrs['units'] = _EXTRA_UNITS[name]
+            # ── Parameters ────────────────────────────────────────────────────────
+            params = result.get('params', {})
+            if params:
+                pgrp = grp.require_group('params')
+                for name, val in params.items():
+                    if val is not None:
+                        ds = pgrp.create_dataset(name, data=float(val))
+                        # Store limits alongside if model_obj available
+                        if model_obj is not None:
+                            lo, hi = model_obj.limits.get(name, (None, None))
+                            if lo is not None:
+                                ds.attrs['limit_low'] = float(lo)
+                            if hi is not None:
+                                ds.attrs['limit_high'] = float(hi)
 
-        # ── Parameters ────────────────────────────────────────────────────────
-        params = result.get('params', {})
-        if params:
-            pgrp = grp.require_group('params')
-            for name, val in params.items():
-                if val is not None:
-                    ds = pgrp.create_dataset(name, data=float(val))
-                    # Store limits alongside if model_obj available
-                    if model_obj is not None:
-                        lo, hi = model_obj.limits.get(name, (None, None))
-                        if lo is not None:
-                            ds.attrs['limit_low'] = float(lo)
-                        if hi is not None:
-                            ds.attrs['limit_high'] = float(hi)
+            params_std = result.get('params_std', {})
+            if params_std:
+                sgrp = grp.require_group('params_std')
+                for name, val in params_std.items():
+                    if val is not None and np.isfinite(float(val)):
+                        sgrp.create_dataset(name, data=float(val))
 
-        params_std = result.get('params_std', {})
-        if params_std:
-            sgrp = grp.require_group('params_std')
-            for name, val in params_std.items():
-                if val is not None and np.isfinite(float(val)):
-                    sgrp.create_dataset(name, data=float(val))
+            # ── Derived quantities ─────────────────────────────────────────────────
+            derived = result.get('derived', {})
+            if derived:
+                dgrp = grp.require_group('derived')
+                for name, val in derived.items():
+                    if val is not None and np.isfinite(float(val)):
+                        dgrp.create_dataset(name, data=float(val))
 
-        # ── Derived quantities ─────────────────────────────────────────────────
-        derived = result.get('derived', {})
-        if derived:
-            dgrp = grp.require_group('derived')
-            for name, val in derived.items():
-                if val is not None and np.isfinite(float(val)):
-                    dgrp.create_dataset(name, data=float(val))
+            # Robust fit-quality metrics under fit_quality/.  Computed from the
+            # consistent fit-range (data, model, error) triple if not supplied.
+            from pyirena.io.nxcansas_fit_quality import write_fit_quality
+            # Calculation models (Invariant) have no least-squares fit: I_model is
+            # just the background curve, so fit-quality metrics would be
+            # meaningless.  They are recognisable by chi2 being None.
+            _is_calculation = result.get('chi2') is None and result.get('success')
+            if (fit_quality is None and not _is_calculation
+                    and q is not None and I_model is not None
+                    and intensity_data is not None
+                    and len(intensity_data) == len(I_model) == len(q)):
+                from pyirena.core.fit_metrics import fit_quality_metrics
+                n_params = len(result.get('params', {}) or {})
+                fit_quality = fit_quality_metrics(
+                    q, np.asarray(intensity_data, float), I_model,
+                    np.asarray(intensity_error, float) if intensity_error is not None else None,
+                    n_params=max(1, n_params))
+            write_fit_quality(grp, fit_quality)
 
-        # Robust fit-quality metrics under fit_quality/.  Computed from the
-        # consistent fit-range (data, model, error) triple if not supplied.
-        from pyirena.io.nxcansas_fit_quality import write_fit_quality
-        # Calculation models (Invariant) have no least-squares fit: I_model is
-        # just the background curve, so fit-quality metrics would be
-        # meaningless.  They are recognisable by chi2 being None.
-        _is_calculation = result.get('chi2') is None and result.get('success')
-        if (fit_quality is None and not _is_calculation
-                and q is not None and I_model is not None
-                and intensity_data is not None
-                and len(intensity_data) == len(I_model) == len(q)):
-            from pyirena.core.fit_metrics import fit_quality_metrics
-            n_params = len(result.get('params', {}) or {})
-            fit_quality = fit_quality_metrics(
-                q, np.asarray(intensity_data, float), I_model,
-                np.asarray(intensity_error, float) if intensity_error is not None else None,
-                n_params=max(1, n_params))
-        write_fit_quality(grp, fit_quality)
-
-        # Embed the full GUI setup so the panel can round-trip from this file.
-        if setup_state is not None:
-            from pyirena.io.setup_config import write_setup_config
-            write_setup_config(grp, "simple_fits", setup_state)
+            # Embed the full GUI setup so the panel can round-trip from this file.
+            if setup_state is not None:
+                from pyirena.io.setup_config import write_setup_config
+                write_setup_config(grp, "simple_fits", setup_state)
 
 
 def load_simple_fit_results(filepath: Path) -> dict:

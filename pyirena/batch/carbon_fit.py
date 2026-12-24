@@ -144,7 +144,12 @@ def fit_carbon_model(
         log.error("[pyirena.batch.fit_carbon] fit failed: %s", exc)
         return {'success': False, 'message': f"Fit failed: {exc}"}
 
-    if save_to_nexus and h5_path is not None:
+    if save_to_nexus and h5_path is not None and not result.success:
+        # Keep the file's last accepted result; the failed attempt is still
+        # returned below for inspection.
+        log.warning("[pyirena.batch.fit_carbon] fit did not converge (%s); "
+                    "nothing written to %s", result.message, h5_path.name)
+    elif save_to_nexus and h5_path is not None:
         try:
             from pyirena.io.nxcansas_carbon_fit import save_carbon_fit_results
             save_carbon_fit_results(

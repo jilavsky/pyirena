@@ -107,6 +107,12 @@ def resolve_save_target(
                     dq=session.dq,
                     sample_name=session.label or target.stem,
                 )
+                # Slit-smeared arrays: the scalar dQl is what makes a reader
+                # (and a fresh model built from this file) smear again. The
+                # results group alone records it only for display.
+                if session.is_slit_smeared and session.slit_length > 0:
+                    from pyirena.io._nxcansas_common import append_dql
+                    append_dql(target, float(session.slit_length))
         except Exception as exc:
             return None, make_error(
                 f"Could not create output file '{target}': {exc}",

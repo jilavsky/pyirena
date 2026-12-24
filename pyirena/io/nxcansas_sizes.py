@@ -53,6 +53,7 @@ from typing import Optional
 import h5py
 import numpy as np
 
+from pyirena.io._group_swap import replacing_group
 from pyirena.io._nxcansas_common import (
     CUMUL_NUMBER_DIST_UNITS,
     NUMBER_DIST_UNITS,
@@ -139,131 +140,127 @@ def save_sizes_results(
 
     mode = 'a' if filepath.exists() else 'w'
     with open_h5(filepath, mode) as f:
-        # Remove existing group if present
-        if _GROUP in f:
-            del f[_GROUP]
+        with replacing_group(f, _GROUP) as grp:
+            grp.attrs['NX_class'] = 'NXprocess'
+            grp.attrs['program']   = _PROGRAM
+            grp.attrs['timestamp'] = timestamp
 
-        grp = f.require_group(_GROUP)
-        grp.attrs['NX_class'] = 'NXprocess'
-        grp.attrs['program']   = _PROGRAM
-        grp.attrs['timestamp'] = timestamp
+            # Key fit results stored as scalar datasets (browseable/collectable in HDF5 viewer)
+            _dataset_keys = ('chi_squared', 'volume_fraction', 'rg', 'n_iterations', 'q_power')
+            for k in _dataset_keys:
+                if k in params and params[k] is not None:
+                    try:
+                        grp.create_dataset(k, data=float(params[k]))
+                    except (TypeError, ValueError):
+                        grp.attrs[k] = params[k]
 
-        # Key fit results stored as scalar datasets (browseable/collectable in HDF5 viewer)
-        _dataset_keys = ('chi_squared', 'volume_fraction', 'rg', 'n_iterations', 'q_power')
-        for k in _dataset_keys:
-            if k in params and params[k] is not None:
-                try:
-                    grp.create_dataset(k, data=float(params[k]))
-                except (TypeError, ValueError):
+            # Monte-Carlo uncertainties of the scalar results (absent in older files)
+            mc = mc_uncertainty or {}
+            if mc.get('available'):
+                for k, unit in MC_SCALAR_KEYS:
+                    v = mc.get(k)
+                    if v is not None and np.isfinite(v):
+                        grp.create_dataset(k, data=float(v))
+                        if unit:
+                            grp[k].attrs['units'] = unit
+                for k, attr in (('n_runs', 'mc_n_runs'), ('n_ok', 'mc_n_ok'),
+                                ('sigma_source', 'mc_sigma_source')):
+                    if mc.get(k) is not None:
+                        grp.attrs[attr] = mc[k]
+
+            # Model / grid setup stored as attributes (too many to be individual datasets)
+            _attr_keys = (
+                'shape', 'contrast', 'aspect_ratio',
+                'r_min', 'r_max', 'n_bins', 'log_spacing',
+                'background', 'power_law_B', 'power_law_P',
+                'method', 'error_scale', 'fractional_error', 'fractional_error_value',
+                'maxent_sky_background', 'maxent_stability', 'maxent_max_iter',
+                'regularization_evalue', 'regularization_min_ratio',
+                'tnnls_approach_param', 'tnnls_max_iter',
+                'montecarlo_n_repetitions',
+                'montecarlo_convergence', 'montecarlo_max_iter',
+                'power_law_q_min', 'power_law_q_max',
+                'background_q_min', 'background_q_max',
+                'cursor_q_min', 'cursor_q_max',
+                # Slit-smearing provenance.
+                'slit_length', 'data_is_slit_smeared',
+            )
+            for k in _attr_keys:
+                if k in params and params[k] is not None:
                     grp.attrs[k] = params[k]
 
-        # Monte-Carlo uncertainties of the scalar results (absent in older files)
-        mc = mc_uncertainty or {}
-        if mc.get('available'):
-            for k, unit in MC_SCALAR_KEYS:
-                v = mc.get(k)
-                if v is not None and np.isfinite(v):
-                    grp.create_dataset(k, data=float(v))
-                    if unit:
-                        grp[k].attrs['units'] = unit
-            for k, attr in (('n_runs', 'mc_n_runs'), ('n_ok', 'mc_n_ok'),
-                            ('sigma_source', 'mc_sigma_source')):
-                if mc.get(k) is not None:
-                    grp.attrs[attr] = mc[k]
+            # Store arrays
+            grp.create_dataset('Q',                 data=q.astype('f8'),              compression='gzip')
+            grp.create_dataset('intensity_data',    data=intensity_data.astype('f8'), compression='gzip')
+            grp.create_dataset('intensity_model',   data=intensity_model.astype('f8'), compression='gzip')
+            # Ideal (pinhole) model alongside the smeared one, for slit-smeared fits.
+            if intensity_model_ideal is not None:
+                grp.create_dataset('intensity_model_ideal',
+                                   data=np.asarray(intensity_model_ideal, dtype='f8'),
+                                   compression='gzip')
+            grp.create_dataset('residuals',         data=residuals.astype('f8'),      compression='gzip')
+            grp.create_dataset('r_grid',            data=r_grid.astype('f8'),         compression='gzip')
+            grp.create_dataset('distribution',      data=distribution.astype('f8'),   compression='gzip')
 
-        # Model / grid setup stored as attributes (too many to be individual datasets)
-        _attr_keys = (
-            'shape', 'contrast', 'aspect_ratio',
-            'r_min', 'r_max', 'n_bins', 'log_spacing',
-            'background', 'power_law_B', 'power_law_P',
-            'method', 'error_scale', 'fractional_error', 'fractional_error_value',
-            'maxent_sky_background', 'maxent_stability', 'maxent_max_iter',
-            'regularization_evalue', 'regularization_min_ratio',
-            'tnnls_approach_param', 'tnnls_max_iter',
-            'montecarlo_n_repetitions',
-            'montecarlo_convergence', 'montecarlo_max_iter',
-            'power_law_q_min', 'power_law_q_max',
-            'background_q_min', 'background_q_max',
-            'cursor_q_min', 'cursor_q_max',
-            # Slit-smearing provenance.
-            'slit_length', 'data_is_slit_smeared',
-        )
-        for k in _attr_keys:
-            if k in params and params[k] is not None:
-                grp.attrs[k] = params[k]
+            if intensity_error is not None:
+                grp.create_dataset('intensity_error', data=intensity_error.astype('f8'), compression='gzip')
 
-        # Store arrays
-        grp.create_dataset('Q',                 data=q.astype('f8'),              compression='gzip')
-        grp.create_dataset('intensity_data',    data=intensity_data.astype('f8'), compression='gzip')
-        grp.create_dataset('intensity_model',   data=intensity_model.astype('f8'), compression='gzip')
-        # Ideal (pinhole) model alongside the smeared one, for slit-smeared fits.
-        if intensity_model_ideal is not None:
-            grp.create_dataset('intensity_model_ideal',
-                               data=np.asarray(intensity_model_ideal, dtype='f8'),
-                               compression='gzip')
-        grp.create_dataset('residuals',         data=residuals.astype('f8'),      compression='gzip')
-        grp.create_dataset('r_grid',            data=r_grid.astype('f8'),         compression='gzip')
-        grp.create_dataset('distribution',      data=distribution.astype('f8'),   compression='gzip')
+            if distribution_std is not None:
+                grp.create_dataset('distribution_std', data=distribution_std.astype('f8'), compression='gzip')
+                grp['distribution_std'].attrs['units'] = 'volume_fraction/angstrom'
 
-        if intensity_error is not None:
-            grp.create_dataset('intensity_error', data=intensity_error.astype('f8'), compression='gzip')
+            # ── Derived distributions ────────────────────────────────────────────
+            # Number distribution N(r) = P(r) / V(r), shape-aware via the particle
+            # volume (sphere: (4/3)πr³; spheroid: ×AR).
+            from pyirena.core.sizes import number_distribution
+            _shape = params.get('shape', 'sphere')
+            _ar = params.get('aspect_ratio', 1.0)
+            num_dist, cumul_num = number_distribution(distribution, r_grid, _shape, _ar)
 
-        if distribution_std is not None:
-            grp.create_dataset('distribution_std', data=distribution_std.astype('f8'), compression='gzip')
-            grp['distribution_std'].attrs['units'] = 'volume_fraction/angstrom'
+            # Cumulative volume distribution: running integral from r_min using the
+            # trapezoidal rule over bin-centre spacing.
+            dr = np.diff(r_grid, prepend=r_grid[0])
+            cumul_vol = np.cumsum(distribution * dr)
 
-        # ── Derived distributions ────────────────────────────────────────────
-        # Number distribution N(r) = P(r) / V(r), shape-aware via the particle
-        # volume (sphere: (4/3)πr³; spheroid: ×AR).
-        from pyirena.core.sizes import number_distribution
-        _shape = params.get('shape', 'sphere')
-        _ar = params.get('aspect_ratio', 1.0)
-        num_dist, cumul_num = number_distribution(distribution, r_grid, _shape, _ar)
+            grp.create_dataset('number_dist',    data=num_dist.astype('f8'),   compression='gzip')
+            grp.create_dataset('cumul_vol_dist', data=cumul_vol.astype('f8'),  compression='gzip')
+            grp.create_dataset('cumul_num_dist', data=cumul_num.astype('f8'),  compression='gzip')
 
-        # Cumulative volume distribution: running integral from r_min using the
-        # trapezoidal rule over bin-centre spacing.
-        dr = np.diff(r_grid, prepend=r_grid[0])
-        cumul_vol = np.cumsum(distribution * dr)
+            # Surface-area distribution S(r) = sv(r)·P(r), shape-aware via the
+            # particle surface-to-volume ratio (sphere: 3/r; spheroid: C(AR)/r).
+            # The cumulative surface's final value is the total specific surface
+            # area (surface per unit sample volume, [Å⁻¹]).
+            from pyirena.core.sizes import surface_distribution
+            surf_dist, cumul_surf, specific_surface = surface_distribution(
+                distribution, r_grid, shape=_shape, aspect_ratio=_ar,
+            )
+            grp.create_dataset('surface_dist',    data=surf_dist.astype('f8'),  compression='gzip')
+            grp.create_dataset('cumul_surf_dist', data=cumul_surf.astype('f8'), compression='gzip')
+            grp.create_dataset('specific_surface', data=float(specific_surface))
 
-        grp.create_dataset('number_dist',    data=num_dist.astype('f8'),   compression='gzip')
-        grp.create_dataset('cumul_vol_dist', data=cumul_vol.astype('f8'),  compression='gzip')
-        grp.create_dataset('cumul_num_dist', data=cumul_num.astype('f8'),  compression='gzip')
+            # Units annotations
+            grp['Q'].attrs['units']              = '1/angstrom'
+            grp['intensity_data'].attrs['units'] = '1/cm'
+            grp['intensity_model'].attrs['units'] = '1/cm'
+            grp['r_grid'].attrs['units']         = 'angstrom'
+            grp['distribution'].attrs['units']   = 'volume_fraction/angstrom'
+            grp['number_dist'].attrs['units']    = NUMBER_DIST_UNITS
+            grp['cumul_vol_dist'].attrs['units'] = 'volume_fraction'
+            grp['cumul_num_dist'].attrs['units'] = CUMUL_NUMBER_DIST_UNITS
+            grp['surface_dist'].attrs['units']    = '1/angstrom^2'   # Å² surface / Å³ sample / Å
+            grp['cumul_surf_dist'].attrs['units'] = '1/angstrom'
+            grp['specific_surface'].attrs['units'] = '1/angstrom'
 
-        # Surface-area distribution S(r) = sv(r)·P(r), shape-aware via the
-        # particle surface-to-volume ratio (sphere: 3/r; spheroid: C(AR)/r).
-        # The cumulative surface's final value is the total specific surface
-        # area (surface per unit sample volume, [Å⁻¹]).
-        from pyirena.core.sizes import surface_distribution
-        surf_dist, cumul_surf, specific_surface = surface_distribution(
-            distribution, r_grid, shape=_shape, aspect_ratio=_ar,
-        )
-        grp.create_dataset('surface_dist',    data=surf_dist.astype('f8'),  compression='gzip')
-        grp.create_dataset('cumul_surf_dist', data=cumul_surf.astype('f8'), compression='gzip')
-        grp.create_dataset('specific_surface', data=float(specific_surface))
+            # Robust fit-quality metrics under fit_quality/.  Supplied by the caller
+            # (sizes uses a background-subtracted basis the writer cannot reconstruct
+            # on its own).
+            from pyirena.io.nxcansas_fit_quality import write_fit_quality
+            write_fit_quality(grp, fit_quality)
 
-        # Units annotations
-        grp['Q'].attrs['units']              = '1/angstrom'
-        grp['intensity_data'].attrs['units'] = '1/cm'
-        grp['intensity_model'].attrs['units'] = '1/cm'
-        grp['r_grid'].attrs['units']         = 'angstrom'
-        grp['distribution'].attrs['units']   = 'volume_fraction/angstrom'
-        grp['number_dist'].attrs['units']    = NUMBER_DIST_UNITS
-        grp['cumul_vol_dist'].attrs['units'] = 'volume_fraction'
-        grp['cumul_num_dist'].attrs['units'] = CUMUL_NUMBER_DIST_UNITS
-        grp['surface_dist'].attrs['units']    = '1/angstrom^2'   # Å² surface / Å³ sample / Å
-        grp['cumul_surf_dist'].attrs['units'] = '1/angstrom'
-        grp['specific_surface'].attrs['units'] = '1/angstrom'
-
-        # Robust fit-quality metrics under fit_quality/.  Supplied by the caller
-        # (sizes uses a background-subtracted basis the writer cannot reconstruct
-        # on its own).
-        from pyirena.io.nxcansas_fit_quality import write_fit_quality
-        write_fit_quality(grp, fit_quality)
-
-        # Embed the full GUI setup so the panel can round-trip from this file.
-        if setup_state is not None:
-            from pyirena.io.setup_config import write_setup_config
-            write_setup_config(grp, "sizes", setup_state)
+            # Embed the full GUI setup so the panel can round-trip from this file.
+            if setup_state is not None:
+                from pyirena.io.setup_config import write_setup_config
+                write_setup_config(grp, "sizes", setup_state)
 
 
 def load_sizes_results(filepath: Path) -> dict:

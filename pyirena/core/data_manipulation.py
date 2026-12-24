@@ -257,6 +257,7 @@ class DataManipulation:
     def average(
         datasets: list,
         reference_index: int = 0,
+        slit: Optional[list] = None,
     ) -> ManipResult:
         """Average multiple datasets on a common Q grid.
 
@@ -267,6 +268,13 @@ class DataManipulation:
             np.ndarray | None)``.
         reference_index : int
             Index of the dataset whose Q grid is used as the common grid.
+        slit : list of (is_slit_smeared, slit_length), optional
+            Slit-smearing status of each dataset, parallel to *datasets*.
+            When given, every dataset must match the reference (see
+            :meth:`check_slit_compatible`) or ``ValueError`` is raised, and
+            the result records the common status in ``metadata`` so the
+            saver writes the right ``dQl``. Averaging a pinhole curve with a
+            smeared one, or two slit lengths, has no physical meaning.
 
         Returns
         -------
@@ -276,6 +284,21 @@ class DataManipulation:
         if not datasets:
             raise ValueError("At least one dataset is required")
 
+        slit_meta: dict = {}
+        if slit is not None:
+            if len(slit) != len(datasets):
+                raise ValueError("slit must have one (is_smeared, slit_length) per dataset")
+            ref_sm, ref_sl = slit[reference_index]
+            for k, (sm, sl) in enumerate(slit):
+                ok, msg = DataManipulation.check_slit_compatible(
+                    ref_sm, ref_sl, sm, sl, op='average')
+                if not ok:
+                    raise ValueError(f"{msg} (dataset {k + 1} vs the reference)")
+            slit_meta = {
+                'is_slit_smeared': bool(ref_sm),
+                'slit_length': float(ref_sl or 0.0) if ref_sm else 0.0,
+            }
+
         n = len(datasets)
         if n == 1:
             q, I, dI, dQ = datasets[0]
@@ -284,7 +307,7 @@ class DataManipulation:
                 q=q.copy(), I=I.copy(), dI=dI.copy(),
                 dQ=dQ.copy() if dQ is not None else None,
                 operation='avg',
-                metadata={'n_datasets': 1},
+                metadata={'n_datasets': 1, **slit_meta},
             )
 
         q_ref = datasets[reference_index][0]
@@ -329,7 +352,7 @@ class DataManipulation:
             dI=dI_avg,
             dQ=dQ_out,
             operation='avg',
-            metadata={'n_datasets': n},
+            metadata={'n_datasets': n, **slit_meta},
         )
 
     # ------------------------------------------------------------------

@@ -419,6 +419,9 @@ class UnifiedFitModel:
         self.fit_intensity: Optional[np.ndarray] = None
         self.chi_squared: Optional[float] = None
         self.reduced_chi_squared: Optional[float] = None
+        # Number of parameters the optimiser varied in the last fit (fixed and
+        # linked ones excluded); the degrees of freedom use this.
+        self.n_fit_params: int = 0
 
     # ── Serialisation ────────────────────────────────────────────────────
 
@@ -431,6 +434,9 @@ class UnifiedFitModel:
             'An implementation detail of how the solver gets its gradient. It '
             'does not change the fitted result, and fit() falls back to finite '
             'differences by itself if the analytic path raises.',
+        'n_fit_params':
+            'A fit output, like chi_squared: how many parameters the last fit '
+            'varied. It is recomputed by every fit, not a setting.',
     }
 
     def to_dict(self) -> dict:
@@ -1127,6 +1133,7 @@ class UnifiedFitModel:
         # Degrees of freedom
         n_data = len(self.q_data)
         n_params = len(p0)
+        self.n_fit_params = n_params
         dof = n_data - n_params
 
         self.reduced_chi_squared = self.chi_squared / dof if dof > 0 else np.inf
@@ -1146,6 +1153,8 @@ class UnifiedFitModel:
             'chi_squared': self.chi_squared,
             'reduced_chi_squared': self.reduced_chi_squared,
             'n_iterations': self.fit_result.nfev,
+            'n_params': n_params,
+            'dof': dof,
             'levels': self.levels,
             'background': self.background,
             'fit_intensity': self.fit_intensity,
@@ -1153,6 +1162,28 @@ class UnifiedFitModel:
         }
 
         return results
+
+    def fit_quality(self, n_bands: int = 4) -> Optional[Dict]:
+        """Fit-quality metrics of the last fit, scored where it was fitted.
+
+        Uses exactly what the optimiser used: the fitted points (the fit Q
+        range, invalid points removed), the uncertainties after the shared
+        σ ≤ 0 repair (``None`` = unit weights), the smeared model when
+        smearing is on, and the number of parameters actually varied. Every
+        interface (GUI, batch, API) passes this to the writer, so a saved
+        ``fit_quality`` group reports the same χ² and degrees of freedom as
+        the live fit.
+
+        Returns:
+            The :func:`~pyirena.core.fit_metrics.fit_quality_metrics` dict, or
+            ``None`` before any fit.
+        """
+        if self.fit_intensity is None or self.q_data is None or self.I_data is None:
+            return None
+        from pyirena.core.fit_metrics import fit_quality_metrics
+        return fit_quality_metrics(
+            self.q_data, self.I_data, self.fit_intensity, self.error_data,
+            n_params=max(1, int(self.n_fit_params)), n_bands=n_bands)
 
     # ── Limit walking (GUI-style repeated fitting) ────────────────────────
 

@@ -2086,6 +2086,18 @@ class CarbonFitPanel(SeriesHostMixin, QWidget):
             QMessageBox.information(self, 'Carbon model',
                                     'No HDF5 file is associated with this data.')
             return False
+        if not self.fit_result.success:
+            # A non-converged fit stays on screen for inspection; writing it
+            # replaces the file's last accepted result, so ask first.
+            answer = QMessageBox.question(
+                self, 'Carbon model',
+                'This fit did not converge.\n\nStore it anyway? It replaces '
+                'any Carbon result already stored in the file.',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                self._set_status('Not stored: the fit did not converge.')
+                return False
         try:
             from pyirena.io.nxcansas_carbon_fit import save_carbon_fit_results
             save_carbon_fit_results(Path(path), self.fit_result, self.model,

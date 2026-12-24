@@ -829,14 +829,15 @@ def average_data(
         datasets = [datasets[i] for i in accepted]
         loaded = [loaded[i] for i in accepted]
 
-    result = DataManipulation.average(datasets, reference_index=0)
+    result = DataManipulation.average(
+        datasets, reference_index=0, slit=[_smear(d) for d in loaded])
 
     out_folder, err = _resolve_output_folder(output_folder, loaded[0]["_source_path"], "_manip")
     if err:
         return err
-    # batch.average_data omits slit_length here, which loses dQl on a
-    # smeared average; pass it explicitly.
-    out_path, err = _save_manip(out_folder, loaded[0], result, slit_length=ref_slit)
+    # The slit length the core average checked and recorded (0 for pinhole).
+    out_path, err = _save_manip(out_folder, loaded[0], result,
+                                slit_length=result.metadata.get("slit_length", 0.0))
     if err:
         return err
 

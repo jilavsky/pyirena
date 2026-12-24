@@ -234,7 +234,12 @@ def fit_waxs_peaks(
               f"reduced-χ² = {result.get('reduced_chi2', float('nan')):.4g}")
 
     # ── Save to HDF5 ──────────────────────────────────────────────────────────
-    if save_to_nexus and data_file.suffix.lower() in ('.h5', '.hdf5', '.hdf'):
+    is_h5 = data_file.suffix.lower() in ('.h5', '.hdf5', '.hdf')
+    if save_to_nexus and is_h5 and not result.get('success'):
+        # Keep the file's last accepted result; the failed attempt is still
+        # returned for inspection.
+        log.warning(f"  [fit_waxs_peaks] fit failed; nothing written to {data_file.name}.")
+    elif save_to_nexus and is_h5:
         try:
             from pyirena.io.nxcansas_waxs_peakfit import save_waxs_peakfit_results
             save_waxs_peakfit_results(

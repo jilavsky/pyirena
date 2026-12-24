@@ -93,3 +93,37 @@ def q_range_mask(q, q_min=None, q_max=None) -> np.ndarray:
     if q_max is not None:
         m &= q <= float(q_max)
     return m
+
+
+def residual_sigma(intensity, error, error_fraction: float = 0.05):
+    """σ for full-range residual curves, repaired exactly as for the fit.
+
+    Points with σ ≤ 0 or non-finite σ get ``|I| × error_fraction`` (the rule
+    of :func:`prepare_fit_arrays`); where that is still not positive (I = 0)
+    the σ is NaN, so that point shows no residual rather than an infinite
+    one. Returns ``None`` when the data carry no uncertainties: the fit then
+    used unit weights, and the matching residual is the unscaled
+    ``I − model``.
+    """
+    if error is None:
+        return None
+    I = np.asarray(intensity, dtype=float)
+    sig = np.array(error, dtype=float)
+    bad = ~np.isfinite(sig) | (sig <= 0)
+    sig[bad] = np.abs(I[bad]) * float(error_fraction)
+    sig[~np.isfinite(sig) | (sig <= 0)] = np.nan
+    return sig
+
+
+def fit_residuals(intensity, model, error, error_fraction: float = 0.05):
+    """Residuals with the fit's own weighting: ``(I − M)/σ``, or ``I − M``.
+
+    The convention every Unified writer stores. With uncertainties it is
+    normalised by :func:`residual_sigma`; without them the fit used unit
+    weights, so the residual is unscaled (never divided by I).
+    """
+    I = np.asarray(intensity, dtype=float)
+    resid = I - np.asarray(model, dtype=float)
+    sig = residual_sigma(I, error, error_fraction)
+    return resid if sig is None else resid / sig
+

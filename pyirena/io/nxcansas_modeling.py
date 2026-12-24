@@ -26,6 +26,7 @@ import numpy as np
 from pyirena.core.modeling import (
     ModelingResult,
 )
+from pyirena.io._group_swap import replacing_group
 from pyirena.io._nxcansas_common import NUMBER_DIST_UNITS, read_number_dist
 from pyirena.io.h5open import open_h5
 
@@ -76,199 +77,196 @@ def save_modeling_results(
             nxe.create_dataset('definition', data='NXsas')
 
         full_path = f'entry/{group_name}'
-        if full_path in f:
-            del f[full_path]
+        with replacing_group(f, full_path) as grp:
+            grp.attrs['NX_class'] = 'NXprocess'
+            grp.attrs['analysis_type'] = 'Modeling'
+            grp.attrs['program'] = 'pyirena'
+            grp.attrs['timestamp'] = timestamp
 
-        grp = f.create_group(full_path)
-        grp.attrs['NX_class'] = 'NXprocess'
-        grp.attrs['analysis_type'] = 'Modeling'
-        grp.attrs['program'] = 'pyirena'
-        grp.attrs['timestamp'] = timestamp
+            # ── Global scalars ────────────────────────────────────────────────
+            grp.create_dataset('chi_squared', data=float(result.chi_squared))
+            grp.create_dataset('reduced_chi_squared', data=float(result.reduced_chi_squared))
+            grp.create_dataset('dof', data=int(result.dof))
+            grp.create_dataset('background', data=float(result.config.background))
+            grp.create_dataset('q_min', data=float(result.config.q_min))
+            grp.create_dataset('q_max', data=float(result.config.q_max))
+            # Slit-smearing provenance (model_I is the SMEARED curve when active).
+            grp.attrs['slit_length'] = float(getattr(result.config, 'slit_length', 0.0) or 0.0)
+            grp.attrs['data_is_slit_smeared'] = bool(
+                getattr(result.config, 'use_slit_smearing', False)
+                and getattr(result.config, 'slit_length', 0.0) > 0)
 
-        # ── Global scalars ────────────────────────────────────────────────
-        grp.create_dataset('chi_squared', data=float(result.chi_squared))
-        grp.create_dataset('reduced_chi_squared', data=float(result.reduced_chi_squared))
-        grp.create_dataset('dof', data=int(result.dof))
-        grp.create_dataset('background', data=float(result.config.background))
-        grp.create_dataset('q_min', data=float(result.config.q_min))
-        grp.create_dataset('q_max', data=float(result.config.q_max))
-        # Slit-smearing provenance (model_I is the SMEARED curve when active).
-        grp.attrs['slit_length'] = float(getattr(result.config, 'slit_length', 0.0) or 0.0)
-        grp.attrs['data_is_slit_smeared'] = bool(
-            getattr(result.config, 'use_slit_smearing', False)
-            and getattr(result.config, 'slit_length', 0.0) > 0)
+            # ── Model arrays ──────────────────────────────────────────────────
+            ds_q = grp.create_dataset('model_q', data=result.model_q)
+            ds_q.attrs['units'] = '1/angstrom'
+            ds_I = grp.create_dataset('model_I', data=result.model_I)
+            ds_I.attrs['units'] = '1/cm'
+            ds_I.attrs['long_name'] = ('Total model intensity (slit smeared)'
+                                       if getattr(result, 'model_I_ideal', None) is not None
+                                       else 'Total model intensity')
+            # Ideal (pinhole) total — only present when slit smearing was used, so
+            # downstream plots/readers can offer a smeared/ideal toggle (parity with
+            # Unified/Sizes/Simple).
+            if getattr(result, 'model_I_ideal', None) is not None:
+                ds_Ii = grp.create_dataset('model_I_ideal', data=result.model_I_ideal)
+                ds_Ii.attrs['units'] = '1/cm'
+                ds_Ii.attrs['long_name'] = 'Total model intensity (ideal / pinhole)'
+            # Normalised residuals on model_q (parity with Unified/Sizes/Simple).
+            if getattr(result, 'residuals', None) is not None:
+                ds_r = grp.create_dataset('residuals', data=np.asarray(result.residuals, dtype='f8'))
+                ds_r.attrs['units'] = 'dimensionless'
+                ds_r.attrs['long_name'] = 'Normalised residuals (I_data - I_model) / sigma'
 
-        # ── Model arrays ──────────────────────────────────────────────────
-        ds_q = grp.create_dataset('model_q', data=result.model_q)
-        ds_q.attrs['units'] = '1/angstrom'
-        ds_I = grp.create_dataset('model_I', data=result.model_I)
-        ds_I.attrs['units'] = '1/cm'
-        ds_I.attrs['long_name'] = ('Total model intensity (slit smeared)'
-                                   if getattr(result, 'model_I_ideal', None) is not None
-                                   else 'Total model intensity')
-        # Ideal (pinhole) total — only present when slit smearing was used, so
-        # downstream plots/readers can offer a smeared/ideal toggle (parity with
-        # Unified/Sizes/Simple).
-        if getattr(result, 'model_I_ideal', None) is not None:
-            ds_Ii = grp.create_dataset('model_I_ideal', data=result.model_I_ideal)
-            ds_Ii.attrs['units'] = '1/cm'
-            ds_Ii.attrs['long_name'] = 'Total model intensity (ideal / pinhole)'
-        # Normalised residuals on model_q (parity with Unified/Sizes/Simple).
-        if getattr(result, 'residuals', None) is not None:
-            ds_r = grp.create_dataset('residuals', data=np.asarray(result.residuals, dtype='f8'))
-            ds_r.attrs['units'] = 'dimensionless'
-            ds_r.attrs['long_name'] = 'Normalised residuals (I_data - I_model) / sigma'
+            # ── Per-population groups ─────────────────────────────────────────
+            cfg = result.config
+            for k, pi in enumerate(result.pop_indices):
+                pop = cfg.populations[pi]
+                pop_type = getattr(pop, 'pop_type', 'size_dist')
+                pname = f'pop_{pi+1:02d}'
+                pg = grp.create_group(pname)
+                pg.attrs['population_index'] = pi + 1
+                pg.attrs['enabled'] = True
+                pg.attrs['pop_type'] = pop_type
+                pg.attrs['label'] = getattr(pop, 'label', '')
 
-        # ── Per-population groups ─────────────────────────────────────────
-        cfg = result.config
-        for k, pi in enumerate(result.pop_indices):
-            pop = cfg.populations[pi]
-            pop_type = getattr(pop, 'pop_type', 'size_dist')
-            pname = f'pop_{pi+1:02d}'
-            pg = grp.create_group(pname)
-            pg.attrs['population_index'] = pi + 1
-            pg.attrs['enabled'] = True
-            pg.attrs['pop_type'] = pop_type
-            pg.attrs['label'] = getattr(pop, 'label', '')
+                if pop_type == 'unified_level':
+                    # Unified Fit Level parameters
+                    for pn in ['G', 'Rg', 'B', 'P', 'RgCO']:
+                        pg.create_dataset(pn, data=float(getattr(pop, pn)))
+                        pg[pn].attrs['fit'] = bool(getattr(pop, f'fit_{pn}'))
+                        lim = getattr(pop, f'{pn}_limits')
+                        pg[pn].attrs['limit_lo'] = float(lim[0])
+                        pg[pn].attrs['limit_hi'] = float(lim[1])
+                    pg.create_dataset('correlations', data=bool(pop.correlations))
+                    for pn in ['ETA', 'PACK']:
+                        pg.create_dataset(pn, data=float(getattr(pop, pn)))
+                        pg[pn].attrs['fit'] = bool(getattr(pop, f'fit_{pn}'))
+                        lim = getattr(pop, f'{pn}_limits')
+                        pg[pn].attrs['limit_lo'] = float(lim[0])
+                        pg[pn].attrs['limit_hi'] = float(lim[1])
 
-            if pop_type == 'unified_level':
-                # Unified Fit Level parameters
-                for pn in ['G', 'Rg', 'B', 'P', 'RgCO']:
-                    pg.create_dataset(pn, data=float(getattr(pop, pn)))
-                    pg[pn].attrs['fit'] = bool(getattr(pop, f'fit_{pn}'))
-                    lim = getattr(pop, f'{pn}_limits')
-                    pg[pn].attrs['limit_lo'] = float(lim[0])
-                    pg[pn].attrs['limit_hi'] = float(lim[1])
-                pg.create_dataset('correlations', data=bool(pop.correlations))
-                for pn in ['ETA', 'PACK']:
-                    pg.create_dataset(pn, data=float(getattr(pop, pn)))
-                    pg[pn].attrs['fit'] = bool(getattr(pop, f'fit_{pn}'))
-                    lim = getattr(pop, f'{pn}_limits')
-                    pg[pn].attrs['limit_lo'] = float(lim[0])
-                    pg[pn].attrs['limit_hi'] = float(lim[1])
+                elif pop_type == 'diffraction_peak':
+                    # Diffraction Peak parameters
+                    pg.attrs['peak_type'] = pop.peak_type
+                    for pn in ['position', 'amplitude', 'width', 'eta_voigt']:
+                        pg.create_dataset(pn, data=float(getattr(pop, pn)))
+                        pg[pn].attrs['fit'] = bool(getattr(pop, f'fit_{pn}'))
+                        lim = getattr(pop, f'{pn}_limits')
+                        pg[pn].attrs['limit_lo'] = float(lim[0])
+                        pg[pn].attrs['limit_hi'] = float(lim[1])
 
-            elif pop_type == 'diffraction_peak':
-                # Diffraction Peak parameters
-                pg.attrs['peak_type'] = pop.peak_type
-                for pn in ['position', 'amplitude', 'width', 'eta_voigt']:
-                    pg.create_dataset(pn, data=float(getattr(pop, pn)))
-                    pg[pn].attrs['fit'] = bool(getattr(pop, f'fit_{pn}'))
-                    lim = getattr(pop, f'{pn}_limits')
-                    pg[pn].attrs['limit_lo'] = float(lim[0])
-                    pg[pn].attrs['limit_hi'] = float(lim[1])
+                elif pop_type == 'guinier_porod':
+                    # Guinier-Porod Level parameters
+                    for pn in ['G', 'Rg1', 's1', 'P', 'Rg2', 's2', 'RgCO']:
+                        pg.create_dataset(pn, data=float(getattr(pop, pn)))
+                        pg[pn].attrs['fit'] = bool(getattr(pop, f'fit_{pn}'))
+                        lim = getattr(pop, f'{pn}_limits')
+                        pg[pn].attrs['limit_lo'] = float(lim[0])
+                        pg[pn].attrs['limit_hi'] = float(lim[1])
+                    pg.create_dataset('correlations', data=bool(pop.correlations))
+                    for pn in ['ETA', 'PACK']:
+                        pg.create_dataset(pn, data=float(getattr(pop, pn)))
+                        pg[pn].attrs['fit'] = bool(getattr(pop, f'fit_{pn}'))
+                        lim = getattr(pop, f'{pn}_limits')
+                        pg[pn].attrs['limit_lo'] = float(lim[0])
+                        pg[pn].attrs['limit_hi'] = float(lim[1])
 
-            elif pop_type == 'guinier_porod':
-                # Guinier-Porod Level parameters
-                for pn in ['G', 'Rg1', 's1', 'P', 'Rg2', 's2', 'RgCO']:
-                    pg.create_dataset(pn, data=float(getattr(pop, pn)))
-                    pg[pn].attrs['fit'] = bool(getattr(pop, f'fit_{pn}'))
-                    lim = getattr(pop, f'{pn}_limits')
-                    pg[pn].attrs['limit_lo'] = float(lim[0])
-                    pg[pn].attrs['limit_hi'] = float(lim[1])
-                pg.create_dataset('correlations', data=bool(pop.correlations))
-                for pn in ['ETA', 'PACK']:
-                    pg.create_dataset(pn, data=float(getattr(pop, pn)))
-                    pg[pn].attrs['fit'] = bool(getattr(pop, f'fit_{pn}'))
-                    lim = getattr(pop, f'{pn}_limits')
-                    pg[pn].attrs['limit_lo'] = float(lim[0])
-                    pg[pn].attrs['limit_hi'] = float(lim[1])
+                elif pop_type == 'mass_fractal':
+                    # Mass Fractal parameters
+                    for pn in ['Phi', 'Radius', 'Beta', 'Dv', 'Ksi', 'Eta', 'Contrast']:
+                        pg.create_dataset(pn, data=float(getattr(pop, pn)))
+                        pg[pn].attrs['fit'] = bool(getattr(pop, f'fit_{pn}'))
+                        lim = getattr(pop, f'{pn}_limits')
+                        pg[pn].attrs['limit_lo'] = float(lim[0])
+                        pg[pn].attrs['limit_hi'] = float(lim[1])
 
-            elif pop_type == 'mass_fractal':
-                # Mass Fractal parameters
-                for pn in ['Phi', 'Radius', 'Beta', 'Dv', 'Ksi', 'Eta', 'Contrast']:
-                    pg.create_dataset(pn, data=float(getattr(pop, pn)))
-                    pg[pn].attrs['fit'] = bool(getattr(pop, f'fit_{pn}'))
-                    lim = getattr(pop, f'{pn}_limits')
-                    pg[pn].attrs['limit_lo'] = float(lim[0])
-                    pg[pn].attrs['limit_hi'] = float(lim[1])
+                elif pop_type == 'surface_fractal':
+                    # Surface Fractal parameters
+                    for pn in ['Surface', 'Ds', 'Ksi', 'Contrast']:
+                        pg.create_dataset(pn, data=float(getattr(pop, pn)))
+                        pg[pn].attrs['fit'] = bool(getattr(pop, f'fit_{pn}'))
+                        lim = getattr(pop, f'{pn}_limits')
+                        pg[pn].attrs['limit_lo'] = float(lim[0])
+                        pg[pn].attrs['limit_hi'] = float(lim[1])
+                    pg.create_dataset('use_porod_transition', data=bool(pop.use_porod_transition))
+                    for pn in ['Qc', 'QcWidth']:
+                        pg.create_dataset(pn, data=float(getattr(pop, pn)))
+                        pg[pn].attrs['fit'] = bool(getattr(pop, f'fit_{pn}'))
+                        lim = getattr(pop, f'{pn}_limits')
+                        pg[pn].attrs['limit_lo'] = float(lim[0])
+                        pg[pn].attrs['limit_hi'] = float(lim[1])
 
-            elif pop_type == 'surface_fractal':
-                # Surface Fractal parameters
-                for pn in ['Surface', 'Ds', 'Ksi', 'Contrast']:
-                    pg.create_dataset(pn, data=float(getattr(pop, pn)))
-                    pg[pn].attrs['fit'] = bool(getattr(pop, f'fit_{pn}'))
-                    lim = getattr(pop, f'{pn}_limits')
-                    pg[pn].attrs['limit_lo'] = float(lim[0])
-                    pg[pn].attrs['limit_hi'] = float(lim[1])
-                pg.create_dataset('use_porod_transition', data=bool(pop.use_porod_transition))
-                for pn in ['Qc', 'QcWidth']:
-                    pg.create_dataset(pn, data=float(getattr(pop, pn)))
-                    pg[pn].attrs['fit'] = bool(getattr(pop, f'fit_{pn}'))
-                    lim = getattr(pop, f'{pn}_limits')
-                    pg[pn].attrs['limit_lo'] = float(lim[0])
-                    pg[pn].attrs['limit_hi'] = float(lim[1])
+                else:
+                    # Size Distribution parameters
+                    pg.attrs['dist_type'] = pop.dist_type
+                    pg.attrs['form_factor'] = pop.form_factor
+                    pg.attrs['structure_factor'] = pop.structure_factor
 
-            else:
-                # Size Distribution parameters
-                pg.attrs['dist_type'] = pop.dist_type
-                pg.attrs['form_factor'] = pop.form_factor
-                pg.attrs['structure_factor'] = pop.structure_factor
+                    dg = pg.create_group('dist_params')
+                    for pn, pv in pop.dist_params.items():
+                        dg.create_dataset(pn, data=float(pv))
+                        dg[pn].attrs['fit'] = bool(pop.dist_params_fit.get(pn, False))
+                        lim = pop.dist_params_limits.get(pn, (0.0, 1e10))
+                        dg[pn].attrs['limit_lo'] = float(lim[0])
+                        dg[pn].attrs['limit_hi'] = float(lim[1])
 
-                dg = pg.create_group('dist_params')
-                for pn, pv in pop.dist_params.items():
-                    dg.create_dataset(pn, data=float(pv))
-                    dg[pn].attrs['fit'] = bool(pop.dist_params_fit.get(pn, False))
-                    lim = pop.dist_params_limits.get(pn, (0.0, 1e10))
-                    dg[pn].attrs['limit_lo'] = float(lim[0])
-                    dg[pn].attrs['limit_hi'] = float(lim[1])
+                    fg = pg.create_group('ff_params')
+                    for pn, pv in pop.ff_params.items():
+                        fg.create_dataset(pn, data=float(pv))
+                        fg[pn].attrs['fit'] = bool(pop.ff_params_fit.get(pn, False))
 
-                fg = pg.create_group('ff_params')
-                for pn, pv in pop.ff_params.items():
-                    fg.create_dataset(pn, data=float(pv))
-                    fg[pn].attrs['fit'] = bool(pop.ff_params_fit.get(pn, False))
+                    sg = pg.create_group('sf_params')
+                    for pn, pv in pop.sf_params.items():
+                        sg.create_dataset(pn, data=float(pv))
+                        sg[pn].attrs['fit'] = bool(pop.sf_params_fit.get(pn, False))
 
-                sg = pg.create_group('sf_params')
-                for pn, pv in pop.sf_params.items():
-                    sg.create_dataset(pn, data=float(pv))
-                    sg[pn].attrs['fit'] = bool(pop.sf_params_fit.get(pn, False))
+                    pg.create_dataset('scale', data=float(pop.scale))
+                    pg['scale'].attrs['fit'] = bool(pop.fit_scale)
+                    pg.create_dataset('contrast', data=float(pop.contrast))
+                    pg['contrast'].attrs['fit'] = bool(pop.fit_contrast)
+                    pg.create_dataset('use_number_dist', data=bool(pop.use_number_dist))
+                    pg.create_dataset('n_bins', data=int(pop.n_bins))
 
-                pg.create_dataset('scale', data=float(pop.scale))
-                pg['scale'].attrs['fit'] = bool(pop.fit_scale)
-                pg.create_dataset('contrast', data=float(pop.contrast))
-                pg['contrast'].attrs['fit'] = bool(pop.fit_contrast)
-                pg.create_dataset('use_number_dist', data=bool(pop.use_number_dist))
-                pg.create_dataset('n_bins', data=int(pop.n_bins))
+                    # Radius grid and distributions (None for non-size-dist pops)
+                    if result.radius_grids[k] is not None:
+                        pg.create_dataset('radius_grid', data=result.radius_grids[k])
+                        pg['radius_grid'].attrs['units'] = 'angstrom'
+                        pg.create_dataset('volume_dist', data=result.volume_dists[k])
+                        pg['volume_dist'].attrs['units'] = 'volume_fraction/angstrom'
+                        pg.create_dataset('number_dist', data=result.number_dists[k])
+                        pg['number_dist'].attrs['units'] = NUMBER_DIST_UNITS
 
-                # Radius grid and distributions (None for non-size-dist pops)
-                if result.radius_grids[k] is not None:
-                    pg.create_dataset('radius_grid', data=result.radius_grids[k])
-                    pg['radius_grid'].attrs['units'] = 'angstrom'
-                    pg.create_dataset('volume_dist', data=result.volume_dists[k])
-                    pg['volume_dist'].attrs['units'] = 'volume_fraction/angstrom'
-                    pg.create_dataset('number_dist', data=result.number_dists[k])
-                    pg['number_dist'].attrs['units'] = NUMBER_DIST_UNITS
+                # MC uncertainties (if present) — common to all types
+                stds = result.params_std
+                for label, stdval in stds.items():
+                    if label.startswith(f'pop{pi+1}_'):
+                        pg.create_dataset(label + '_err', data=float(stdval))
 
-            # MC uncertainties (if present) — common to all types
-            stds = result.params_std
-            for label, stdval in stds.items():
-                if label.startswith(f'pop{pi+1}_'):
-                    pg.create_dataset(label + '_err', data=float(stdval))
+                # Model I(Q) for this population — common to all types
+                ds_pI = pg.create_dataset('model_I', data=result.pop_model_I[k])
+                ds_pI.attrs['units'] = '1/cm'
 
-            # Model I(Q) for this population — common to all types
-            ds_pI = pg.create_dataset('model_I', data=result.pop_model_I[k])
-            ds_pI.attrs['units'] = '1/cm'
+                # Derived quantities — common to all types
+                if k < len(result.derived):
+                    dv = result.derived[k]
+                    dervg = pg.create_group('derived')
+                    for dn, dval in dv.items():
+                        dervg.create_dataset(dn, data=float(dval))
 
-            # Derived quantities — common to all types
-            if k < len(result.derived):
-                dv = result.derived[k]
-                dervg = pg.create_group('derived')
-                for dn, dval in dv.items():
-                    dervg.create_dataset(dn, data=float(dval))
+            # ── MC uncertainties for background ───────────────────────────────
+            bg_err = result.params_std.get('background', 0.0)
+            if bg_err > 0.0:
+                grp.create_dataset('background_err', data=float(bg_err))
 
-        # ── MC uncertainties for background ───────────────────────────────
-        bg_err = result.params_std.get('background', 0.0)
-        if bg_err > 0.0:
-            grp.create_dataset('background_err', data=float(bg_err))
+            # Robust fit-quality metrics under fit_quality/.  Supplied by the caller
+            # (the ModelingResult does not carry the measured data arrays).
+            from pyirena.io.nxcansas_fit_quality import write_fit_quality
+            write_fit_quality(grp, fit_quality)
 
-        # Robust fit-quality metrics under fit_quality/.  Supplied by the caller
-        # (the ModelingResult does not carry the measured data arrays).
-        from pyirena.io.nxcansas_fit_quality import write_fit_quality
-        write_fit_quality(grp, fit_quality)
-
-        # Embed the full GUI setup so the panel can round-trip from this file.
-        if setup_state is not None:
-            from pyirena.io.setup_config import write_setup_config
-            write_setup_config(grp, "modeling", setup_state)
+            # Embed the full GUI setup so the panel can round-trip from this file.
+            if setup_state is not None:
+                from pyirena.io.setup_config import write_setup_config
+                write_setup_config(grp, "modeling", setup_state)
 
     log.info(f"Saved Modeling results to {filepath}")
 

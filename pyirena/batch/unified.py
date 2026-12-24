@@ -160,10 +160,11 @@ def _save_to_nexus(data: Dict, model: UnifiedFitModel,
         intensity_model_ideal = model.calculate_intensity(data['Q'])
     else:
         intensity_model = model.calculate_intensity(data['Q'])
-    if data.get('Error') is not None:
-        residuals = (data['Intensity'] - intensity_model) / data['Error']
-    else:
-        residuals = (data['Intensity'] - intensity_model) / data['Intensity']
+    # Same weighting as the fit (σ ≤ 0 repaired; unscaled without errors).
+    from pyirena.core.fit_data import fit_residuals
+    from pyirena.state.state_manager import text_import_settings
+    residuals = fit_residuals(data['Intensity'], intensity_model, data.get('Error'),
+                              text_import_settings()["error_fraction"])
 
     # Create base NXcanSAS file first if needed
     if not is_nxcansas and not output_path.exists():
@@ -188,6 +189,9 @@ def _save_to_nexus(data: Dict, model: UnifiedFitModel,
         setup_state=setup_state,
         slit_length=slit_length,
         intensity_model_ideal=intensity_model_ideal,
+        # Scored on the fitted points with the optimiser's parameter count.
+        fit_quality=model.fit_quality(),
+        fit_q_range=(float(np.min(model.q_data)), float(np.max(model.q_data))),
     )
 
     return output_path
@@ -244,7 +248,9 @@ def fit_unified(
 
         Returns None if loading, configuration, or fitting fails fatally.
         A failed fit (optimizer did not converge) still returns a dict with
-        ``'success': False`` so the caller can inspect the partial result.
+        ``'success': False`` so the caller can inspect the partial result;
+        nothing is written to the file then, so a previously stored result
+        is kept.
 
     Examples
     --------
@@ -347,10 +353,8 @@ def fit_unified(
     try:
         # Smeared model matches the (smeared) data when smearing is on.
         intensity_model = model.calculate_intensity_smeared(Q)
-        if Error is not None:
-            residuals = (Intensity - intensity_model) / Error
-        else:
-            residuals = (Intensity - intensity_model) / Intensity
+        from pyirena.core.fit_data import fit_residuals
+        residuals = fit_residuals(Intensity, intensity_model, Error, fraction)
 
         level_summaries = []
         for i, lv in enumerate(fit_result.get('levels', model.levels)):
@@ -400,7 +404,11 @@ def fit_unified(
         return None
 
     # --- Save to NXcanSAS ---
-    if save_to_nexus:
+    # Only an accepted fit is written: a failed one would replace the file's
+    # last accepted result. It is still returned for inspection.
+    if save_to_nexus and not success:
+        log.warning("[pyirena.batch] fit did not succeed; nothing written to the file.")
+    elif save_to_nexus:
         try:
             setup_state = _build_setup_state(unified_state, fit_result)
             output_path = _save_to_nexus(

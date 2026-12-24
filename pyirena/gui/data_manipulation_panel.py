@@ -1567,6 +1567,7 @@ class DataManipulationPanel(QWidget):
             return
 
         datasets = []
+        slit = []
         loaded_names = []
         self._graph.clear_all()
         all_I = []
@@ -1581,6 +1582,8 @@ class DataManipulationPanel(QWidget):
             dI = self._error_or_generated(data)
             dQ = data.get('dQ')
             datasets.append((q, I, dI, dQ))
+            slit.append((bool(data.get('is_slit_smeared', False)),
+                         float(data.get('slit_length', 0.0) or 0.0)))
             loaded_names.append(fname)
             all_I.append(I)
 
@@ -1599,7 +1602,14 @@ class DataManipulationPanel(QWidget):
                 self._graph.set_y_range_from_data(*all_I)
             return
 
-        result = self._engine.average(datasets, reference_index=0)
+        try:
+            result = self._engine.average(datasets, reference_index=0, slit=slit)
+        except ValueError as e:
+            # Mixed slit geometry: nothing to save.
+            self._last_result = None
+            self._save_btn.setEnabled(False)
+            self._status.setText(f"Error: {e}")
+            return
         self._last_result = result
         self._graph.plot_result(result.q, result.I)
         if all_I:

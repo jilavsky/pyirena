@@ -16,6 +16,7 @@ from typing import Optional
 
 import numpy as np
 
+from pyirena.io._group_swap import replacing_group
 from pyirena.io._nxcansas_common import (
     append_dq as _append_dq,
 )
@@ -163,25 +164,22 @@ def _append_manipulation_provenance(
     """Append ``entry/data_manipulation_results`` NXprocess group."""
     with open_h5(filepath, 'a') as f:
         grp_path = 'entry/data_manipulation_results'
-        if grp_path in f:
-            del f[grp_path]
+        with replacing_group(f, grp_path) as grp:
+            grp.attrs['NX_class'] = 'NXprocess'
+            grp.attrs['analysis_type'] = 'Data Manipulation'
+            grp.attrs['program'] = 'pyirena'
+            grp.attrs['version'] = '1.0'
+            grp.attrs['timestamp'] = datetime.now().isoformat()
 
-        grp = f.require_group(grp_path)
-        grp.attrs['NX_class'] = 'NXprocess'
-        grp.attrs['analysis_type'] = 'Data Manipulation'
-        grp.attrs['program'] = 'pyirena'
-        grp.attrs['version'] = '1.0'
-        grp.attrs['timestamp'] = datetime.now().isoformat()
+            grp.create_dataset('operation', data=operation)
+            grp.create_dataset('source_file', data=str(source_path))
 
-        grp.create_dataset('operation', data=operation)
-        grp.create_dataset('source_file', data=str(source_path))
-
-        for key, value in provenance.items():
-            if isinstance(value, bool):
-                grp.create_dataset(key, data=int(value))
-            elif value is None:
-                grp.create_dataset(key, data=float('nan'))
-            elif isinstance(value, str):
-                grp.create_dataset(key, data=value)
-            elif isinstance(value, (int, float, np.integer, np.floating)):
-                grp.create_dataset(key, data=float(value))
+            for key, value in provenance.items():
+                if isinstance(value, bool):
+                    grp.create_dataset(key, data=int(value))
+                elif value is None:
+                    grp.create_dataset(key, data=float('nan'))
+                elif isinstance(value, str):
+                    grp.create_dataset(key, data=value)
+                elif isinstance(value, (int, float, np.integer, np.floating)):
+                    grp.create_dataset(key, data=float(value))

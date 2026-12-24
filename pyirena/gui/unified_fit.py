@@ -3002,13 +3002,11 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         """The data's σ for residual display, σ <= 0 repaired as for the fit
         (core/fit_data.py, issue #38) so one zero-σ point cannot make the
         residual axis infinite. Call only when the data have an Error array."""
+        from pyirena.core.fit_data import residual_sigma
         from pyirena.state.state_manager import text_import_settings
-        I = np.asarray(self.data['Intensity'], dtype=float)
-        sig = np.array(self.data['Error'], dtype=float)
-        bad = ~np.isfinite(sig) | (sig <= 0)
-        sig[bad] = np.abs(I[bad]) * text_import_settings(self.state_manager)["error_fraction"]
-        sig[sig <= 0] = np.nan              # I = 0 and no σ: show no residual
-        return sig
+        return residual_sigma(
+            self.data['Intensity'], self.data['Error'],
+            text_import_settings(self.state_manager)["error_fraction"])
 
     def _fit_failed(self, message: str):
         """A background fit raised."""
@@ -4186,11 +4184,19 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             else:
                 intensity_model = self.model.calculate_intensity(self.data['Q'])
 
-            # Calculate residuals
-            if self.data.get('Error') is not None:
-                residuals = (self.data['Intensity'] - intensity_model) / self.data['Error']
-            else:
-                residuals = (self.data['Intensity'] - intensity_model) / self.data['Intensity']
+            # Residuals with the fit's weighting (σ ≤ 0 repaired as for the
+            # fit; unscaled without errors, which is what unit weights mean).
+            from pyirena.core.fit_data import fit_residuals
+            from pyirena.state.state_manager import text_import_settings
+            residuals = fit_residuals(
+                self.data['Intensity'], intensity_model, self.data.get('Error'),
+                text_import_settings(self.state_manager)["error_fraction"])
+            # Fit quality as the fit scored it: fitted points only, the
+            # optimiser's parameter count.
+            have_fit = bool(self.fit_result) and self.model.q_data is not None
+            fit_quality = self.model.fit_quality() if have_fit else None
+            fit_q_range = ((float(np.min(self.model.q_data)), float(np.max(self.model.q_data)))
+                           if have_fit else None)
 
             # If creating new file, create basic NXcanSAS structure first
             if not is_nxcansas and not output_path.exists():
@@ -4228,6 +4234,8 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
                 setup_state=setup_state,
                 slit_length=slit_length,
                 intensity_model_ideal=intensity_model_ideal,
+                fit_quality=fit_quality,
+                fit_q_range=fit_q_range,
             )
 
             self.status_label.setText(f"Saved results to {output_path.name}")

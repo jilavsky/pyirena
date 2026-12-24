@@ -251,7 +251,17 @@ def average_data(
             log.info("[pyirena.batch] Too few datasets remain after similarity filtering.")
             return None
 
-    result = DataManipulation.average(datasets, reference_index=0)
+    # Every frame must share the reference's slit geometry; otherwise the
+    # output would inherit whichever came first.
+    slit = [(bool(d.get('is_slit_smeared', False)), float(d.get('slit_length', 0.0) or 0.0))
+            for d in loaded_data]
+    try:
+        result = DataManipulation.average(datasets, reference_index=0, slit=slit)
+    except ValueError as exc:
+        log.error(f"[pyirena.batch.average_data] {exc}")
+        return {'success': False, 'operation': 'avg', 'output_file': None,
+                'message': str(exc), 'n_datasets': len(datasets),
+                'rejected': rejected_pairs}
 
     if output_folder is None:
         output_folder = str(loaded_files[0].parent) + '_manip'
@@ -268,7 +278,7 @@ def average_data(
             # Without this the averaged file loses its dQl, so a
             # slit-smeared series silently comes back as pinhole and any
             # later desmearing or smeared fitting is wrong.
-            slit_length=float(loaded_data[0].get('slit_length', 0.0) or 0.0),
+            slit_length=float(result.metadata.get('slit_length', 0.0)),
         )
     except Exception:
         log.error(f"[pyirena.batch.average_data] Save error:\n{traceback.format_exc()}")
