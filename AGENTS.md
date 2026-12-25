@@ -13,7 +13,7 @@ development:
 - **`docs/developer/adding-features.md`** — the master checklist for changing
   or adding anything, including a whole new tool.
 
-Last update date: 24-12-2026 ; version: 1.3.1
+Last update date: 25-12-2026 ; version: 1.4.0
 
 pyIrena is a Python port of the Igor Pro **Irena** small-angle scattering
 package (SAXS/SANS/USAXS analysis). Coded almost entirely by Claude; planned,

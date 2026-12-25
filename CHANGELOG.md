@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-25
+
 ### Added
 
 - **Series drawer: step a fitting tool through a folder of files while you watch every fit.** pyIrena's version of Irena's Scripting Tool, in Unified Fit, Size Distribution, Modeling, Simple Fits, WAXS Peak Fit and the Carbon model. Press **« Series** on the tool's *Data file* row and a drawer opens at the left of the window. It lists a folder with the Data Selector's filter and sort rules. Clicking a file loads it, and optionally fits it and stores the result (**Load / Load + Fit / Load + Fit + Store**). **Prev / Next** step through the list. **Run selected** works through a selection with an adjustable delay and pauses at the first failure unless told to continue. Each fit starts from the previous result or from a remembered starting setup. A Series run calls the tool's own Fit and Store in File, so it stores exactly what doing it by hand stores. Opening a tool from the Data Selector with several files selected opens the drawer with that selection listed. WAXS Peak Fit refits every file with the current peaks and Q range, ignoring peaks stored in the files. Guide: `docs/guides/series.md`. Design: `planning/series-walker/README.md`.

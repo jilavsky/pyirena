@@ -156,7 +156,7 @@ each of these considered and evaluated carefully. None should change without a
 comparison against Igor Irena on real data; a change that shifts a number is a
 regression unless Igor agrees.*
 
-- **Size Distribution samples the form factor at bin centres only.** `form_factors.py:257–273`. With 40 log bins a smooth lognormal recovers a volume fraction 6 % low at χ²/M = 31. Averaging over each bin gives 0.3 % low at χ²/M = 1.02. This may also explain the frequent "χ² target not achievable" fallback. The reviewer recalls that Igor integrates over the bin width; that is from memory and needs checking. Probe `planning/2026-year-end-review-probes/core_a/p5.py`. (Finding 17, fixed, already integrates the *distribution* over bins with `bin_integrals`; this item is about the form factor inside the G matrix.)
+- **Size Distribution samples the form factor at bin centres only.** `form_factors.py:257–273`. With 40 log bins a smooth lognormal recovers a volume fraction 6 % low at χ²/M = 31. Averaging over each bin gives 0.3 % low at χ²/M = 1.02. This may also explain the frequent "χ² target not achievable" fallback. The reviewer recalls that Igor integrates over the bin width; that is from memory and needs checking. Probe `planning/2026-year-end-review-probes/core_a/p5.py`. (Finding 17, fixed, already integrates the *distribution* over bins with `bin_integrals`; this item is about the form factor inside the G matrix.) Once decided, add a validation row for Size Distribution with 40 log bins.
 - **Radius is written under Igor wave names that say diameter.** `io/igor_names.py:326–328`, `io/h5xp_extractor.py:381–393`. If Irena reads those waves as diameters, exported sizes are off by 2 and densities by ½.
 - **Size Distribution "Rg" is a volume-weighted RMS radius**, not a radius of gyration. It matches Igor. Consider relabelling it.
 - **Modeling derived volume fraction** treats the scale as φ(1−φ), while the number distribution treats it as φ. Scale 0.2 gives 0.276.
@@ -173,12 +173,24 @@ regression unless Igor agrees.*
 and "Housekeeping". The quick items were done the same day (see CHANGELOG);
 these need real work, a decision, or carry risk of breaking scripts.*
 
-### Release checklist (next release, before new work)
+### Release checklist (1.4.0, prepared 25-12-2026)
 
-- **Release 1.3.2.** The igor2 0.5.17 `.pxp` fix and all year-end review fixes sit in Unreleased; 1.3.1 on PyPI pulls igor2 0.5.17 and has a broken `.pxp` import.
-- **Bump the AGENTS.md header** (`Last update date … ; version …`) with the version.
-- **Regenerate the validation CSV** (dates from 8 September) and record commit and library versions. Add rows for Hybrid Hermans, a slit-smeared case with Qmin near 1e-4, core-shell-shell with a number distribution, and Size Distribution with 40 log bins.
-- `dist/` in the working copy holds 1.1.0 artefacts (untracked); clear it before building.
+Version bumped (`pyproject.toml`, `conda/meta.yaml`, AGENTS.md header), CHANGELOG
+dated, validation report regenerated with commit and library versions (195 of 195
+scored rows pass; only the degenerate Debye-Bueche Prefactor/Eta pair moved). What
+is left:
+
+- Merge the `fix/year-end-review-1-5` PR once CI passes, after a GUI smoke test on
+  Windows (the panel changes were tested headless only).
+- Tag `v1.4.0` and publish the GitHub release; `publish.yml` builds from a clean
+  checkout, so the stale `dist/` in the working copy (1.1.0 artefacts, untracked)
+  does not matter, but delete it before any local build.
+- Fill the `sha256` in `conda/meta.yaml` from the release tarball.
+- **Validation rows for fixed findings** (after the release is fine): a slit-smeared
+  Unified case with Qmin near 1e-4 (#14) and core-shell-shell with a number
+  distribution (#18). The Hybrid Hermans and 40-log-bin Size Distribution rows are
+  acceptance checks of open questions; they are listed with those questions above
+  and in finding 52 below, not here.
 
 ### Decisions needed
 
