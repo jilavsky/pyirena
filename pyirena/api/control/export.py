@@ -115,6 +115,7 @@ def _quality(chi2=None, reduced=None, dof=None, n_points=None, n_params=None,
 def _export_unified(s: Session, include_arrays: bool, max_points) -> dict:
     from pyirena.api.control.unified_fit import (
         _compute_quality,
+        _n_free_params,
         _param_table,
         _quality_scalars,
     )
@@ -136,10 +137,19 @@ def _export_unified(s: Session, include_arrays: bool, max_points) -> dict:
         "parameters": params,
         "uncertainties_available": bool(stds),
     }
+    # The optimiser's own parameter count (linked and fixed excluded), the
+    # one the core's reduced χ² divides by; the other tools all report dof
+    # and parameter count, Unified did not (year-end review #51).
+    n_params = _n_free_params(s.model)
+    dof = r.get("dof")
+    if dof is None:
+        dof = int(len(q)) - n_params
     quality = _quality(
         chi2=r.get("chi_squared"),
         reduced=r.get("reduced_chi_squared"),
+        dof=int(dof),
         n_points=int(len(q)),
+        n_params=int(n_params),
         metrics=_quality_scalars(_compute_quality(s.model)),
         success=r.get("success"),
         message=r.get("message"),

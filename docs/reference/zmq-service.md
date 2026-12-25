@@ -132,14 +132,15 @@ reply is strict JSON: no `NaN`, no `Infinity`, so `JSON.parse` and Go's
 | `UNKNOWN_OP` | No such `op` |
 | `MESSAGE_TOO_LARGE` | Over `max_message_mb` |
 | `BAD_OPTION` | An unknown per-call option, or one trying to widen server policy |
-| `BAD_ARGUMENTS` | The op or tool was called without an argument it needs |
+| `BAD_ARGUMENTS` | The op or tool was called without an argument it needs, with one it does not take, or with NaN for a number |
+| `TOOL_EXCEPTION` | The tool raised; the message names the tool and the exception, the traceback is in the server log |
 | `NOT_AVAILABLE_OVER_ZMQ` | The tool needs a shared filesystem or returns an image |
 | `SESSION_STALE` | A previous call on this session hit the time budget |
 | `TIMEOUT` | This call exceeded the server's budget (see below) |
 | `INTERNAL_ERROR` | A bug; the traceback is in the server log |
 
 Anything else is a pyIrena tool error passed through — `NO_SESSION`,
-`NO_MODEL`, `NO_FIT`, `FIT_STALE`, `TARGET_DATA_MISMATCH`, `BAD_PARAM`,
+`NO_MODEL`, `WRONG_MODEL`, `NO_FIT`, `FIT_STALE`, `TARGET_DATA_MISMATCH`, `BAD_PARAM`,
 `SHAPE_MISMATCH`, `TOO_MANY_POINTS`, `NO_VALID_POINTS`, … Each carries a
 `suggestion` saying what to do instead. `FIT_STALE` means a parameter, bound,
 fixed flag, option or the fit Q range changed after the last fit: run the
@@ -269,7 +270,7 @@ Without the helper client, each of those is one `send_string` of
 |---|---|
 | `q` | **required** — Q in Å⁻¹. Need not be sorted; the session sorts it |
 | `intensity` | **required** — I, cm⁻¹ where the data is on an absolute scale |
-| `error` | uncertainty on I. **Omit it for an unweighted fit** — uncertainties are repaired when you send them, never invented when you do not |
+| `error` | uncertainty on I. Omitted, none are stored or reported, and each tool weights as for a file without them: Size Distribution, Simple Fits and Modeling use 5 % of \|I\| (`error_fraction`), Unified Fit and WAXS fit unweighted, Carbon uses relative weighting. Values ≤ 0 you send are repaired with `error_fraction` × \|I\| |
 | `dq` | Q resolution; stored for provenance, not yet used in fitting |
 | `label` | name for the curve, used in reports |
 | `is_slit_smeared`, `slit_length` | slit-smeared data; `slit_length` in Å⁻¹ |
