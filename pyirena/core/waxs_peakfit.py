@@ -862,6 +862,56 @@ def eval_model(
     return result
 
 
+
+def eval_model_components(
+    q: np.ndarray,
+    bg_shape: str,
+    bg_params: Dict,
+    peaks: List[Dict],
+    I: Optional[np.ndarray] = None,
+    fit_range: Optional[Tuple[float, float]] = None,
+) -> Tuple[Optional[np.ndarray], Optional[np.ndarray], List[np.ndarray]]:
+    """Background, total model and each peak on *q*, as the WAXS panel draws them.
+
+    Returns ``(I_model, I_bg, peak_curves)``; ``(None, None, [])`` when an
+    adaptive background is requested without the intensity *I*.
+
+    An adaptive background depends on the window it is computed from (up to
+    ~6 % at its edges). The fit computes it from the data inside the fit range
+    only, so with *fit_range* given the background inside the range is
+    computed the same way, and outside it from the whole curve. Moved out of
+    the WAXS panel in December 2026 (review section F).
+    """
+    q = np.asarray(q, dtype=float)
+    if bg_shape in BG_ADAPTIVE:
+        if I is None:
+            return None, None, []
+        I = np.asarray(I, dtype=float)
+        I_bg = compute_adaptive_background(q, I, bg_shape, bg_params)
+        if fit_range is not None and fit_range[0] is not None:
+            qmin, qmax = fit_range
+            inside = ((q >= qmin) & (q <= qmax) & np.isfinite(I)
+                      & np.isfinite(q) & (q > 0))
+            if inside.sum() >= 3:
+                I_bg = np.asarray(I_bg, float).copy()
+                I_bg[inside] = compute_adaptive_background(
+                    q[inside], I[inside], bg_shape, bg_params)
+    else:
+        names = bg_param_names(bg_shape)
+        coeffs = [float(bg_params[n]["value"]) for n in names if n in bg_params]
+        I_bg = eval_background(q, bg_shape, coeffs)
+
+    I_model = np.array(I_bg, dtype=float, copy=True)
+    peak_curves = []
+    for peak in peaks:
+        shape = peak["shape"]
+        pnames = _PEAK_PARAM_NAMES.get(shape, [])
+        pvals = {pn: float(peak[pn]["value"]) for pn in pnames if pn in peak}
+        I_pk = eval_peak(q, shape, pvals)
+        I_model += I_pk
+        peak_curves.append(I_pk)
+    return I_model, I_bg, peak_curves
+
 # ===========================================================================
 # Q0 pre-search helpers
 # ===========================================================================

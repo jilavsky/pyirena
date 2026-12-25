@@ -1034,7 +1034,9 @@ class ContrastPanel(QWidget):
         self._set_status(
             f"Computing energy scan {e_start:.2f}–{e_end:.2f} keV, {n_pts} points…"
         )
-        QApplication.processEvents()
+        # repaint(), not processEvents(): show the message without dispatching
+        # clicks into a half-finished operation (GUI rule, review section F).
+        self._status_lbl.repaint()
 
         try:
             scan_data = compute_anomalous_scan(

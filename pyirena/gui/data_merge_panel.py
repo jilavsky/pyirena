@@ -1585,7 +1585,9 @@ class DataMergePanel(QWidget):
         dI2 = _dI2 if _dI2 is not None else I2 * 0.05
 
         self._status.setText("Optimising… please wait.")
-        QApplication.processEvents()
+        # repaint(), not processEvents(): show the message without dispatching
+        # clicks into a half-finished operation (GUI rule, review section F).
+        self._status.repaint()
 
         result = self._engine.optimize(q1, I1, dI1, q2, I2, dI2, config)
         self._last_result = result
@@ -1832,7 +1834,9 @@ class DataMergePanel(QWidget):
         for idx, (f1, f2) in enumerate(pairs, 1):
             # ── Progress ───────────────────────────────────────────────────────
             self._status.setText(f"Merging {idx}/{total}: {f1} …")
-            QApplication.processEvents()
+            # repaint(), not processEvents(): show the message without dispatching
+            # clicks into a half-finished operation (GUI rule, review section F).
+            self._status.repaint()
 
             # ── Wrap everything — including load — in one broad guard ──────────
             # We catch BaseException (not just Exception) so that unusual errors
@@ -1941,8 +1945,6 @@ class DataMergePanel(QWidget):
                 reason = str(exc) or type(exc).__name__
                 log.warning("[batch] FAIL %s + %s: %s", f1, f2, reason)
                 failures.append((f1, f2, reason))
-
-            QApplication.processEvents()
 
         n_fail = len(failures)
         msg = f"Batch done: {n_ok} merged OK, {n_fail} skipped/failed."

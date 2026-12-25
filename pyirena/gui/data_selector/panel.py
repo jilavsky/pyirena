@@ -2572,7 +2572,9 @@ class DataSelectorPanel(QWidget):
         # QThread; for now keep it simple.
         try:
             self.status_label.setText(f"Importing {pxp_path.name}…")
-            QApplication.processEvents()
+            # repaint(), not processEvents(): show the message without dispatching
+            # clicks into a half-finished operation (GUI rule, review section F).
+            self.status_label.repaint()
             from pyirena.state.state_manager import text_import_settings
             result = igor_to_nexus(
                 igor_file=str(pxp_path),

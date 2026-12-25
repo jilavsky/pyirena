@@ -558,8 +558,7 @@ class _CalcWorker(QThread):
             )
             self.finished.emit(result)
         except Exception as exc:
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
             self.error.emit(str(exc))
 
 
@@ -1280,7 +1279,7 @@ class SaxsMorphPanel(QWidget):
                 'Use "Set from cursors" or type the values directly.'
             )
             return
-        from pyirena.core.saxs_morph import fit_power_law_bg
+        from pyirena.core.backgrounds import fit_power_law_bg
         try:
             B, P = fit_power_law_bg(self._data_q, self._data_I, q_lo, q_hi)
         except Exception as e:
@@ -1315,7 +1314,7 @@ class SaxsMorphPanel(QWidget):
         # Use current Power-law values to subtract before taking median.
         B = _parse(self.pl_B_edit.text(), 0.0)
         P = _parse(self.pl_P_edit.text(), 4.0)
-        from pyirena.core.saxs_morph import fit_flat_bg
+        from pyirena.core.backgrounds import fit_flat_bg
         try:
             flat = fit_flat_bg(self._data_q, self._data_I, q_lo, q_hi,
                                power_law_B=B, power_law_P=P)

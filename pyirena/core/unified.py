@@ -652,26 +652,6 @@ class UnifiedFitModel:
             return self.calculate_intensity(q)
         return smearer.smear_model(self.calculate_intensity)
 
-    def apply_slit_smearing(self, q: np.ndarray, intensity: np.ndarray) -> np.ndarray:
-        """Slit-smear an already-tabulated intensity curve.
-
-        Kept for backward compatibility; uses :func:`smearing.smear_curve`
-        (power-law extrapolation beyond qmax).  Prefer
-        :meth:`calculate_intensity_smeared`, which evaluates the analytic model
-        on an extended grid and avoids extrapolation entirely.
-
-        Args:
-            q: Scattering vector [1/Angstrom]
-            intensity: Calculated intensity [cm^-1]
-
-        Returns:
-            Slit-smeared intensity [cm^-1] (unchanged when smearing is off).
-        """
-        if not self.use_slit_smearing or self.slit_length <= 0:
-            return intensity
-        from pyirena.core.smearing import smear_curve
-        return smear_curve(q, intensity, self.slit_length)
-
     def _pack_parameters(self) -> np.ndarray:
         """Pack all fittable parameters into a 1D array."""
         params = []

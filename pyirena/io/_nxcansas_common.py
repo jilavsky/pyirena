@@ -318,7 +318,7 @@ def append_smr_entry(filepath: Path, sample_name: str, q, intensity, error,
                      slit_length: float, dqw=None) -> None:
     """Add a Matilda-style slit-smeared twin ``entry/<sample_name>_SMR``.
 
-    Same layout Matilda writes (see ``saveNXcanSAS`` in ``hdf5.py``): a
+    Same layout Matilda writes (its ``saveNXcanSAS``): a
     ``sasdata`` group with ``I``, ``Q``, ``Idev``, optional per-point
     ``dQw`` and scalar slit length ``dQl``, ``Q@resolutions = "dQw,dQl"``.
     The desmeared entry stays the ``@default``; readers switch to this

@@ -3,7 +3,7 @@
 ## Installation
 
 ```bash
-pip install -r requirements.txt
+pip install "pyirena[all]"
 ```
 
 ## Basic Workflow
@@ -11,8 +11,9 @@ pip install -r requirements.txt
 ### 1. Import the modules
 
 ```python
-from unified import UnifiedFitModel, load_data_from_nxcansas
-from unified_utils import plot_fit_results, export_fit_results
+from pyirena.core.unified import UnifiedFitModel, load_data_from_nxcansas
+from pyirena.plotting.unified_plots import plot_fit_results
+from pyirena.io.unified_text_export import export_fit_results
 import numpy as np
 ```
 
@@ -182,7 +183,7 @@ results = model.fit(q, intensity, error)
 ### Scenario 5: Automatic Parameter Estimation
 
 ```python
-from unified_utils import estimate_initial_parameters, apply_parameters_from_dict
+from pyirena.core.unified_utils import estimate_initial_parameters, apply_parameters_from_dict
 
 # Estimate initial parameters from data
 initial_params = estimate_initial_parameters(q, intensity, num_levels=1)
@@ -318,7 +319,7 @@ zero on the model.)
 
 ### Size Distribution Moments
 ```python
-from unified_utils import calculate_size_distribution_moments
+from pyirena.core.unified_utils import calculate_size_distribution_moments
 
 size_params = calculate_size_distribution_moments(model, level_idx=0)
 print(f"Average radius (sphere): {size_params['R_avg_sphere']:.2f} Å")
@@ -334,7 +335,7 @@ results = model.fit(q, intensity, error)
 
 ### Multiple Plots
 ```python
-from unified_utils import plot_guinier_analysis, plot_porod_analysis
+from pyirena.plotting.unified_plots import plot_guinier_analysis, plot_porod_analysis
 
 # Guinier plot (ln I vs Q²)
 plot_guinier_analysis(model, level_idx=0)

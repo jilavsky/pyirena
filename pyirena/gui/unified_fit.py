@@ -1751,8 +1751,7 @@ class LevelParametersWidget(QWidget):
 
         except Exception as e:
             log.warning("Error calculating Sv and Invariant: %s", e)
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
             self.sv_value.setText("Error")
             self.invariant_value.setText("Error")
 
@@ -2872,8 +2871,7 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
 
         except Exception as e:
             self.graph_window.show_error_message(f"Error calculating unified fit: {str(e)}")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     def run_fit(self):
         """Run the unified fit."""
@@ -3001,8 +2999,7 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
         except Exception as e:
             self.graph_window.show_error_message(f"Error during fitting: {str(e)}")
             self.status_label.setText("Fit failed")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     def _residual_sigma(self):
         """The data's σ for residual display, σ <= 0 repaired as for the fit
@@ -3141,8 +3138,7 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
         except Exception as e:
             self.graph_window.show_error_message(f"Error during fitting: {str(e)}")
             self.status_label.setText("Fit failed")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     def fit_local_guinier(self, level):
         """
@@ -3252,8 +3248,7 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
         except Exception as e:
             self.graph_window.show_error_message(f"Error during local Guinier fit: {str(e)}")
             self.status_label.setText("Fit failed")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     def fit_local_porod(self, level):
         """
@@ -3370,8 +3365,7 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
         except Exception as e:
             self.graph_window.show_error_message(f"Error during local Porod fit: {str(e)}")
             self.status_label.setText("Fit failed")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     # Per-level overlay colours, matching the level tab colours
     # (Level 1 red, 2 green, 3 blue, 4 orange, 5 purple).
@@ -3828,8 +3822,7 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
 
         except Exception as e:
             QMessageBox.critical(self, "Revert Error", f"Error reverting to backup:\n{str(e)}")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     def reset_to_defaults(self):
         """Reset all parameters to defaults."""
@@ -4025,8 +4018,7 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
             )
 
         except Exception as e:
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
             self.graph_window.show_error_message(f"Error displaying results: {str(e)}")
 
     def _fit_is_current(self) -> bool:
@@ -4284,12 +4276,10 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
                 )
             else:
                 self.graph_window.show_error_message(f"Error saving results: {str(e)}")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
         except Exception as e:
             self.graph_window.show_error_message(f"Error saving results: {str(e)}")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
         return False
 
     def _get_data_folder(self) -> str:

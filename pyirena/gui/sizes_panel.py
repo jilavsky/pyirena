@@ -2157,8 +2157,7 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
 
         except Exception as exc:
             self.graph_window.show_error_message(f"Error computing model: {exc}")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     # ── Fit ──────────────────────────────────────────────────────────────────
 
@@ -2204,8 +2203,7 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         except Exception as exc:
             self.graph_window.show_error_message(f"Error during fitting: {exc}")
             self.status_label.setText("Fit failed")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     def _fit_failed(self, message):
         """A background inversion raised."""
@@ -2351,8 +2349,7 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         except Exception as exc:
             self.graph_window.show_error_message(f"Error during fitting: {exc}")
             self.status_label.setText("Fit failed")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     # ── Slit-smearing display helpers ─────────────────────────────────────────
 
@@ -2440,8 +2437,7 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
                 self.graph_window.show_error_message(result['message'])
         except Exception as exc:
             self.graph_window.show_error_message(f"Error fitting P/B: {exc}")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     def fit_background_action(self):
         """Fit flat background by averaging I − B·q^(-P) in the Q range."""
@@ -2463,8 +2459,7 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
                 self.graph_window.show_error_message(result['message'])
         except Exception as exc:
             self.graph_window.show_error_message(f"Error fitting background: {exc}")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     def fit_all_action(self):
         """Fit power law (if checked), then background (if Q range specified), then sizes."""
@@ -3237,8 +3232,7 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
 
         except Exception as exc:
             self.graph_window.show_error_message(f"Error storing results: {exc}")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
         return False
 
 

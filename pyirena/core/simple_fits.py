@@ -178,13 +178,16 @@ def _debye_bueche(q: np.ndarray, Prefactor: float, Eta: float,
     return Prefactor * Eta**2 * CorrLength**3 / (1.0 + q**2 * CorrLength**2)**2
 
 
-def _teubner_strey(q: np.ndarray, Prefactor: float, A: float,
+def teubner_strey(q: np.ndarray, Prefactor: float, A: float,
                     C1: float, C2: float) -> np.ndarray:
     """I(Q) = Prefactor/(A + C1·Q² + C2·Q⁴)"""
     denom = A + C1 * q**2 + C2 * q**4
     with np.errstate(divide='ignore', invalid='ignore'):
         return np.where(denom != 0.0, Prefactor / denom, 0.0)
 
+
+
+_teubner_strey = teubner_strey   # old private name (Carbon used to import it)
 
 def _benedetti_ciccariello(q: np.ndarray, SolidSLD: float, VoidSLD: float,
                             LayerSLD: float, Sp: float, t: float) -> np.ndarray:
@@ -705,7 +708,7 @@ MODEL_REGISTRY: dict[str, dict] = {
             ('C1',        -30.0,  None,  None),
             ('C2',        5000.0, 1e-30, None),
         ],
-        'formula': _teubner_strey,
+        'formula': teubner_strey,
         'jacobian': _d_teubner_strey,
         'linearization': None,
         'complex_bg': True,
@@ -937,7 +940,7 @@ class SimpleFitModel:
 
         held = set(fixed_params or ())
 
-        from pyirena.core.saxs_morph import (
+        from pyirena.core.backgrounds import (
             fit_flat_bg,
             fit_power_law_bg,
             fit_power_law_bg_fixed_p,

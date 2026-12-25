@@ -36,12 +36,10 @@ from pyirena.core.waxs_peakfit import (
     PEAK_SHAPES,
     WAXSPeakFitModel,
     bg_param_names,
-    compute_adaptive_background,
     default_bg_params,
     default_peak_params,
-    eval_background,
     eval_model,
-    eval_peak,
+    eval_model_components,
     find_peaks_in_data,
 )
 from pyirena.gui._qt import (
@@ -1947,47 +1945,16 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
         """Evaluate model from current GUI state. Returns (I_model, I_bg, peak_curves)."""
         if self._q is None:
             return None, None, []
-        q         = self._q
-        bg_shape  = self._bg_combo.currentText()
-        bg_params = self._get_bg_params()
-        peaks     = self._get_peaks()
-
-        # Background — adaptive shapes pre-compute from data. The fit
-        # evaluates them on the data inside the cursor range only, and the
-        # result depends on the window (up to ~6 % at its edges), so inside
-        # the range the drawn background is computed the same way; outside
-        # it, from the whole curve, as before.
-        if bg_shape in BG_ADAPTIVE:
-            if self._I is None:
-                return None, None, []
-            I_bg = compute_adaptive_background(q, self._I, bg_shape, bg_params)
-            try:
-                qmin, qmax = self._graph.get_q_range()
-            except Exception:
-                qmin = qmax = None
-            if qmin is not None:
-                inside = ((q >= qmin) & (q <= qmax) & np.isfinite(self._I)
-                          & np.isfinite(q) & (q > 0))
-                if inside.sum() >= 3:
-                    I_bg = np.asarray(I_bg, float).copy()
-                    I_bg[inside] = compute_adaptive_background(
-                        q[inside], self._I[inside], bg_shape, bg_params)
-        else:
-            bg_names = bg_param_names(bg_shape)
-            coeffs   = [float(bg_params[n]["value"]) for n in bg_names if n in bg_params]
-            I_bg     = eval_background(q, bg_shape, coeffs)
-
-        I_model = I_bg.copy()
-        peak_curves = []
-        for peak in peaks:
-            shape  = peak["shape"]
-            pnames = _PEAK_PARAM_NAMES.get(shape, [])
-            pvals  = {pn: float(peak[pn]["value"]) for pn in pnames if pn in peak}
-            I_pk   = eval_peak(q, shape, pvals)
-            I_model += I_pk
-            peak_curves.append({"q": q, "I": I_pk})
-
-        return I_model, I_bg, peak_curves
+        try:
+            fit_range = self._graph.get_q_range()
+        except Exception:
+            fit_range = None
+        I_model, I_bg, curves = eval_model_components(
+            self._q, self._bg_combo.currentText(), self._get_bg_params(),
+            self._get_peaks(), I=self._I, fit_range=fit_range)
+        if I_model is None:
+            return None, None, []
+        return I_model, I_bg, [{"q": self._q, "I": c} for c in curves]
 
     def _prune_peaks_to_range(self) -> int:
         """Remove peaks whose Q0 falls outside the cursor Q range. Returns count removed."""
@@ -2199,8 +2166,7 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
         try:
             self._apply_fit_result(result)
         except Exception:
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
         self._revert_btn.setEnabled(True)
 
         # Re-graph

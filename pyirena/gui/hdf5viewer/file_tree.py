@@ -275,9 +275,11 @@ class FileTreeWidget(QWidget):
         subdirs = []
         for name in entries:
             full = os.path.join(folder, name)
-            if os.path.isfile(full) and Path(name).suffix.lower() in HDF5_EXTENSIONS:
+            # Suffix before the stat: a folder of non-HDF5 files costs no
+            # file-system calls here (review section F).
+            if Path(name).suffix.lower() in HDF5_EXTENSIONS and os.path.isfile(full):
                 files.append(name)
-            elif os.path.isdir(full) and not name.startswith("."):
+            elif not name.startswith(".") and os.path.isdir(full):
                 # Only include if it (recursively) contains HDF5 files
                 if self._dir_has_hdf5(full):
                     subdirs.append(name)

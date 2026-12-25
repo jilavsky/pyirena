@@ -13,6 +13,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **pyIrena has its own icon in the Dock, taskbar and window title bars.** Until now every pyIrena tool showed the generic Python icon. The icon (a scattering curve with a Guinier knee) is part of one family with pyIrena, Matilda, Anisa, Bernardyn and AIDA: the same tile shape and line weight, a colour per tool. It is set in `theme.apply_theme`, which every GUI entry point already calls, so all tools get it, including with `PYIRENA_NATIVE_THEME=1`. Files: `pyirena/gui/icon.py`, `pyirena/gui/assets/app_icon.png`; the source SVG, `.icns`, `.ico` and the generator for all five icons (`icons/build_icons.py`) are in `icons/`. `pyIrena.icns` at the repo root is replaced with the new design.
 
+### Changed
+
+Code-structure clean-up from section F of the 2026 year-end code review. No numerical result changes; the moved Fractals functions were compared with the old panel code on 300 random cases and agree exactly.
+
+- **Removed unused code.** From `pyirena.io.hdf5`: Matilda's `saveNXcanSAS`, `readMyNXcanSAS`, `save_dict_to_hdf5`, `load_dict_from_hdf5`, `filter_nested_dict` (pyIrena never called them; Matilda keeps its own copy). `UnifiedFitModel.apply_slit_smearing` (use `calculate_intensity_smeared`). An unreachable branch in `DataMerge.optimize`.
+- **Moved, with the old import paths still working.** `estimate_initial_parameters`, `apply_parameters_from_dict` and `calculate_size_distribution_moments` to `pyirena.core.unified_utils`; `export_fit_results` to `pyirena.io.unified_text_export` (both were in `plotting/unified_plots.py`). The Unified scripting guide now imports from the package instead of the long-gone `unified` / `unified_utils` modules.
+- **Maths out of the panels.** Fractals target parameters and the fractal-regime invariant scaling are `core.fractals.derive_fractal_targets` and `invariant_rescale`; the WAXS drawn model is `core.waxs_peakfit.eval_model_components`.
+- **Core modules no longer import another tool's private names.** New `core.serialisable.SerialisableDataclass` (shared by Modeling, Carbon and Fractals) and `core.backgrounds` (background fitters used by SAXS Morph and Simple Fits); `simple_fits.teubner_strey` and `modeling.unified_level_intensity` are public. The old names remain as aliases.
+- **GUI.** Status messages during a Data Merge optimisation or batch, a contrast energy scan and an Igor import are painted directly instead of through `processEvents()`, so a click can no longer start a second operation in the middle of the first. Error tracebacks go to the log file instead of the console.
+- **Folder listings** test the extension before touching the file system, so folders full of other files cost no stat calls (slow on SSHFS drives).
+- **`.csv` text files** are recognised by the API data operations, the merge pairing listing and `plot_saxs`, through the shared `core.file_types` list.
+- **Packaging.** `setup.py` and `requirements.txt` are removed; `pyproject.toml` is the only package definition. `environment.yml` asks for matplotlib ≥ 3.5, as `pyproject.toml` does.
+
 ### Fixed
 
 Findings 1–14, 17–51 of the 2026 year-end code review (`planning/2026-year-end-code-review.md`):

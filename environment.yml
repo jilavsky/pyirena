@@ -29,7 +29,7 @@ dependencies:
   - numpy>=2.0
   - scipy>=1.13
   - h5py>=3.0
-  - matplotlib>=3.3
+  - matplotlib>=3.5   # same floor as pyproject.toml
 
   # Development / testing (optional — remove if not needed)
   - pytest>=7.0

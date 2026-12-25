@@ -1498,7 +1498,7 @@ class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
         by a log-log least-squares line.  Writes results into the BG_B / BG_P
         widgets as starting values (does NOT run the full fit).
         """
-        from pyirena.core.saxs_morph import fit_power_law_bg, fit_power_law_bg_fixed_p
+        from pyirena.core.backgrounds import fit_power_law_bg, fit_power_law_bg_fixed_p
 
         q, I, _ = self._get_filtered_data()
         if q is None or len(q) < 2:
@@ -1543,7 +1543,7 @@ class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
         Uses the current B and P to subtract the power-law first, then takes the
         median residual as the flat estimate.  Writes BG_flat as a starting value.
         """
-        from pyirena.core.saxs_morph import fit_flat_bg
+        from pyirena.core.backgrounds import fit_flat_bg
 
         q, I, _ = self._get_filtered_data()
         if q is None or len(q) < 1:

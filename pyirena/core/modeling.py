@@ -44,7 +44,6 @@ import time
 import warnings
 from copy import deepcopy
 from dataclasses import dataclass, field
-from dataclasses import fields as dataclass_fields
 from datetime import datetime
 from typing import Optional
 
@@ -291,83 +290,18 @@ def _run_mc_parallel(run, batch, n_workers, record, cancel_cb):
 
 from pyirena.core import distributions as D
 from pyirena.core.form_factors import bin_widths, build_g_matrix, particle_geometry
+from pyirena.core.serialisable import SerialisableDataclass
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Serialisation
-# ──────────────────────────────────────────────────────────────────────────────
-
-def _jsonify(value):
-    """Plain-Python form of a value, for JSON and HDF5.
-
-    Tuples become lists (JSON has no tuple and would not give one back), numpy
-    scalars become Python numbers (``json`` refuses them outright), and both
-    conversions recurse into the nested dicts a population uses for its
-    parameters.
-    """
-    if isinstance(value, tuple):
-        return [_jsonify(v) for v in value]
-    if isinstance(value, list):
-        return [_jsonify(v) for v in value]
-    if isinstance(value, dict):
-        return {str(k): _jsonify(v) for k, v in value.items()}
-    if isinstance(value, np.generic):
-        return value.item()
-    return value
-
-
-def _restore(value, default):
-    """Undo :func:`_jsonify` for one field, guided by the field's default.
-
-    The default says what shape the field is meant to have: a tuple default
-    means bounds and the two-element list from JSON has to become a tuple
-    again, because the fitter unpacks them.  A dict default whose own values
-    are tuples (``dist_params_limits`` and friends) gets the same treatment one
-    level down.
-    """
-    if isinstance(default, tuple) and isinstance(value, (list, tuple)):
-        return tuple(value)
-    if isinstance(default, dict) and isinstance(value, dict):
-        out = {}
-        for key, item in value.items():
-            proto = next(iter(default.values()), None)
-            out[key] = (tuple(item)
-                        if isinstance(proto, tuple) and isinstance(item, (list, tuple))
-                        else item)
-        return out
-    return value
-
-
-class _SerialisableDataclass:
-    """``to_dict`` / ``from_dict`` driven by the dataclass fields themselves.
-
-    Modeling has six population types, each with fifteen-odd fields; writing
-    the two conversions out per type is how the io layer ended up with six
-    branches in each direction that had to be kept in step by hand.  Walking
-    ``dataclasses.fields()`` instead means a new field is serialised the moment
-    it is declared, and an unknown key in an old file is ignored rather than
-    raising.
-    """
-
-    def to_dict(self) -> dict:
-        """This object's fields as a plain, JSON-serialisable dict."""
-        return {f.name: _jsonify(getattr(self, f.name)) for f in dataclass_fields(self)}
-
-    @classmethod
-    def from_dict(cls, d: dict):
-        """Rebuild from :meth:`to_dict`; every missing field takes its default."""
-        obj = cls()
-        for f in dataclass_fields(cls):
-            if d and f.name in d and d[f.name] is not None:
-                setattr(obj, f.name, _restore(d[f.name], getattr(obj, f.name)))
-        return obj
-
+# Serialisation: SerialisableDataclass lives in core/serialisable.py (shared
+# with Carbon and Fractals); the old private name stays for existing imports.
+_SerialisableDataclass = SerialisableDataclass
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Dataclasses
 # ──────────────────────────────────────────────────────────────────────────────
 
 @dataclass
-class SizeDistPopulation(_SerialisableDataclass):
+class SizeDistPopulation(SerialisableDataclass):
     """All parameters for one size-distribution population.
 
     Attributes
@@ -439,7 +373,7 @@ class SizeDistPopulation(_SerialisableDataclass):
 
 
 @dataclass
-class UnifiedLevelPopulation(_SerialisableDataclass):
+class UnifiedLevelPopulation(SerialisableDataclass):
     """Single Beaucage Unified Fit level as a Modeling population.
 
     Computes: I(q) = G·exp(-q²Rg²/3) + B·Q*⁻ᴾ·exp(-q²RgCO²/3)
@@ -474,7 +408,7 @@ class UnifiedLevelPopulation(_SerialisableDataclass):
 
 
 @dataclass
-class DiffractionPeakPopulation(_SerialisableDataclass):
+class DiffractionPeakPopulation(SerialisableDataclass):
     """Diffraction peak (Gaussian, Lorentzian, or pseudo-Voigt) as a Modeling population.
 
     Gaussian:    A · exp(-(q-q₀)² / (2σ²))
@@ -500,7 +434,7 @@ class DiffractionPeakPopulation(_SerialisableDataclass):
 
 
 @dataclass
-class GuinierPorodPopulation(_SerialisableDataclass):
+class GuinierPorodPopulation(SerialisableDataclass):
     """Guinier-Porod piecewise scattering model (Hammouda 2010, J. Appl. Cryst. 43, 716).
 
     Always 6 shape parameters: G, Rg1, s1, P, Rg2, s2.
@@ -541,7 +475,7 @@ class GuinierPorodPopulation(_SerialisableDataclass):
 
 
 @dataclass
-class MassFractalPopulation(_SerialisableDataclass):
+class MassFractalPopulation(SerialisableDataclass):
     """Mass fractal aggregate scattering (Teixeira 1988, J. Appl. Cryst. 21, 781).
 
     Sphere primary particles (Beta=1) with a fractal structure factor.
@@ -574,7 +508,7 @@ class MassFractalPopulation(_SerialisableDataclass):
 
 
 @dataclass
-class SurfaceFractalPopulation(_SerialisableDataclass):
+class SurfaceFractalPopulation(SerialisableDataclass):
     """Surface fractal scattering (Teixeira 1988, J. Appl. Cryst. 21, 781).
 
     π · Contrast · Ksi⁴ · Surface · Γ(5-Ds) · sin((3-Ds)·atan(Q·Ksi))
@@ -921,7 +855,7 @@ def _hard_sphere_sf(q: np.ndarray, radius: float,
     return np.where(A < 1e-10, 1.0, S)
 
 
-def _unified_level_intensity(
+def unified_level_intensity(
     q: np.ndarray, pop: UnifiedLevelPopulation,
 ) -> np.ndarray:
     """Single Beaucage Unified level intensity.  Port of unified.py calculate_level_intensity."""
@@ -939,6 +873,9 @@ def _unified_level_intensity(
         I /= (1.0 + pop.PACK * _sphere_amplitude(q, pop.ETA))
     return I
 
+
+
+_unified_level_intensity = unified_level_intensity   # old private name
 
 def _diffraction_peak_intensity(
     q: np.ndarray, pop: DiffractionPeakPopulation,
@@ -1384,7 +1321,7 @@ def _uf_invariant(pop: 'UnifiedLevelPopulation') -> float:
     q[0] = q[1]  # avoid Q=0
     with _w.catch_warnings():
         _w.simplefilter('ignore')
-        I = _unified_level_intensity(q, pop)
+        I = unified_level_intensity(q, pop)
     I[0] = I[1]
     invariant = float(np.trapezoid(I * q ** 2, q))
     # Porod tail correction  ∫_maxQ^∞ B·Q^(2-P) dQ = -B·maxQ^(3-P)/(3-P)  for P>3
@@ -1821,7 +1758,7 @@ class ModelingEngine:
             try:
                 pop_type = getattr(pop, 'pop_type', 'size_dist')
                 if pop_type == 'unified_level':
-                    I_pop = _unified_level_intensity(q, pop)
+                    I_pop = unified_level_intensity(q, pop)
                     rg, vd, nd = None, None, None
                 elif pop_type == 'diffraction_peak':
                     I_pop = _diffraction_peak_intensity(q, pop)

@@ -67,8 +67,8 @@ from scipy.optimize import least_squares
 from scipy.special import erf, gammaln
 
 from pyirena.core import carbon_density as _cd
-from pyirena.core.modeling import _SerialisableDataclass
-from pyirena.core.simple_fits import _teubner_strey
+from pyirena.core.serialisable import SerialisableDataclass
+from pyirena.core.simple_fits import teubner_strey
 from pyirena.core.waxs_peakfit import voigt_fwhm, voigt_peak
 
 log = logging.getLogger(__name__)
@@ -357,10 +357,10 @@ def _coherence_length(fwhm_g: float, fwhm_l: float,
 # Every fittable quantity follows Modeling's triple convention —
 # ``X`` / ``fit_X`` / ``X_limits`` — so one generic packer can walk the whole
 # model, and a new parameter is serialised the moment it is declared
-# (_SerialisableDataclass walks dataclasses.fields()).
+# (SerialisableDataclass walks dataclasses.fields()).
 
 @dataclass
-class CarbonBackground(_SerialisableDataclass):
+class CarbonBackground(SerialisableDataclass):
     """Complex background: grain Porod scattering + optional surface roughness.
 
     ``I_Porod(Q) = 2π(Δρ)²·[ S_macro·Q⁻ⁿ + S_rough·f_rough(Q, R_rough) ]``
@@ -396,7 +396,7 @@ class CarbonBackground(_SerialisableDataclass):
 
 
 @dataclass
-class CarbonSaxsRegion(_SerialisableDataclass):
+class CarbonSaxsRegion(SerialisableDataclass):
     """Micropore scattering, ``I_mp`` — one of two mutually exclusive models.
 
     ``mode='fractal'`` (eq. 5–6): dilute pores of radius ``r`` described by the
@@ -405,7 +405,7 @@ class CarbonSaxsRegion(_SerialisableDataclass):
     ``I₀ = φ·(Δρ)²·(4/3)πr³``.
 
     ``mode='teubner_strey'`` (eq. 8): the two-phase semi-empirical form
-    ``I₀/(1 + C1·Q² + C2·Q⁴)``, evaluated by ``simple_fits._teubner_strey``.
+    ``I₀/(1 + C1·Q² + C2·Q⁴)``, evaluated by ``simple_fits.teubner_strey``.
     Correlation length, repeat distance, amphiphilicity and the pore/wall
     widths all come out as derived quantities.
 
@@ -449,7 +449,7 @@ class CarbonSaxsRegion(_SerialisableDataclass):
 
 
 @dataclass
-class CarbonWaxsPeak(_SerialisableDataclass):
+class CarbonWaxsPeak(SerialisableDataclass):
     """One turbostratic diffraction peak — eq. (2).
 
     A true Voigt (Lorentzian ⊗ Gaussian, not a linear pseudo-Voigt mix),
@@ -487,7 +487,7 @@ class CarbonWaxsPeak(_SerialisableDataclass):
 
 
 @dataclass
-class CarbonWaxsRegion(_SerialisableDataclass):
+class CarbonWaxsRegion(SerialisableDataclass):
     """Everything the WAXS peaks share — eq. (2) and eq. (16)–(17).
 
     ``I_waxs(Q) = envelope(Q) · exp(−Q²⟨δz²⟩/3) · Σ_peaks V_i(Q) / Q²``
@@ -536,7 +536,7 @@ class CarbonWaxsRegion(_SerialisableDataclass):
 
 
 @dataclass
-class CarbonMaterial(_SerialisableDataclass):
+class CarbonMaterial(SerialisableDataclass):
     """Composition and density → the two contrasts the other sections need.
 
     This is the wiring that makes the tool more than three formulas.  The WAXS
@@ -905,7 +905,7 @@ class CarbonFitModel:
 
         if s.mode == 'teubner_strey':
             # Exactly the Simple Fits model, A ≡ 1 (eq. 8).
-            out = _teubner_strey(q, float(s.ts_I0), 1.0, float(s.ts_C1), float(s.ts_C2))
+            out = teubner_strey(q, float(s.ts_I0), 1.0, float(s.ts_C1), float(s.ts_C2))
             return np.where(np.isfinite(out), out, 0.0)
 
         if s.mode != 'fractal':

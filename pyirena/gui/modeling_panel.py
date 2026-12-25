@@ -2279,8 +2279,7 @@ class _FitWorker(QThread):
         except _FitCancelled:
             self.error.emit('Fit cancelled by user.')
         except Exception as exc:
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
             self.error.emit(str(exc))
 
 
@@ -2323,8 +2322,7 @@ class _MCWorker(QThread):
             )
             self.finished.emit(stds)
         except Exception as exc:
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
             self.error.emit(str(exc))
 
 
@@ -2956,7 +2954,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         the current P; checked → fit both B and P.  Writes starting values into
         the population widgets (does not run the full fit).
         """
-        from pyirena.core.saxs_morph import fit_power_law_bg, fit_power_law_bg_fixed_p
+        from pyirena.core.backgrounds import fit_power_law_bg, fit_power_law_bg_fixed_p
 
         tab = self._active_pop_tab()
         if tab is None or not tab.is_unified_level():
@@ -3378,9 +3376,8 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
                 self.graph.set_status('Model graphed successfully.', 'success')
 
         except Exception as e:
-            import traceback
             self.graph.set_status(f'Error: {e}', 'error')
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     # ── Fit ──────────────────────────────────────────────────────────────────
 
@@ -3523,8 +3520,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             else:
                 self.graph.set_status(msg, 'success')
         except Exception as exc:
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
             self.graph.set_status(f'Fit completed but display error: {exc}', 'error')
 
         # Always re-enable buttons and save state, even if display code fails

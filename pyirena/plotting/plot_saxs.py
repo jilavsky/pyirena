@@ -40,7 +40,7 @@ from typing import List, Optional, Sequence, Union
 # ---------------------------------------------------------------------------
 # Supported file globs (for folder input)
 # ---------------------------------------------------------------------------
-_GLOB_PATTERNS = ('*.h5', '*.hdf5', '*.hdf', '*.txt', '*.dat')
+_GLOB_PATTERNS = ('*.h5', '*.hdf5', '*.hdf', '*.txt', '*.dat', '*.csv')
 
 # Supported content keys
 _VALID_CONTENT = frozenset({'data', 'unified_fit', 'size_distribution'})
@@ -65,7 +65,7 @@ def plot_saxs(
     ----------
     files : str, Path, list of str/Path, or folder Path
         Input file(s).  If a folder is given every ``*.h5``, ``*.hdf5``,
-        ``*.hdf``, ``*.txt``, and ``*.dat`` file inside is collected
+        ``*.hdf``, ``*.txt``, ``*.dat`` and ``*.csv`` file inside is collected
         (non-recursive, sorted by name).
     content : sequence of str
         What to overlay on each graph.  Any combination of:
@@ -312,9 +312,10 @@ def _load_raw(fpath: Path):
     try:
         import numpy as np
 
+        from pyirena.core.file_types import is_text_data_file
         from pyirena.io.hdf5 import readGenericNXcanSAS
-        ext = fpath.suffix.lower()
-        if ext in ('.txt', '.dat'):
+
+        if is_text_data_file(fpath):
             from pyirena.io.text_import import ensure_nxcansas_sibling
             from pyirena.state.state_manager import text_import_settings
             fpath = ensure_nxcansas_sibling(fpath, **text_import_settings())

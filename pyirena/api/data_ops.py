@@ -106,7 +106,9 @@ def _load(path: str) -> tuple[Optional[dict], Optional[dict]]:
 
     actual = file_p
     try:
-        if file_p.suffix.lower() in (".txt", ".dat"):
+        from pyirena.core.file_types import is_text_data_file
+
+        if is_text_data_file(file_p):
             # Same conversion the GUI and batch use, including the
             # configured Q-unit and generated-uncertainty choices.
             from pyirena.io.text_import import ensure_nxcansas_sibling
@@ -1336,7 +1338,9 @@ def match_merge_files(
             str(exc), suggestion="Check both folder paths.", code="FILE_NOT_FOUND"
         )
 
-    exts = {".h5", ".hdf5", ".hdf", ".nx", ".nxs", ".dat", ".txt"}
+    from pyirena.core.file_types import TEXT_EXTENSIONS
+
+    exts = {".h5", ".hdf5", ".hdf", ".nx", ".nxs", *TEXT_EXTENSIONS}
 
     def _listing(d: Path) -> list[str]:
         names = [p.name for p in d.iterdir() if p.is_file() and p.suffix.lower() in exts]

@@ -385,16 +385,8 @@ class DataMerge:
         if not fixed_qshift:
             free_p0.append(p0[2]); free_bounds.append(bounds[2])
 
-        if not free_p0:
-            # Nothing to optimise — just evaluate at defaults
-            chi2 = self._objective(p0, q1, I1, dI1, q2, I2, dI2, config)
-            n_pts = int(mask2_init.sum())
-            return MergeResult(
-                scale=1.0, q_shift=0.0, background=0.0,
-                success=True, chi_squared=chi2,
-                n_overlap_points=n_pts,
-                message="No free parameters — nothing to optimise.",
-            )
+        # free_p0 is never empty: the guard at the top refuses a call with
+        # neither scale nor background free.
 
         opt = minimize(
             _objective_wrapper,
