@@ -236,10 +236,12 @@ def _resolve_mc_workers(requested) -> int:
 def _run_mc_parallel(run, batch, n_workers, record, cancel_cb):
     """Distribute MC passes over a process pool.
 
-    ``record(x_final)`` is called once per completed pass, in completion order.
+    ``record(i, x_final)`` is called once per completed pass, in completion
+    order, with ``i`` the index of the pass in *batch*, so the caller can put the
+    results back in pass order.
 
-    Returns the entries of *batch* that were **not** completed — empty when the
-    pool handled everything (including a clean cancel). Raises if the pool could
+    Returns the indices into *batch* of the passes that were **not** completed —
+    empty when the pool handled everything (including a clean cancel). Raises if the pool could
     not be created or the passes could not be submitted, which happens before
     anything is recorded so the caller can safely fall back to serial.
     """
@@ -271,7 +273,7 @@ def _run_mc_parallel(run, batch, n_workers, record, cancel_cb):
             except Exception:
                 x_final = None          # failed pass — skipped, as in serial
             pending.discard(futures[fut])
-            record(x_final)
+            record(futures[fut], x_final)
             if _mc_cancelled(cancel_cb):
                 # Passes already running cannot be interrupted; stop handing out
                 # new ones and drop whatever is still queued.
@@ -285,7 +287,7 @@ def _run_mc_parallel(run, batch, n_workers, record, cancel_cb):
     finally:
         executor.shutdown(wait=False, cancel_futures=True)
 
-    return [batch[i] for i in sorted(pending)]
+    return sorted(pending)
 
 
 from pyirena.core import distributions as D
@@ -2615,15 +2617,17 @@ class ModelingEngine:
         perturbed = [I + dI * rng.standard_normal(len(I)) for _ in range(n_runs)]
 
         run = _MCRun(cfg_mc, q, dI, len(keys))
-        all_vals: list[list[float]] = [[] for _ in keys]
+        # Result of each pass by pass index (None: failed or not run). The pool
+        # finishes passes in any order; combining them in pass order keeps a
+        # parallel run bit-identical to a serial one with the same seed, which
+        # it is not when np.std sums the same values in completion order.
+        per_pass: list = [None] * n_runs
         n_done = 0
 
-        def _record(x_final):
+        def _record(i, x_final):
             nonlocal n_done
             n_done += 1
-            if x_final is not None:
-                for j, v in enumerate(x_final):
-                    all_vals[j].append(v)
+            per_pass[i] = x_final
             if progress_cb is not None:
                 progress_cb(n_done, n_runs)
 
@@ -2634,10 +2638,10 @@ class ModelingEngine:
         # a shrinking fraction as n_runs grows past the worker count, and it is
         # what lets cheap models skip the pool entirely.
         t0 = time.perf_counter()
-        _record(run(perturbed[0]))
+        _record(0, run(perturbed[0]))
         first_pass_s = time.perf_counter() - t0
 
-        remaining = perturbed[1:]
+        remaining = list(range(1, n_runs))      # pass indices
         n_workers = _resolve_mc_workers(
             workers if workers is not None else getattr(config, 'mc_workers', 0)
         )
@@ -2651,8 +2655,10 @@ class ModelingEngine:
             leftovers = remaining
             if use_pool:
                 try:
-                    leftovers = _run_mc_parallel(
-                        run, remaining, n_workers, _record, cancel_cb)
+                    not_done = _run_mc_parallel(
+                        run, [perturbed[i] for i in remaining], n_workers,
+                        lambda j, x_final: _record(remaining[j], x_final), cancel_cb)
+                    leftovers = [remaining[j] for j in not_done]
                 except Exception as exc:
                     # Multiprocessing can fail on some hosts (spawn/pickling/
                     # frozen apps). Never fail the estimate for it — the pool
@@ -2663,10 +2669,16 @@ class ModelingEngine:
                         RuntimeWarning,
                     )
                     leftovers = remaining
-            for I_pert in leftovers:
+            for i in leftovers:
                 if _mc_cancelled(cancel_cb):
                     break
-                _record(run(I_pert))
+                _record(i, run(perturbed[i]))
+
+        all_vals: list[list[float]] = [[] for _ in keys]
+        for x_final in per_pass:
+            if x_final is not None:
+                for j, v in enumerate(x_final):
+                    all_vals[j].append(v)
 
         # Attempted and accepted passes, for the caller to report (a pass that
         # failed returns None and is not used).
