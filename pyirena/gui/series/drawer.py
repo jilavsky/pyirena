@@ -120,9 +120,9 @@ class SeriesDrawer(QWidget):
 
         Written into the panel's own StateManager (so the panel's save on
         close keeps it) *and* straight to disk through a freshly loaded
-        manager, which changes only this section. Saving the panel's manager
-        instead would also write its stale copy of every other tool's
-        settings over newer ones.
+        manager, so the option survives even if the panel is never saved.
+        (``StateManager.save`` writes only the values a manager changed, so
+        neither save can put stale settings of another tool back.)
         """
         from pyirena.state.state_manager import StateManager
 

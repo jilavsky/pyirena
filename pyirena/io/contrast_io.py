@@ -19,7 +19,25 @@ import numpy as np
 
 from pyirena.io.h5open import open_h5
 
-DEFAULT_LIBRARY_PATH = Path.home() / ".pyirena" / "contrast_compounds.h5"
+
+def default_library_path() -> Path:
+    """``<state dir>/contrast_compounds.h5``, honouring ``$PYIRENA_STATE_DIR``.
+
+    A function, not a constant fixed at import, so the library moves with
+    every other per-user file when the state directory is overridden (the
+    test suite and sites that keep settings elsewhere do that).
+    """
+    from pyirena.state.state_manager import get_state_dir
+
+    return get_state_dir() / "contrast_compounds.h5"
+
+
+def __getattr__(name: str):
+    # ``DEFAULT_LIBRARY_PATH`` used to be a module constant; keep the name.
+    if name == "DEFAULT_LIBRARY_PATH":
+        return default_library_path()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 # HDF5 group path for the compound library
 _LIBRARY_ROOT = "compounds"
@@ -31,7 +49,7 @@ _LIBRARY_ROOT = "compounds"
 
 def list_compounds_in_library(library_path: Optional[Path] = None) -> List[str]:
     """Return sorted list of compound names stored in the library file."""
-    library_path = Path(library_path or DEFAULT_LIBRARY_PATH)
+    library_path = Path(library_path or default_library_path())
     if not library_path.exists():
         return []
     try:
@@ -58,7 +76,7 @@ def save_compound_to_library(
         'isotope_overrides' (dict), and optionally 'name'.
         May also contain computed properties from CompoundProperties.
     library_path : Path, optional
-        Path to the HDF5 library file.  Defaults to DEFAULT_LIBRARY_PATH.
+        Path to the HDF5 library file.  Defaults to :func:`default_library_path`.
     name : str, optional
         Compound name (used as HDF5 group key).  Falls back to 'name' in
         compound_dict, then to formula_str.
@@ -67,7 +85,7 @@ def save_compound_to_library(
     -------
     str   The name used to store the compound.
     """
-    library_path = Path(library_path or DEFAULT_LIBRARY_PATH)
+    library_path = Path(library_path or default_library_path())
     library_path.parent.mkdir(parents=True, exist_ok=True)
 
     compound_name = (
@@ -129,7 +147,7 @@ def load_compound_from_library(
     dict with all stored keys (suitable for passing to compute_compound or
     restoring CompoundProperties).
     """
-    library_path = Path(library_path or DEFAULT_LIBRARY_PATH)
+    library_path = Path(library_path or default_library_path())
     if not library_path.exists():
         raise FileNotFoundError(f"Library not found: {library_path}")
 
@@ -166,7 +184,7 @@ def delete_compound_from_library(
     library_path: Optional[Path] = None,
 ) -> None:
     """Remove a compound group from the HDF5 library."""
-    library_path = Path(library_path or DEFAULT_LIBRARY_PATH)
+    library_path = Path(library_path or default_library_path())
     if not library_path.exists():
         return
     with open_h5(library_path, 'a') as f:

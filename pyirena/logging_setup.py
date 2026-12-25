@@ -41,8 +41,14 @@ _console_attached = False
 
 
 def get_log_dir() -> Path:
-    """Return (and create) the pyirena log directory: ~/.pyirena/logs/."""
-    log_dir = Path.home() / ".pyirena" / "logs"
+    """Return (and create) the pyirena log directory: ``<state dir>/logs/``.
+
+    ``~/.pyirena/logs`` unless ``$PYIRENA_STATE_DIR`` moves the state
+    directory, as ``StateManager`` documents for every per-user file.
+    """
+    from pyirena.state.state_manager import get_state_dir
+
+    log_dir = get_state_dir() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     return log_dir
 

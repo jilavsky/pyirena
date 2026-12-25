@@ -146,3 +146,21 @@ to understand the details — do not batch them into another fix.*
 - **Contrast panel density field has 4 decimals**, so gas densities round to 0.0002 or to zero, and zero is treated as vacuum. `contrast_panel.py:594–596`.
 - **Modal message boxes inside fit paths** block an unattended Series run. `simple_fits_panel.py:1695`, `carbon_fit_panel.py:1736`, `modeling_panel.py:3376`.
 - **A non-converged Unified fit counts as a Series success.** Extends #12 (fixed: the result now carries `converged`, which Series does not yet read).
+
+---
+
+## Scientific conventions to settle against Igor (year-end review finding 52)
+
+*Moved here 24-12-2026 from `planning/2026-year-end-code-review.md`. Jan wants
+each of these considered and evaluated carefully. None should change without a
+comparison against Igor Irena on real data; a change that shifts a number is a
+regression unless Igor agrees.*
+
+- **Size Distribution samples the form factor at bin centres only.** `form_factors.py:257–273`. With 40 log bins a smooth lognormal recovers a volume fraction 6 % low at χ²/M = 31. Averaging over each bin gives 0.3 % low at χ²/M = 1.02. This may also explain the frequent "χ² target not achievable" fallback. The reviewer recalls that Igor integrates over the bin width; that is from memory and needs checking. Probe `planning/2026-year-end-review-probes/core_a/p5.py`. (Finding 17, fixed, already integrates the *distribution* over bins with `bin_integrals`; this item is about the form factor inside the G matrix.)
+- **Radius is written under Igor wave names that say diameter.** `io/igor_names.py:326–328`, `io/h5xp_extractor.py:381–393`. If Irena reads those waves as diameters, exported sizes are off by 2 and densities by ½.
+- **Size Distribution "Rg" is a volume-weighted RMS radius**, not a radius of gyration. It matches Igor. Consider relabelling it.
+- **Modeling derived volume fraction** treats the scale as φ(1−φ), while the number distribution treats it as φ. Scale 0.2 gives 0.276.
+- **Rebin is log-log interpolation, not binning.** 5000 points to 200 discards data and leaves σ at the single-point value. Igor averages.
+- **Teubner-Strey has four parameters for three degrees of freedom**, as in Igor. A fit started at twice the true values stays there and reports 0.3 % uncertainties. The derived correlation length and spacing are correct.
+- **Modeling pseudo-Voigt** mixes a Gaussian and a Lorentzian of different full width. WAXS uses a common width.
+- **Fractal Monte Carlo intensity with polydispersity** weights every primary sphere equally.

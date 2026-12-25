@@ -209,10 +209,13 @@ def _load_skills(tool_key: str) -> str:
     """Load expert fitting guidance for a tool.
 
     Search order:
-    1. ~/.pyirena/ai_skills/<tool_key>.md  (user override)
+    1. <state dir>/ai_skills/<tool_key>.md  (user override; ~/.pyirena
+       unless $PYIRENA_STATE_DIR is set)
     2. pyirena/gui/ai_skills/<tool_key>.md (bundled default)
     """
-    user_path = Path.home() / ".pyirena" / "ai_skills" / f"{tool_key}.md"
+    from pyirena.state.state_manager import get_state_dir
+
+    user_path = get_state_dir() / "ai_skills" / f"{tool_key}.md"
     if user_path.exists():
         try:
             return user_path.read_text(encoding="utf-8")

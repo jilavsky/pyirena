@@ -75,7 +75,7 @@ from pyirena.gui.table_utils import attach_table_copy
 from pyirena.gui.theme import apply_theme, set_button_role
 from pyirena.gui.window_state import install_window_state
 from pyirena.io.contrast_io import (
-    DEFAULT_LIBRARY_PATH,
+    default_library_path,
     delete_compound_from_library,
     export_results_csv,
     export_scan_csv,
@@ -645,7 +645,7 @@ class ContrastPanel(QWidget):
 
         lc = QComboBox()
         lc.setPlaceholderText("─ select compound ─")
-        lc.setToolTip(f"Library: {DEFAULT_LIBRARY_PATH}")
+        lc.setToolTip(f"Library: {default_library_path()}")
         refs["lib_combo"] = lc
 
         # Row 1: combo + action buttons
