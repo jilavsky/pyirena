@@ -541,6 +541,35 @@ def _smr_sibling_path(f, default_path):
     return smr[0]['path'] if smr else None
 
 
+def primary_sasdata_path(f, prefer_slit_smeared=False):
+    """Path of the SAS curve pyIrena reads by default from an open file.
+
+    This is the one rule every reader uses to pick a curve: the NXcanSAS
+    ``@default`` dataset first, slit-smeared ``_SMR`` copies skipped unless
+    they are all the file holds.  With ``prefer_slit_smeared`` the ``_SMR``
+    sibling of that dataset is returned when the file has one.
+
+    Args:
+        f: Open ``h5py.File``.
+        prefer_slit_smeared: Return the slit-smeared copy when one exists.
+
+    Returns:
+        The HDF5 path of the SASdata group, or ``None`` when the file has no
+        recognisable NXcanSAS data group (callers may then try
+        :func:`readSimpleHDF5`).
+    """
+    if prefer_slit_smeared:
+        default_path = _resolve_default_path(f)
+        if default_path is None:
+            ordered = _ordered_sasdata(f)
+            default_path = ordered[0]['path'] if ordered else None
+        smr_path = _smr_sibling_path(f, default_path)
+        if smr_path is not None:
+            return smr_path
+    datasets = _ordered_sasdata(f)
+    return datasets[0]['path'] if datasets else None
+
+
 def _read_one_sasdata(f, data_path):
     """Read a single SASdata (NXdata) group into the standard ``Data`` dict.
 
@@ -792,18 +821,16 @@ def readGenericNXcanSAS(path, filename, data_path=None, prefer_slit_smeared=Fals
         # Slit-smeared preference: load the _SMR sibling of the @default
         # dataset when one exists (used by the "Slit smeared data" option).
         if prefer_slit_smeared:
-            default_path = _resolve_default_path(f)
-            if default_path is None:
-                ordered = _ordered_sasdata(f)
-                default_path = ordered[0]['path'] if ordered else None
-            smr_path = _smr_sibling_path(f, default_path)
-            if smr_path is not None:
+            smr_path = primary_sasdata_path(f, prefer_slit_smeared=True)
+            if smr_path is not None and _is_smr({'path': smr_path}):
                 return _read_one_sasdata(f, smr_path)
             logging.info(
                 f"{filename}: prefer_slit_smeared=True but no slit-smeared "
                 "(_SMR) entry found; loading the default (desmeared) dataset."
             )
 
+        # The same rule as primary_sasdata_path(f): @default first, _SMR
+        # copies skipped.  The list is kept for the multi-dataset warning.
         datasets = _ordered_sasdata(f)
         if not datasets:
             logging.warning(

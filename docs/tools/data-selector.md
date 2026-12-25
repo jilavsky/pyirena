@@ -139,7 +139,7 @@ The steps use a folder named `unified` holding copies of the three files in
 | **Create Graph** | Plot I(Q) for all selected files in a new graph window | | Double-clicking a file does the same |
 | **Create Report** | Generate a Markdown report (.md) summarising the Unified Fit results for each selected HDF5 file | | Files without stored fit results are skipped |
 | **Tabulate Results** | Build a table of fit results for selected files and display it | | Results included depend on the checked checkboxes; save as CSV |
-| **Export to ASCII** | Write space-separated `.dat` files (Q, I, dI) into an `ascii_export` subfolder next to each selected HDF5 file | | Model curves are added per checked result type when enabled in **Configure…** |
+| **Export to ASCII** | Write space-separated `.dat` files (Q, I, dI) into an `ascii_export` subfolder next to each selected HDF5 file | | Model curves are added per checked result type when enabled in **Configure…**. Beside a model, the data columns are the data the fit used: the slit-smeared curve for a slit-smeared fit, with the slit length in the header. The header also says when the data were interpolated onto the model Q |
 | **Data Explorer** | Open the [Data Explorer](data-explorer.md) to browse, plot, and export data from HDF5 files | | Including export to Igor Pro h5xp format |
 
 (data-selector-tool-buttons)=

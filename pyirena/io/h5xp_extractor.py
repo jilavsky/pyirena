@@ -28,8 +28,11 @@ Folder name in Igor
 -------------------
 Each source file becomes one subfolder inside ``Packed Data/SAXS/`` (or
 ``WAXS/``).  The folder name defaults to the file stem (no extension), but
-can be overridden.  Igor folder names must not contain colons; any ``:`` in
-the stem is replaced with ``_``.
+can be overridden.  Igor names must not contain colons, semicolons or
+quotes; those (and path separators) are replaced with ``_``.  In a batch,
+two files with the same stem (from different folders) get ``_2``, ``_3`` …
+appended in input order; Igor names are case-insensitive, so ``A`` and
+``a`` count as the same name.
 """
 
 from __future__ import annotations
@@ -185,9 +188,48 @@ def _array(grp: h5py.Group, path: str) -> np.ndarray | None:
     return None
 
 
+# Characters Igor does not allow in liberal object names, plus path separators.
+_IGOR_ILLEGAL_NAME_CHARS = re.compile(r'[:;"\'/\\\x00-\x1f]')
+
+
 def _igor_folder_name(stem: str) -> str:
     """Make a stem safe for use as an Igor data-folder name."""
-    return stem.replace(":", "_").replace("/", "_").replace("\\", "_")
+    return _IGOR_ILLEGAL_NAME_CHARS.sub("_", stem) or "_"
+
+
+def _unique_folder_names(stems: list[str]) -> list[str]:
+    """Igor-safe folder names for *stems*, made unique in input order.
+
+    The first file keeps its name; a later file whose name matches an earlier
+    one (case-insensitively, as Igor compares names) gets ``_2``, ``_3`` …
+    """
+    used: set[str] = set()
+    names: list[str] = []
+    for stem in stems:
+        base = _igor_folder_name(stem)
+        name, k = base, 2
+        while name.lower() in used:
+            name = f"{base}_{k}"
+            k += 1
+        used.add(name.lower())
+        names.append(name)
+    return names
+
+
+def _numbered_subgroups(grp: h5py.Group, prefix: str) -> list[tuple[int, str]]:
+    """Every ``<prefix><number>`` child group of *grp*, sorted by number.
+
+    Gaps are allowed: a Modeling file that stores only ``pop_02`` returns
+    ``[(2, "pop_02")]``.  Counting up from 1 and stopping at the first missing
+    number would export nothing for such a file.
+    """
+    pattern = re.compile(re.escape(prefix) + r"(\d+)$")
+    found = []
+    for name, item in grp.items():
+        m = pattern.match(name)
+        if m and isinstance(item, h5py.Group):
+            found.append((int(m.group(1)), name))
+    return sorted(found)
 
 
 # ---------------------------------------------------------------------------
@@ -195,31 +237,29 @@ def _igor_folder_name(stem: str) -> str:
 # ---------------------------------------------------------------------------
 
 def _read_iq(source: h5py.File) -> dict[str, np.ndarray | None]:
-    """Find the SASdata group and return Q, I, error, dQ arrays.
+    """Read the file's primary I(Q) curve with the main reader's rule.
+
+    The curve is the one every pyIrena tool loads: the NXcanSAS ``@default``
+    dataset, slit-smeared ``_SMR`` copies skipped
+    (:func:`pyirena.io.hdf5.primary_sasdata_path`), read by
+    :func:`pyirena.io.hdf5._read_one_sasdata` so ``signal``/``I_axes``/
+    ``uncertainties`` pointers and Q units are honoured.  Q is in 1/Å.
 
     Returns a dict with keys: Q, I, error (may be None), dq (may be None).
-    Raises ValueError if no SASdata group is found.
+    Raises ValueError if the file has no SAS data group.
     """
-    from pyirena.io.hdf5 import find_matching_groups
+    from pyirena.io.hdf5 import _read_one_sasdata, primary_sasdata_path
 
-    paths = find_matching_groups(source, {"canSAS_class": "SASdata"}, {})
-    if not paths:
-        # Fall back: look for any group named 'sasdata'
-        paths = []
-        def _find_sasdata(name, obj):
-            if isinstance(obj, h5py.Group) and name.endswith("sasdata"):
-                paths.append(name)
-        source.visititems(_find_sasdata)
-
-    if not paths:
+    data_path = primary_sasdata_path(source)
+    if data_path is None:
         raise ValueError("No SASdata group found in file")
+    data = _read_one_sasdata(source, data_path)
 
-    sas = source[paths[0]]
-    q     = np.asarray(sas["Q"][:],    dtype=np.float64)
-    I     = np.asarray(sas["I"][:],    dtype=np.float64)
-    error = np.asarray(sas["Idev"][:], dtype=np.float64) if "Idev" in sas else None
-    dq    = np.asarray(sas["Qdev"][:], dtype=np.float64) if "Qdev" in sas else None
-    return {"Q": q, "I": I, "error": error, "dq": dq}
+    def _arr(v):
+        return None if v is None else np.asarray(v, dtype=np.float64)
+
+    return {"Q": _arr(data["Q"]), "I": _arr(data["Intensity"]),
+            "error": _arr(data["Error"]), "dq": _arr(data["dQ"])}
 
 
 # ---------------------------------------------------------------------------
@@ -340,9 +380,8 @@ def _extract_unified_fit(grp: h5py.Group, h5xp: h5py.File,
         "background":  _scalar(grp, "background"),
     }
     # Per-level parameters (new format: scalar datasets; old format: group attrs)
-    n = 1
-    while f"level_{n}" in grp:
-        lg = grp[f"level_{n}"]
+    for n, sg_name in _numbered_subgroups(grp, "level_"):
+        lg = grp[sg_name]
         for pname in ("Rg", "G", "B", "P", "ETA", "PACK", "RgCutoff",
                       "Sv", "Invariant"):
             v = _scalar(lg, pname)   # _scalar already tries attrs as fallback
@@ -350,7 +389,6 @@ def _extract_unified_fit(grp: h5py.Group, h5xp: h5py.File,
                 v = _scalar(lg, "RgCO")  # api save_fit before 2026-11-16
             if not np.isnan(v):
                 params[f"{pname}_L{n}"] = v
-        n += 1
 
     write_result_wave(h5xp, folder, "UnifiedFitIntensity",
                       q_model, I_model, params, category)
@@ -446,9 +484,8 @@ def _extract_waxs_peakfit(grp: h5py.Group, h5xp: h5py.File,
         wrote_any = True
 
     # Per-peak waves
-    n = 1
-    while f"peak_{n:02d}" in grp:
-        pk = grp[f"peak_{n:02d}"]
+    for n, sg_name in _numbered_subgroups(grp, "peak_"):
+        pk = grp[sg_name]
         q_pk = _array(pk, "Q_peak")
         I_pk = _array(pk, "I_peak")
         if q_pk is not None and I_pk is not None:
@@ -476,7 +513,6 @@ def _extract_waxs_peakfit(grp: h5py.Group, h5xp: h5py.File,
             write_result_wave(h5xp, folder, f"SADModelIntPeak{n}",
                               q_pk, I_pk, pk_params, category)
             wrote_any = True
-        n += 1
 
     return wrote_any
 
@@ -581,9 +617,8 @@ def _extract_modeling(grp: h5py.Group, h5xp: h5py.File,
         wrote_any = True
 
     # Per-population distributions (size_dist populations only)
-    n = 1
-    while f"pop_{n:02d}" in grp:
-        pg = grp[f"pop_{n:02d}"]
+    for n, sg_name in _numbered_subgroups(grp, "pop_"):
+        pg = grp[sg_name]
         pop_type = _safe_str(pg.attrs.get("pop_type", b""))
         if pop_type == "size_dist":
             r_grid = _array(pg, "radius_grid")
@@ -601,7 +636,6 @@ def _extract_modeling(grp: h5py.Group, h5xp: h5py.File,
                         write_result_wave(h5xp, folder, igor_name,
                                           r_grid, y, pp, category)
                         wrote_any = True
-        n += 1
 
     return wrote_any
 
@@ -650,9 +684,8 @@ def _extract_fractals(grp: h5py.Group, h5xp: h5py.File,
         wrote_any = True
 
     # Per-aggregate components
-    n = 1
-    while f"aggregate_{n}" in grp:
-        ag = grp[f"aggregate_{n}"]
+    for n, sg_name in _numbered_subgroups(grp, "aggregate_"):
+        ag = grp[sg_name]
         q_ag = _array(ag, "intensity/Q")
         params: dict[str, Any] = {"aggregate_n": n}
         if "parameters" in ag:
@@ -669,7 +702,6 @@ def _extract_fractals(grp: h5py.Group, h5xp: h5py.File,
                 write_result_wave(h5xp, folder, igor_name,
                                   q_ag, y, params, category)
                 wrote_any = True
-        n += 1
 
     return wrote_any
 
@@ -834,20 +866,26 @@ def batch_extract_to_h5xp(
               else open_h5xp
 
     summaries: list[dict[str, Any]] = []
-    # Accumulate scalars for the Results table: {tool_key: {param_key: [values...]}}
-    results_accum: dict[str, dict[str, list[float]]] = {}
-    sample_names: list[str] = []
+    source_paths = [Path(s) for s in source_paths]
+    # One Igor folder per file; files that share a stem get _2, _3 … so they
+    # do not overwrite each other.  SampleNames lists the same names.
+    sample_names = _unique_folder_names([s.stem for s in source_paths])
+    # One row per file: {tool_key: {param_key: value}}.  The Results table is
+    # built from these rows afterwards, so every wave has one entry per file,
+    # in file order, whatever results each file happens to hold.
+    rows: list[dict[str, dict[str, float]]] = []
+    # Column order per tool: first appearance across files.
+    columns: dict[str, dict[str, None]] = {}
 
     ctx = open_fn(h5xp_p) if not overwrite and h5xp_p.exists() else create_h5xp(h5xp_p, overwrite=overwrite)
     with ctx as h5xp:
-        for src in source_paths:
-            src = Path(src)
-            info = extract_file_to_h5xp(src, h5xp, tools=tools, category=category)
+        for src, folder_name in zip(source_paths, sample_names, strict=True):
+            info = extract_file_to_h5xp(src, h5xp, folder_name=folder_name,
+                                        tools=tools, category=category)
             summaries.append(info)
 
-            folder_name = _igor_folder_name(src.stem)
-            sample_names.append(folder_name)
-
+            row: dict[str, dict[str, float]] = {}
+            rows.append(row)
             if not build_results_table:
                 continue
 
@@ -861,53 +899,55 @@ def batch_extract_to_h5xp(
                     if grp_path not in f:
                         continue
                     grp = f[grp_path]
-                    tool_scalars = results_accum.setdefault(key, {})
+                    tool_row = row.setdefault(key, {})
+                    tool_cols = columns.setdefault(key, {})
 
                     for sc in schema["scalars"]:
                         if not sc["per_subgroup"]:
                             # Flat scalar: one value per file
-                            val = _scalar(grp, sc["path"])
-                            tool_scalars.setdefault(sc["key"], []).append(val)
-                        else:
-                            # Per-subgroup: enumerate actual sub-groups
-                            sub_info = schema.get("sub_groups")
-                            if sub_info is None:
-                                continue
-                            prefix = sub_info["prefix"]
-                            fmt = sub_info.get("subgroup_fmt", "d")
-                            n = 1
-                            while True:
-                                sg_name = prefix + format(n, fmt)
-                                if sg_name not in grp:
+                            tool_row[sc["key"]] = _scalar(grp, sc["path"])
+                            tool_cols.setdefault(sc["key"], None)
+                            continue
+                        # Per-subgroup: every sub-group actually present
+                        sub_info = schema.get("sub_groups")
+                        if sub_info is None:
+                            continue
+                        for n, sg_name in _numbered_subgroups(grp, sub_info["prefix"]):
+                            sg = grp[sg_name]
+                            # sc["path"] template uses "{n}"; strip the
+                            # "prefix_{n}/" part, which is the subgroup itself
+                            sc_path = sc["path"].replace("{n}", str(n))
+                            sc_path_rel = sc_path.split("/", 1)[1] if "/" in sc_path else sc_path
+                            val = _scalar(sg, sc_path_rel)
+                            for alt in sc.get("alt_paths", ()):
+                                if not np.isnan(val):
                                     break
-                                sg = grp[sg_name]
-                                # Build the scalar path for this sub-group
-                                # sc["path"] template uses "{n}" (bare int)
-                                sc_path = sc["path"].replace("{n}", str(n))
-                                # Strip the "prefix_{n}/" prefix that's already
-                                # inside the subgroup object
-                                sc_path_rel = sc_path.split("/", 1)[1] if "/" in sc_path else sc_path
-                                val = _scalar(sg, sc_path_rel)
-                                for alt in sc.get("alt_paths", ()):
-                                    if not np.isnan(val):
-                                        break
-                                    alt = alt.replace("{n}", str(n))
-                                    val = _scalar(sg, alt.split("/", 1)[1] if "/" in alt else alt)
-                                # Key name: append suffix for clarity
-                                result_key = _subgroup_result_key(key, sc["key"], n)
-                                tool_scalars.setdefault(result_key, []).append(val)
-                                n += 1
+                                alt = alt.replace("{n}", str(n))
+                                val = _scalar(sg, alt.split("/", 1)[1] if "/" in alt else alt)
+                            result_key = _subgroup_result_key(key, sc["key"], n)
+                            tool_row[result_key] = val
+                            tool_cols.setdefault(result_key, None)
 
         if build_results_table:
             tool_label_map = {k: v["label"] for k, v in TOOL_REGISTRY.items()}
-            for tool_key, param_dict in results_accum.items():
+            # Filename-encoded metadata (temperature / time / pressure), from
+            # the original file stems.  Written into every tool's table so
+            # Igor users can plot e.g. Rg vs Temperature_C in one folder.
+            # Only quantities found in at least one name are written.
+            _META_SPEC: list[tuple[str, str]] = [
+                ("Temperature_C", "degC"),
+                ("Time_min",      "min"),
+                ("Time_sec",      "sec"),
+                ("Pressure_psi",  "psi"),
+            ]
+            parsed = [_parse_filename_metadata(s.stem) for s in source_paths]
+            for tool_key, tool_cols in columns.items():
                 technique = tool_label_map.get(tool_key, tool_key)
-                for param_key, values in param_dict.items():
-                    # Pad missing entries with NaN so all waves have the same length
-                    while len(values) < len(sample_names):
-                        values.append(float("nan"))
-                    # Find units from schema (flat scalars first, then per-subgroup)
-                    schema_scalars = TOOL_REGISTRY[tool_key]["scalars"]
+                schema_scalars = TOOL_REGISTRY[tool_key]["scalars"]
+                for param_key in tool_cols:
+                    # NaN for files without this tool or this sub-group
+                    values = [r.get(tool_key, {}).get(param_key, float("nan"))
+                              for r in rows]
                     sc_spec = next(
                         (s for s in schema_scalars if s["key"] == param_key),
                         None,
@@ -915,26 +955,11 @@ def batch_extract_to_h5xp(
                     units = sc_spec["units"] if sc_spec else ""
                     write_results_table(h5xp, technique, param_key,
                                         values, sample_names, units)
-
-            # ── Filename-encoded metadata waves ───────────────────────────
-            # Parse temperature / time / pressure from each sample name and
-            # write them alongside the scalar parameter waves so Igor users
-            # can immediately plot e.g. Rg vs Temperature_C without extra steps.
-            # Only waves for which at least one file has a recognised value
-            # are written (NaN-padded for files that lack the token).
-            _META_SPEC: list[tuple[str, str, str]] = [
-                ("Temperature_C", "Temperature_C", "degC"),
-                ("Time_min",      "Time_min",       "min"),
-                ("Time_sec",      "Time_sec",       "sec"),
-                ("Pressure_psi",  "Pressure_psi",   "psi"),
-            ]
-            parsed = [_parse_filename_metadata(n) for n in sample_names]
-            for meta_key, wave_name, units in _META_SPEC:
-                vals = [p.get(meta_key, float("nan")) for p in parsed]
-                # Only write if at least one value was actually found
-                if any(not (v != v) for v in vals):  # v != v is True only for NaN
-                    write_results_table(h5xp, technique, wave_name,
-                                        vals, sample_names, units)
+                for meta_key, units in _META_SPEC:
+                    vals = [m.get(meta_key, float("nan")) for m in parsed]
+                    if any(not np.isnan(v) for v in vals):
+                        write_results_table(h5xp, technique, meta_key,
+                                            vals, sample_names, units)
 
         # ── Processing notes notebook ─────────────────────────────────────
         nb_content = _build_processing_notes(
@@ -975,6 +1000,9 @@ def _build_processing_notes(
         ok   = info.get("tools_written", [])
         skip = info.get("tools_skipped", [])
         lines.append(f"[{i:3d}] {src.name}")
+        folder = str(info.get("folder", "")).rsplit("/", 1)[-1]
+        if folder and folder != src.stem:
+            lines.append(f"       Igor folder: {folder}")
         lines.append(f"       {iq}" + (f"  |  tools: {', '.join(ok)}" if ok else ""))
         if skip:
             lines.append(f"       skipped (no data): {', '.join(skip)}")
