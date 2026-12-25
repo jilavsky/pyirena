@@ -50,6 +50,23 @@ log = logging.getLogger(__name__)
 
 
 
+def merged_output_path(
+    output_folder: Path,
+    ds1_path: Path,
+    ds1_is_nxcansas: bool,
+    ds1_label: Optional[Path] = None,
+    output_stem_suffix: str = '_merged',
+) -> Path:
+    """The file :func:`save_merged_data` writes, without writing it.
+
+    ``<DS1 label stem><suffix><ext>`` in *output_folder*; DS1's extension for
+    an NXcanSAS DS1, ``.h5`` otherwise.
+    """
+    label1 = Path(ds1_label) if ds1_label is not None else Path(ds1_path)
+    ext = Path(ds1_path).suffix if ds1_is_nxcansas else '.h5'
+    return Path(output_folder) / f"{label1.stem}{output_stem_suffix}{ext}"
+
+
 def save_merged_data(
     output_folder: Path,
     ds1_path: Path,
@@ -138,9 +155,9 @@ def save_merged_data(
     label1 = Path(ds1_label) if ds1_label is not None else ds1_path
     label2 = Path(ds2_label) if ds2_label is not None else ds2_path
     stem = label1.stem
-    ext = ds1_path.suffix if ds1_is_nxcansas else '.h5'
-    out_name = f"{stem}{output_stem_suffix}{ext}"
-    out_path = output_folder / out_name
+    out_path = merged_output_path(output_folder, ds1_path, ds1_is_nxcansas,
+                                  ds1_label=ds1_label,
+                                  output_stem_suffix=output_stem_suffix)
 
     output_folder.mkdir(parents=True, exist_ok=True)
 

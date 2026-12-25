@@ -48,6 +48,8 @@ from __future__ import annotations
 
 import difflib
 import inspect
+import logging
+import math
 from dataclasses import dataclass
 from typing import Any, Union
 
@@ -352,6 +354,13 @@ def call_tool(
     Returns whatever that function returns unchanged (a plain dict, or a
     dict shaped like an image result — ``pyirena/mcp/server.py`` is
     responsible for turning the latter into MCP image content).
+
+    Never raises (year-end review #48). Arguments that do not fit the
+    function's signature, or a NaN where the schema asks for a number, come
+    back as ``BAD_ARGUMENTS``; an exception inside the tool comes back as
+    ``TOOL_EXCEPTION`` naming the tool and the exception, and is logged with
+    its traceback. Before, a ``TypeError`` raised *inside* a tool was
+    reported as bad arguments, and anything else escaped to the transport.
     """
     prof = resolve_profile(profile)
     entry = _REGISTRY.get(name)
@@ -359,11 +368,58 @@ def call_tool(
         return _unknown_tool_error(name, prof)
     if not _visible(entry, prof):
         return _hidden_error(name, entry, prof)
+    arguments = arguments or {}
+    fn = getattr(entry["module"], name)
     try:
-        return getattr(entry["module"], name)(**(arguments or {}))
+        inspect.signature(fn).bind(**arguments)
     except TypeError as exc:
+        return _bad_arguments(name, str(exc))
+    except ValueError:  # pragma: no cover - no signature available; let the call decide
+        pass
+    nan_arg = _nan_number_argument(entry, arguments)
+    if nan_arg is not None:
+        return _bad_arguments(
+            name, f"'{nan_arg}' is NaN; it must be a number (JSON has no NaN).")
+    try:
+        return fn(**arguments)
+    except Exception as exc:
+        _log.exception("pyirena tool '%s' raised", name)
         return {
-            "error": f"Bad arguments for '{name}': {exc}",
-            "code": "BAD_ARGUMENTS",
-            "suggestion": f"Call pyirena_describe_tool('{name}') to see the expected arguments.",
+            "error": f"'{name}' failed: {type(exc).__name__}: {exc}",
+            "code": "TOOL_EXCEPTION",
+            "suggestion": (
+                "This is a pyIrena bug or an unsupported combination of "
+                "settings; check the session state (get_session_summary) and "
+                "the arguments, and report it if it persists."
+            ),
         }
+
+
+_log = logging.getLogger(__name__)
+
+
+def _bad_arguments(name: str, detail: str) -> dict:
+    return {
+        "error": f"Bad arguments for '{name}': {detail}",
+        "code": "BAD_ARGUMENTS",
+        "suggestion": f"Call pyirena_describe_tool('{name}') to see the expected arguments.",
+    }
+
+
+def _nan_number_argument(entry: dict, arguments: dict) -> str | None:
+    """Name of the first scalar ``number`` argument that is NaN, else None.
+
+    A NaN stored by a setter made every later reply that echoed it invalid
+    JSON, and the fit fail later with a message about something else. Only
+    NaN is refused here: ±Inf can mean "no bound", and each setter for which
+    it is meaningless refuses it itself.
+    """
+    props = (entry.get("schema") or {}).get("input_schema", {}).get("properties", {})
+    for key, value in arguments.items():
+        spec = props.get(key) or {}
+        kind = spec.get("type")
+        kinds = kind if isinstance(kind, list) else [kind]
+        if ("number" in kinds or "integer" in kinds) and isinstance(value, float) \
+                and math.isnan(value):
+            return key
+    return None

@@ -51,6 +51,26 @@ _OPERATION_SUFFIXES = {
 }
 
 
+def manipulated_output_path(
+    output_folder: Path,
+    source_path: Path,
+    source_is_nxcansas: bool,
+    operation: str,
+    source_label: Optional[Path] = None,
+    output_stem_suffix: Optional[str] = None,
+) -> Path:
+    """The file :func:`save_manipulated_data` writes, without writing it.
+
+    ``<label stem><operation suffix><ext>`` in *output_folder*; the extension
+    is the source's for an NXcanSAS source, ``.h5`` otherwise. Lets a caller
+    check for an existing file before anything is written.
+    """
+    suffix = output_stem_suffix or _OPERATION_SUFFIXES.get(operation, f'_{operation}')
+    label = Path(source_label) if source_label is not None else Path(source_path)
+    ext = Path(source_path).suffix if source_is_nxcansas else '.h5'
+    return Path(output_folder) / f"{label.stem}{suffix}{ext}"
+
+
 def save_manipulated_data(
     output_folder: Path,
     source_path: Path,
@@ -123,12 +143,11 @@ def save_manipulated_data(
             f"remain — refusing to save an empty/degenerate '{operation}' result."
         )
 
-    suffix = output_stem_suffix or _OPERATION_SUFFIXES.get(operation, f'_{operation}')
     label = Path(source_label) if source_label is not None else source_path
     stem = label.stem
-    ext = source_path.suffix if source_is_nxcansas else '.h5'
-    out_name = f"{stem}{suffix}{ext}"
-    out_path = output_folder / out_name
+    out_path = manipulated_output_path(output_folder, source_path, source_is_nxcansas,
+                                       operation, source_label=source_label,
+                                       output_stem_suffix=output_stem_suffix)
 
     output_folder.mkdir(parents=True, exist_ok=True)
 

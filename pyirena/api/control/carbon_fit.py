@@ -122,13 +122,14 @@ def _peak_summary(model) -> list:
     """One row per peak, with its live d-spacing."""
     out = []
     for index, peak in enumerate(model.peaks):
-        d = 2.0 * np.pi / peak.Q0 if peak.Q0 > 0 else float("nan")
+        # null, not NaN, for a peak at Q0 <= 0: NaN is not valid JSON.
+        d = 2.0 * np.pi / peak.Q0 if peak.Q0 > 0 else None
         out.append({
             "index": index,
             "label": peak.label,
             "enabled": bool(peak.enabled),
             "Q0": float(peak.Q0),
-            "d_spacing": float(d),
+            "d_spacing": _finite(d),
             "K": float(peak.K),
             "FWHM_G": float(peak.FWHM_G),
             "FWHM_L": float(peak.FWHM_L),

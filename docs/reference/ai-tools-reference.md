@@ -437,11 +437,17 @@ other dispatched tool.
 
 A **sibling** of the source folder, not a subfolder — the same place the
 GUI and `pyirena.batch` write, so the user finds results where they expect.
-Repeating an operation overwrites its own previous output; different
-operations use different suffixes and never collide. Pass `output_folder`
-to override, which you must do if you get `PATH_NOT_ALLOWED` (that happens
-when `PYIRENA_DATA_ROOT` is the data folder itself, putting the sibling
-outside the sandbox).
+Repeating an operation on the same input overwrites its own previous
+output; different operations use different suffixes and never collide. Two
+*inputs* with the same file name (`A/s1.h5`, `B/s1.h5`) sent to one output
+folder would produce the same output name: the second is refused with
+`OUTPUT_EXISTS`, naming the file it would have overwritten, instead of
+silently replacing it — pass a different `output_folder` for it. Pass
+`output_folder` to override, which you must do if you get `PATH_NOT_ALLOWED`
+(that happens when `PYIRENA_DATA_ROOT` is the data folder itself, putting the
+sibling outside the sandbox). The output folder is checked before any input
+is read, so a refused call writes nothing — not even the NXcanSAS copy of a
+text input.
 
 ### Always check the point accounting
 
@@ -981,6 +987,10 @@ Q-region to fix; uneven per-band χ² is itself a misfit signal.
 Handle the image return value the same way as `pyirena_plot_iq`:
 check `content.type`, render the `image` item, show the `text` item as a label.
 
+The tools in this section are **Unified Fit only**. Called on a session that
+holds another model they return `WRONG_MODEL`, naming that model's own tools
+(or `export_results`, which serves every model).
+
 ### Persistence
 
 | Tool | Effect |
@@ -1240,7 +1250,7 @@ take over).
 | `set_population_parameter(...)` / `set_population_parameter_fit(...)` / `set_population_parameter_bounds(...)` | value / fitted / bounds |
 | `set_population_option(session_id, index, option, value)` | `dist_type`, `form_factor`, `structure_factor`, `peak_type`, `correlations`, `use_porod_transition`, `use_number_dist`, `n_bins`, `label` |
 | `set_modeling_background(session_id, value, fit)` | flat background |
-| `set_modeling_q_range(session_id, q_min, q_max)` | **Modeling's own** Q range — not the shared `set_fit_q_range` |
+| `set_modeling_q_range(session_id, q_min, q_max)` | the fit Q range — the same range as the shared `set_fit_q_range` / `reset_fit_q_range`: whichever was called last wins, and the fit, `get_fit_q_range` and `export_results` all use it |
 | `get_modeling_config(session_id)` | global settings (Q range, background, fit method, slit smearing) and a summary of every population |
 | `run_modeling_fit(session_id, fit_method, no_limits=False, n_mc_runs=0, random_seed=None)` | `"local"` (default) or `"global"`; `no_limits=True` drops the population bounds (unconstrained Nelder-Mead, forces `"local"`); `n_mc_runs > 0` adds Monte-Carlo uncertainties (slow with many populations); `random_seed` seeds the global search and the Monte-Carlo refits |
 | `get_modeling_results(session_id)` | quality + every population, with derived volume fraction, mean radius, Rg, specific surface |
