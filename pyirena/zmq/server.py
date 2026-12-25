@@ -20,16 +20,25 @@ during one.
 
 Only one request runs at a time. The session registry is a plain dict and
 scipy fits are CPU-bound, so serialising is both the simple choice and the
-safe one — with the consequence that ``ping`` is not answered while a fit
-runs. The deadline bounds how long that can last.
+safe one.
+
+**Never queue behind an abandoned request.** While a request that overran its
+budget is still running on the worker, every new request is answered at once
+with ``BUSY`` and is *not* run — not queued to run later. A caller told
+``TIMEOUT`` or ``BUSY`` may retry, and a request that silently ran after its
+caller had been told it failed would happen twice (finding 46 of the 2026
+year-end review). ``ping`` is still answered while busy, with ``busy: true``,
+so a health check does not mistake a long fit for a dead service.
 """
 from __future__ import annotations
 
 import logging
 import signal
 import sys
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+import weakref
+from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from typing import Optional
 
@@ -41,6 +50,18 @@ logger = logging.getLogger(__name__)
 #: How often the poll loop wakes to notice a signal. Short enough that Ctrl+C
 #: feels immediate; long enough to be free.
 _POLL_MS = 250
+
+#: The ZMQ socket's own frame limit is set this far above the protocol's
+#: ``max_message_mb``. At equal limits the socket drops an oversized frame
+#: before the protocol sees it and the caller never gets a reply; with the
+#: headroom the protocol answers ``MESSAGE_TOO_LARGE``. A frame beyond even
+#: this is still dropped by ZMQ, which bounds memory.
+SOCKET_LIMIT_FACTOR = 4
+
+
+def socket_max_message_bytes(options: ServerOptions) -> int:
+    """The ZMQ ``MAXMSGSIZE`` for these options — well above the protocol limit."""
+    return SOCKET_LIMIT_FACTOR * options.max_message_bytes + 1024 * 1024
 
 
 class _Stopping:
@@ -120,8 +141,64 @@ def evict_sessions(options: ServerOptions) -> list[str]:
 # One request
 # ---------------------------------------------------------------------------
 
+class _InFlight:
+    """The request a pool's single worker is running, if one outlived its budget."""
+
+    def __init__(self, future: Future, label: str, session_id: Optional[str]) -> None:
+        self.future = future
+        self.label = label
+        self.session_id = session_id
+        self.since = time.time()
+
+
+#: Per pool: the abandoned request still holding the worker. Weak so a test's
+#: short-lived pool does not leak.
+_ABANDONED: "weakref.WeakKeyDictionary[ThreadPoolExecutor, _InFlight]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def worker_busy(pool: ThreadPoolExecutor) -> Optional[_InFlight]:
+    """The abandoned request still running on *pool*'s worker, or ``None``."""
+    inflight = _ABANDONED.get(pool)
+    if inflight is None:
+        return None
+    if inflight.future.done():
+        _ABANDONED.pop(pool, None)
+        logger.info("abandoned %s finished; the worker is free again", inflight.label)
+        return None
+    return inflight
+
+
+def _busy_reply(envelope: dict, inflight: _InFlight, options: ServerOptions) -> dict:
+    request_id = envelope.get("id")
+    running_for = time.time() - inflight.since
+    if envelope.get("op") == "ping":
+        # Liveness only: no session data is read while the worker may be
+        # changing the registry.
+        return protocol.make_reply(
+            {"pong": True, "busy": True, "busy_with": inflight.label,
+             "busy_for_s": round(running_for, 1)},
+            request_id=request_id,
+        )
+    return protocol.make_error(
+        "BUSY",
+        (
+            f"The server is still finishing an earlier request ({inflight.label}) "
+            f"that exceeded its budget {running_for:.0f} s ago. This request was "
+            "not run and nothing was changed."
+        ),
+        "Retry in a few seconds; ping reports busy: false when the worker is free.",
+        request_id=request_id,
+        retry_after_s=min(5.0, max(1.0, options.request_budget_s / 10.0)),
+    )
+
+
 def serve_one(raw, options: ServerOptions, pool: ThreadPoolExecutor) -> str:
-    """Handle one raw request under the deadline. Always returns a reply."""
+    """Handle one raw request under the deadline. Always returns a reply.
+
+    *pool* must have exactly one worker: requests are serialised by design.
+    """
     started = time.perf_counter()
     envelope, error_reply = protocol.parse_request(raw, options)
     if error_reply is not None:
@@ -132,32 +209,62 @@ def serve_one(raw, options: ServerOptions, pool: ThreadPoolExecutor) -> str:
     op = envelope.get("op")
     tool = envelope.get("tool")
     session_id = protocol.session_id_of(envelope)
+    label = f"{tool or op}" + (f" on session {session_id}" if session_id else "")
+
+    inflight = worker_busy(pool)
+    if inflight is not None:
+        reply = _busy_reply(envelope, inflight, options)
+        logger.info("id=%s op=%s tool=%s session=%s answered %s: worker busy with %s",
+                    request_id, op, tool, session_id,
+                    "pong" if reply.get("ok") else "BUSY", inflight.label)
+        return protocol.encode(reply)
 
     # A per-call budget may shorten the deadline but never extend it; the
     # options object has already refused anything longer.
     effective, _ = options.with_overrides(envelope.get("options"))
     budget = effective.request_budget_s
 
-    future = pool.submit(protocol.handle_parsed, envelope, options)
+    began = threading.Event()
+
+    def _run() -> dict:
+        began.set()
+        return protocol.handle_parsed(envelope, options)
+
+    future = pool.submit(_run)
     try:
         reply = future.result(timeout=budget)
     except FutureTimeout:
-        # The worker is still running and will be abandoned. Do NOT cancel and
-        # do NOT touch the session's data from here: the point is to answer
-        # the caller before its socket dies, and to make clear that whatever
-        # that session holds afterwards is not a result.
-        protocol.mark_session_stale(session_id or "")
-        logger.warning("op=%s tool=%s exceeded the %.0fs budget; session %s marked stale",
-                       op, tool, budget, session_id)
-        reply = protocol.make_error(
-            "TIMEOUT",
-            f"{tool or op} exceeded this server's {budget:g} s budget.",
-            (
-                "Narrow the Q range, fix parameters, or fit a simpler model. "
-                "The session is marked stale; close it and start again."
-            ),
-            request_id=request_id,
-        )
+        if not began.is_set() and future.cancel():
+            # Never started (the worker was taken by something we did not
+            # know about): nothing ran, so nothing is stale.
+            reply = protocol.make_error(
+                "BUSY",
+                f"{label} could not start within {budget:g} s; it was not run.",
+                "Retry in a few seconds; nothing was changed.",
+                request_id=request_id,
+                retry_after_s=min(5.0, max(1.0, options.request_budget_s / 10.0)),
+            )
+        else:
+            # The worker is still running and will be abandoned. Do NOT cancel
+            # and do NOT touch the session's data from here: the point is to
+            # answer the caller before its socket dies, and to make clear that
+            # whatever that session holds afterwards is not a result. Only
+            # this request's own session is marked; it is the one that started.
+            _ABANDONED[pool] = _InFlight(future, label, session_id)
+            if session_id:
+                protocol.mark_session_stale(session_id)
+            logger.warning("op=%s tool=%s exceeded the %.0fs budget; session %s marked stale",
+                           op, tool, budget, session_id)
+            reply = protocol.make_error(
+                "TIMEOUT",
+                f"{tool or op} exceeded this server's {budget:g} s budget.",
+                (
+                    "Narrow the Q range, fix parameters, or fit a simpler model. "
+                    "The session is marked stale; close it and start again. "
+                    "Until the abandoned work finishes, other requests get BUSY."
+                ),
+                request_id=request_id,
+            )
     except Exception as exc:                                    # pragma: no cover
         logger.exception("worker failed")
         reply = protocol.make_error(
@@ -201,7 +308,9 @@ def run(options: ServerOptions, stop: Optional[_Stopping] = None) -> int:
     stop = stop or _Stopping()
     context = zmq.Context.instance()
     socket = context.socket(zmq.REP)
-    socket.setsockopt(zmq.MAXMSGSIZE, options.max_message_bytes)
+    # Headroom above the protocol limit, so an oversized request is answered
+    # MESSAGE_TOO_LARGE instead of being dropped by ZMQ with no reply.
+    socket.setsockopt(zmq.MAXMSGSIZE, socket_max_message_bytes(options))
     # Do not let a queued reply hold the process open at shutdown.
     socket.setsockopt(zmq.LINGER, 0)
 
@@ -246,7 +355,10 @@ def run(options: ServerOptions, stop: Optional[_Stopping] = None) -> int:
             except zmq.ZMQError as exc:                         # pragma: no cover
                 logger.error("send failed (client gone?): %s", exc)
             served += 1
-            evict_sessions(options)
+            # Eviction closes sessions; never while an abandoned worker may
+            # still be using the registry.
+            if worker_busy(pool) is None:
+                evict_sessions(options)
     finally:
         poller.unregister(socket)
         socket.close()
@@ -288,9 +400,41 @@ def configure_logging(options: ServerOptions) -> None:
         root.addHandler(handler)
 
 
-def main(argv: Optional[list[str]] = None) -> int:
-    import os
+def apply_environment(options: ServerOptions) -> ServerOptions:
+    """Publish the options that the api layer reads from the environment.
 
+    What ``server_info`` reports must be what ``api/_paths`` enforces, so the
+    server's options win over anything inherited: ``--data-root`` replaces a
+    ``PYIRENA_DATA_ROOT`` already in the environment, which used to stay in
+    force through ``setdefault`` while the server reported the narrower root
+    (finding 50 of the 2026 year-end review). The same goes for
+    ``PYIRENA_MAX_INPUT_POINTS``.
+
+    Without ``--data-root`` an inherited ``PYIRENA_DATA_ROOT`` still confines
+    file access (it can only narrow), and is adopted into the returned options
+    so it is reported.
+
+    Returns:
+        The options actually in force.
+    """
+    import os
+    from dataclasses import replace
+
+    inherited = os.environ.get("PYIRENA_DATA_ROOT")
+    if options.data_root:
+        if inherited and inherited != options.data_root:
+            logger.warning("PYIRENA_DATA_ROOT=%s from the environment replaced by "
+                           "--data-root %s", inherited, options.data_root)
+        os.environ["PYIRENA_DATA_ROOT"] = options.data_root
+    elif inherited:
+        logger.warning("no --data-root given; using PYIRENA_DATA_ROOT=%s from the "
+                       "environment", inherited)
+        options = replace(options, data_root=inherited)
+    os.environ["PYIRENA_MAX_INPUT_POINTS"] = str(options.max_input_points)
+    return options
+
+
+def main(argv: Optional[list[str]] = None) -> int:
     options, error = options_from_args(argv)
     if error:
         print(f"pyirena-zmq: {error}", file=sys.stderr)
@@ -298,10 +442,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     configure_logging(options)
 
-    if options.data_root:
-        # api/_paths reads this to confine every file operation.
-        os.environ.setdefault("PYIRENA_DATA_ROOT", options.data_root)
-    os.environ.setdefault("PYIRENA_MAX_INPUT_POINTS", str(options.max_input_points))
+    options = apply_environment(options)
 
     stop = _Stopping()
     signal.signal(signal.SIGINT, stop)

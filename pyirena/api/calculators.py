@@ -641,6 +641,7 @@ def list_compound_library() -> dict:
     -------
     dict
         "compounds" (a list of names, possibly empty) and "library_path".
+        The ZMQ service drops "library_path" in its path-free profiles.
     """
     from pyirena.io.contrast_io import DEFAULT_LIBRARY_PATH, list_compounds_in_library
 
@@ -678,15 +679,20 @@ def load_compound(name: str) -> dict:
     try:
         stored = load_compound_from_library(name)
     except FileNotFoundError:
-        return _error(
-            f"No compound library found at {DEFAULT_LIBRARY_PATH}.",
-            suggestion=(
-                "Save a compound from the Scattering Contrast GUI panel "
-                "first, or pass the formula and density directly to "
-                "calc_contrast."
+        # The path goes in its own field, not the message, so a path-free
+        # transport (the ZMQ service) can drop it.
+        return {
+            **_error(
+                "No compound library found on the server.",
+                suggestion=(
+                    "Save a compound from the Scattering Contrast GUI panel "
+                    "first, or pass the formula and density directly to "
+                    "calc_contrast."
+                ),
+                code="NO_LIBRARY",
             ),
-            code="NO_LIBRARY",
-        )
+            "library_path": str(DEFAULT_LIBRARY_PATH),
+        }
     except KeyError:
         available = list_compounds_in_library()
         return _error(
