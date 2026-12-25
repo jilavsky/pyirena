@@ -14,14 +14,22 @@ Output convention
   12 sig figs available for tools that need full double-precision.
 - Header lines start with '# ', followed by 'key = value [unit]'.
   Capped at 25 lines.  Last header line is always '# Columns = ...'.
-- For USAXS files, the desmeared sasdata group is preferred; if only
-  the slit-smeared variant (group name ending in _SMR) is present,
-  the export refuses (raises) — old tools cannot interpret the
-  resolution columns correctly.
+- The primary curve is read by the main reader (``pyirena.io.hdf5``),
+  with the same choice of curve every tool makes: the NXcanSAS
+  ``@default`` dataset, desmeared before slit-smeared.  Q is in 1/A.
+  If only the slit-smeared variant (group name ending in _SMR) is
+  present, the file is skipped silently — old tools cannot interpret
+  the resolution columns correctly.
+- Beside a model curve, the data columns are the data the fit used:
+  stored with the fit when available, else the slit-smeared curve for a
+  slit-smeared fit and the desmeared curve otherwise.  The header names
+  the curve, the slit length and whether it was interpolated.
 - Negative or NaN values are rendered as the literal token `nan`
   (space delimiter) or as an empty field (comma delimiter).
 - All ASCII-only header text — Unicode characters in source data
-  (Å, χ², ±, …) are rewritten to ASCII (A, chi^2, +/-).
+  (Å, χ², ±, °, accents) are rewritten to ASCII (A, chi^2, +/-, deg, u).
+- Each file is written to a temporary name and renamed, so a failure
+  leaves no partial file.
 
 Public entry point
 ------------------
@@ -32,6 +40,9 @@ use by the Data Selector GUI; safe to call programmatically.
 
 from __future__ import annotations
 
+import os
+import tempfile
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -40,7 +51,6 @@ import h5py
 import numpy as np
 
 from pyirena.io.h5open import open_h5
-from pyirena.io.hdf5 import find_matching_groups
 
 # Tools whose result groups can be exported as a 4-column model file.
 # Tuple = (group path, loader function name, header function, curves function)
@@ -82,7 +92,7 @@ def _ascii_safe(s) -> str:
         except Exception:
             s = s.decode("ascii", errors="replace")
     text = str(s)
-    return (text
+    text = (text
             .replace("Å^-1", "1/A")
             .replace("Å⁻¹", "1/A")
             .replace("Å", "A")
@@ -92,7 +102,16 @@ def _ascii_safe(s) -> str:
             .replace("²", "^2")
             .replace("³", "^3")
             .replace("⁻¹", "^-1")
-            .replace("μ", "u"))
+            .replace("μ", "u")
+            .replace("°", "deg"))
+    # Anything else that is not ASCII (accents in sample names, …): drop the
+    # accent where Unicode can (ü -> u), else replace with '?'.  The header
+    # stays plain ASCII for legacy readers and never fails to encode.
+    if not text.isascii():
+        text = unicodedata.normalize("NFKD", text)
+        text = "".join(ch for ch in text if not unicodedata.combining(ch))
+        text = text.encode("ascii", errors="replace").decode("ascii")
+    return text
 
 
 def _format_value(v, precision: int, delimiter: str) -> str:
@@ -164,97 +183,40 @@ def _dataset_value(h5file, path):
     return v
 
 
-def _pick_desmeared_entry(f) -> Optional[str]:
+def _curve_from_reader(data: dict) -> dict:
+    """Convert the main reader's ``Data`` dict into this module's curve dict.
+
+    The curve itself always comes from :func:`pyirena.io.hdf5._read_one_sasdata`
+    — the reader every tool uses — so the ``signal``/``I_axes``/
+    ``uncertainties`` pointers, the ``Idev`` fallback, bytes-typed attributes
+    and Q units are handled exactly as when the file is loaded for fitting.
+    Q, dQ and the slit length are in 1/Å.
     """
-    Return the path of the desmeared NXcanSAS subentry (the one whose group
-    name does NOT end in '_SMR').  Returns None if no SAS entry exists.
+    def _arr(v):
+        return None if v is None else np.asarray(v, dtype=float)
 
-    For files containing only an _SMR variant, returns None — caller decides
-    whether to raise or proceed.
-    """
-    sas_entries = find_matching_groups(
-        f,
-        required_attributes={"canSAS_class": "SASentry", "NX_class": "NXsubentry"},
-        required_items={"definition": "NXcanSAS"},
-    )
-    if not sas_entries:
-        return None
+    def _txt(v):
+        if isinstance(v, bytes):
+            return v.decode("utf-8", errors="replace")
+        if isinstance(v, np.ndarray) and v.size == 1:
+            return _txt(v.flat[0])
+        return v
 
-    # Prefer entries that do not end in '_SMR'
-    desmeared = [e for e in sas_entries if not e.split("/")[-1].endswith("_SMR")]
-    if desmeared:
-        # Honour entry/@default if it points to one of the desmeared candidates
-        if "entry" in f:
-            default_name = _attr_value(f["entry"], "default", default=None)
-            if default_name:
-                preferred = f"entry/{default_name}"
-                if preferred in desmeared:
-                    return preferred
-        return desmeared[0]
-    return None
-
-
-def _read_sasdata(f, entry_path: str) -> dict:
-    """
-    Read Q / I / Idev / Qdev arrays from the sasdata group inside *entry_path*.
-
-    Honours NXcanSAS attribute conventions (signal, I_axes, uncertainties,
-    resolutions) so that non-standard array names still resolve.
-    """
-    sasdata_path = f"{entry_path}/sasdata"
-    if sasdata_path not in f:
-        # Some hand-built files have the data arrays directly under entry/
-        sasdata_path = entry_path
-    sd = f[sasdata_path]
-
-    signal = _attr_value(sd, "signal", default="I")
-    i_axes = _attr_value(sd, "I_axes", default="Q")
-
-    I = _dataset_value(f, f"{sasdata_path}/{signal}")
-    Q = _dataset_value(f, f"{sasdata_path}/{i_axes}")
-
-    # Intensity attrs (units, uncertainties pointer, instrument-specific extras)
-    int_attrs = {}
-    if f"{sasdata_path}/{signal}" in f:
-        for k, v in f[f"{sasdata_path}/{signal}"].attrs.items():
-            int_attrs[k] = v.decode("utf-8", errors="replace") if isinstance(v, bytes) else v
-
-    units_I = int_attrs.get("units")
-
-    err_key = int_attrs.get("uncertainties")
-    Idev = _dataset_value(f, f"{sasdata_path}/{err_key}") if err_key else None
-
-    # Q resolution (Qdev for desmeared, dQw + dQl for SMR)
-    q_attrs = {}
-    if f"{sasdata_path}/{i_axes}" in f:
-        for k, v in f[f"{sasdata_path}/{i_axes}"].attrs.items():
-            q_attrs[k] = v.decode("utf-8", errors="replace") if isinstance(v, bytes) else v
-    # resolutions may be a single pointer ("Qdev") or comma-separated for
-    # slit-smeared data ("dQw,dQl"): the per-point width dQw is the Qdev column;
-    # the scalar dQl is the slit length recorded in the header.
-    res_raw = q_attrs.get("resolutions")
-    res_key = res_raw.split(",")[0].strip() if res_raw else None
-    Qdev = _dataset_value(f, f"{sasdata_path}/{res_key}") if res_key else None
-    slit_length = None
-    if res_raw and "dQl" in res_raw and f"{sasdata_path}/dQl" in f:
-        try:
-            slit_length = float(np.asarray(_dataset_value(f, f"{sasdata_path}/dQl")).ravel()[0])
-        except Exception:
-            slit_length = None
-
+    slit = float(data.get("slit_length") or 0.0)
     return {
-        "Q": np.asarray(Q, dtype=float) if Q is not None else None,
-        "I": np.asarray(I, dtype=float) if I is not None else None,
-        "Idev": np.asarray(Idev, dtype=float) if Idev is not None else None,
-        "Qdev": np.asarray(Qdev, dtype=float) if Qdev is not None else None,
-        "units_I": units_I,
-        "units_Q": q_attrs.get("units"),
-        "Kfactor": int_attrs.get("Kfactor"),
-        "OmegaFactor": int_attrs.get("OmegaFactor"),
-        "blankname": int_attrs.get("blankname"),
-        "thickness": int_attrs.get("thickness"),
-        "label": int_attrs.get("label"),
-        "slit_length": slit_length,
+        "Q": _arr(data.get("Q")),
+        "I": _arr(data.get("Intensity")),
+        "Idev": _arr(data.get("Error")),
+        "Qdev": _arr(data.get("dQ")),
+        "units_I": _txt(data.get("units")),
+        "units_Q": _txt((data.get("Q_attributes") or {}).get("units")),
+        "Kfactor": _txt(data.get("Kfactor")),
+        "OmegaFactor": _txt(data.get("OmegaFactor")),
+        "blankname": _txt(data.get("blankname")),
+        "thickness": _txt(data.get("thickness")),
+        "label": _txt(data.get("label")),
+        "slit_length": slit if slit > 0 else None,
+        "source_group": data.get("data_path") or "",
     }
 
 
@@ -273,7 +235,9 @@ def _read_metadata(f, entry_path: str) -> dict:
         md["sample_title"] = _dataset_value(f, "entry/sample/title")
         md["sample_thickness"] = _dataset_value(f, "entry/sample/thickness")
     # Sub-entry title (per-sample)
-    md["sample_title"] = md.get("sample_title") or _dataset_value(f, f"{entry_path}/title")
+    if entry_path:
+        md["sample_title"] = (md.get("sample_title")
+                              or _dataset_value(f, f"{entry_path}/title"))
 
     # Instrument
     md["instrument_name"] = _dataset_value(f, "entry/instrument/name")
@@ -297,67 +261,63 @@ def _read_metadata(f, entry_path: str) -> dict:
 
 def _load_primary_data(h5_path: Path) -> dict:
     """
-    Open *h5_path*, locate the desmeared sasdata group, return a dict with
-    Q, I, dI plus header metadata.  Raises on hard failure.
+    Open *h5_path*, read its primary curve, return a dict with Q, I, Idev
+    plus header metadata.  Raises on hard failure.
 
-    Strategy
-    --------
-    1. Look for a proper NXcanSAS SASentry group.  Prefer the desmeared
-       variant (group name without ``_SMR`` suffix) when both exist.
-    2. Fall back to "simple" HDF5 layouts with Q/I/Idev under one of a
-       few well-known paths (entry1/data1, entry/data, …) — the same
-       paths that ``readSimpleHDF5`` in ``hdf5.py`` recognises.
+    The curve is chosen by the same rule every pyIrena tool uses
+    (:func:`pyirena.io.hdf5.primary_sasdata_path`): the NXcanSAS ``@default``
+    dataset, slit-smeared ``_SMR`` copies skipped.  Files with no NXcanSAS
+    group are read by :func:`pyirena.io.hdf5.readSimpleHDF5`.
+
+    When the file also holds a slit-smeared copy, it is returned under
+    ``"smeared"`` so a model fitted to smeared data can be exported beside
+    the data it was fitted to.
     """
+    from pyirena.io.hdf5 import (
+        _is_smr,
+        _read_one_sasdata,
+        primary_sasdata_path,
+        readSimpleHDF5,
+    )
+
     h5_path = Path(h5_path)
     with open_h5(h5_path, "r") as f:
-        entry_path = _pick_desmeared_entry(f)
-        if entry_path is not None:
-            sd = _read_sasdata(f, entry_path)
-            if sd["Q"] is None or sd["I"] is None:
-                raise ValueError(f"sasdata at {entry_path} missing Q or I")
+        data_path = primary_sasdata_path(f)
+        if data_path is not None:
+            if _is_smr({"path": data_path}):
+                # USAXS file with only slit-smeared data — reduction never
+                # produced a desmeared variant; treat as a data problem and
+                # skip the file silently rather than reporting an error.
+                raise _SilentSkip("only slit-smeared (_SMR) data present")
+            curve = _curve_from_reader(_read_one_sasdata(f, data_path))
+            entry_path = data_path.rsplit("/", 1)[0] if "/" in data_path else ""
             md = _read_metadata(f, entry_path)
-            md["source_group"] = entry_path
-            return {**sd, **md}
+            smeared = None
+            if curve["slit_length"] is None:
+                smr_path = primary_sasdata_path(f, prefer_slit_smeared=True)
+                if smr_path is not None and smr_path != data_path:
+                    smeared = _curve_from_reader(_read_one_sasdata(f, smr_path))
+                    if smeared["slit_length"] is None:
+                        smeared = None
+            return {**curve, **md, "smeared": smeared}
+        instrument_root = _attr_value(f, "instrument", default=None)
+        file_time = _attr_value(f, "file_time", default=None)
 
-        # No NXcanSAS group — check if only an _SMR variant is present
-        sas_entries = find_matching_groups(
-            f,
-            required_attributes={"canSAS_class": "SASentry", "NX_class": "NXsubentry"},
-            required_items={"definition": "NXcanSAS"},
-        )
-        if sas_entries:
-            # USAXS file with only slit-smeared data — this means reduction
-            # never produced a desmeared variant; treat as a data problem and
-            # skip the file silently rather than reporting an error.
-            raise _SilentSkip("only slit-smeared (_SMR) data present")
-
-        # Fallback: simple HDF5 layouts (entry1/data1/Q,I,Idev etc.)
-        for base in ("entry1/data1", "entry/data", "data", ""):
-            q_path = f"{base}/Q".strip("/")
-            i_path = f"{base}/I".strip("/")
-            if q_path in f and i_path in f:
-                Q  = np.asarray(f[q_path][()], dtype=float)
-                I  = np.asarray(f[i_path][()], dtype=float)
-                dI = None
-                for err_name in ("Idev", "Error", "error", "I_error"):
-                    p = f"{base}/{err_name}".strip("/")
-                    if p in f:
-                        dI = np.asarray(f[p][()], dtype=float)
-                        break
-                return {
-                    "Q": Q, "I": I, "Idev": dI, "Qdev": None,
-                    "units_I": None, "units_Q": None,
-                    "Kfactor": None, "OmegaFactor": None,
-                    "blankname": None, "thickness": None, "label": None,
-                    "sample_name": None, "sample_title": None,
-                    "sample_thickness": None, "instrument_name": None,
-                    "instrument_root": _attr_value(f, "instrument", default=None),
-                    "wavelength_A": None, "energy_keV": None,
-                    "file_time": _attr_value(f, "file_time", default=None),
-                    "source_group": (base or "/"),
-                }
-
+    # Fallback: simple HDF5 layouts (entry1/data1/Q,I,Idev etc.)
+    data = readSimpleHDF5(str(h5_path.parent), h5_path.name)
+    if data is None:
         raise ValueError("No NXcanSAS entry found")
+    curve = _curve_from_reader(data)
+    curve["source_group"] = "/"
+    return {
+        **curve,
+        "sample_name": None, "sample_title": None,
+        "sample_thickness": None, "instrument_name": None,
+        "instrument_root": instrument_root,
+        "wavelength_A": None, "energy_keV": None,
+        "file_time": file_time,
+        "smeared": None,
+    }
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -668,50 +628,115 @@ def _hdr_waxs(wp: dict) -> list:
 # _sdSD), and Modeling produces _modQI plus per-population _modPN files.
 # ──────────────────────────────────────────────────────────────────────────────
 
-def _qidi(Q, I_model, I_data, dI, primary):
-    """Fill missing I_data / dI from primary by log-log resampling."""
-    if I_data is None:
-        I_data = _resample_I(primary, Q)
-    if dI is None:
-        dI = _resample_dI(primary, Q)
+def _fit_slit_length(res: dict) -> float:
+    """Slit length the fit used (1/Å), 0.0 for a pinhole fit."""
+    if not res.get("data_is_slit_smeared"):
+        return 0.0
+    try:
+        slit = float(res.get("slit_length") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return slit if slit > 0 else 0.0
+
+
+def _same_q(q_target, q_src) -> bool:
+    """True when every model Q is (to 1e-9 relative) one of the data Q."""
+    qt = np.asarray(q_target, dtype=float)
+    qs = np.sort(np.asarray(q_src, dtype=float))
+    if qt.size == 0 or qs.size == 0:
+        return False
+    i = np.clip(np.searchsorted(qs, qt), 0, qs.size - 1)
+    j = np.clip(i - 1, 0, qs.size - 1)
+    near = np.minimum(np.abs(qs[i] - qt), np.abs(qs[j] - qt))
+    return bool(np.all(near <= 1e-9 * np.abs(qt)))
+
+
+def _qidi(res: dict, Q, I_model, I_data, dI, primary):
+    """Pick the data columns that sit beside a model curve.
+
+    Data stored with the fit (``I_data``/``dI``) are the data the fit used and
+    are written as they are.  Otherwise the data come from the file — the
+    slit-smeared curve when the fit was slit smeared, the primary (desmeared)
+    curve when it was not — resampled onto the model Q.  A smeared fit whose
+    file has no smeared curve gets empty data columns rather than the
+    desmeared data, which would not be what was fitted.
+
+    Returns ``(Q, I_model, I_data, dI, header_lines)``; the header lines say
+    which data are in the columns, the slit length, and whether they were
+    interpolated.
+    """
+    lines: list[str] = []
+    slit = _fit_slit_length(res)
+    if slit > 0:
+        lines.append(f"# Model = slit smeared   slit_length 1/A = "
+                     f"{_format_scalar_for_header(slit)}")
+
+    source = primary
+    if slit > 0 and not primary.get("slit_length"):
+        source = primary.get("smeared")
+
+    def _describe(src):
+        group = _ascii_safe(src.get("source_group", "")) or "file data"
+        kind = "slit-smeared" if src.get("slit_length") else "desmeared/pinhole"
+        how = ("at the model Q" if _same_q(Q, src["Q"])
+               else "interpolated log-log onto the model Q")
+        return f"{group} ({kind}), {how}"
+
+    if I_data is not None:
+        lines.append("# I_data, dI = data stored with the fit"
+                     + ("  (slit smeared)" if slit > 0 else ""))
+        if dI is None and source is not None and Q is not None:
+            dI = _resample_dI(source, Q)
+            if dI is not None:
+                lines.append(f"# dI from {_describe(source)}")
+    elif Q is not None:
+        if source is None:
+            lines.append("# I_data, dI left empty: the fit used slit-smeared data and "
+                         "this file has no slit-smeared curve")
+        else:
+            I_data = _resample_I(source, Q)
+            if dI is None:
+                dI = _resample_dI(source, Q)
+            lines.append(f"# I_data, dI = {_describe(source)}")
+
     if Q is not None:
         if I_data is None:
             I_data = np.full_like(np.asarray(Q, dtype=float), np.nan)
         if dI is None:
             dI = np.full_like(np.asarray(Q, dtype=float), np.nan)
-    return Q, I_model, I_data, dI
+    return Q, I_model, I_data, dI, lines
 
 
 def _build_files_unif(uf: dict, primary: dict) -> list:
-    Q, I_model, I_data, dI = _qidi(
-        uf.get("Q"), uf.get("intensity_model"),
+    Q, I_model, I_data, dI, data_lines = _qidi(
+        uf, uf.get("Q"), uf.get("intensity_model"),
         uf.get("intensity_data"), uf.get("intensity_error"), primary,
     )
     if Q is None or I_model is None:
         return []
-    return [("unif", _hdr_unif(uf), "Q  I_model  I_data  dI",
+    return [("unif", data_lines + _hdr_unif(uf), "Q  I_model  I_data  dI",
              [Q, I_model, I_data, dI])]
 
 
 def _build_files_simp(sf: dict, primary: dict) -> list:
-    Q, I_model, I_data, dI = _qidi(
-        sf.get("Q"), sf.get("I_model"),
+    Q, I_model, I_data, dI, data_lines = _qidi(
+        sf, sf.get("Q"), sf.get("I_model"),
         sf.get("intensity_data"), sf.get("intensity_error"), primary,
     )
     if Q is None or I_model is None:
         return []
-    return [("simp", _hdr_simp(sf), "Q  I_model  I_data  dI",
+    return [("simp", data_lines + _hdr_simp(sf), "Q  I_model  I_data  dI",
              [Q, I_model, I_data, dI])]
 
 
 def _build_files_waxs(wp: dict, primary: dict) -> list:
-    Q, I_model, I_data, dI = _qidi(
-        wp.get("Q"), wp.get("I_fit"),
+    Q, I_model, I_data, dI, data_lines = _qidi(
+        wp, wp.get("Q"), wp.get("I_fit"),
         wp.get("intensity_data"), wp.get("intensity_error"), primary,
     )
     if Q is None or I_model is None:
         return []
-    return [("waxs", _hdr_waxs(wp), "Q  I_model  I_data  dI",
+    return [("waxs", data_lines + _hdr_waxs(wp), "Q  I_model  I_data  dI",
              [Q, I_model, I_data, dI])]
 
 
@@ -725,12 +750,12 @@ def _build_files_sd(sz: dict, primary: dict) -> list:
     """
     files = []
 
-    Q, I_model, I_data, dI = _qidi(
-        sz.get("Q"), sz.get("intensity_model"),
+    Q, I_model, I_data, dI, data_lines = _qidi(
+        sz, sz.get("Q"), sz.get("intensity_model"),
         sz.get("intensity_data"), sz.get("intensity_error"), primary,
     )
     if Q is not None and I_model is not None:
-        files.append(("sdQI", _hdr_sd(sz), "Q  I_model  I_data  dI",
+        files.append(("sdQI", data_lines + _hdr_sd(sz), "Q  I_model  I_data  dI",
                       [Q, I_model, I_data, dI]))
 
     r  = sz.get("r_grid")
@@ -767,8 +792,8 @@ def _build_files_mod(mod: dict, primary: dict) -> list:
     Q = mod.get("model_q")
     I_model_total = mod.get("model_I")
     if Q is not None and I_model_total is not None:
-        Q1, Im, Id, dI1 = _qidi(Q, I_model_total, None, None, primary)
-        files.append(("modQI", _hdr_mod(mod), "Q  I_model  I_data  dI",
+        Q1, Im, Id, dI1, data_lines = _qidi(mod, Q, I_model_total, None, None, primary)
+        files.append(("modQI", data_lines + _hdr_mod(mod), "Q  I_model  I_data  dI",
                       [Q1, Im, Id, dI1]))
 
     pops = mod.get("populations", []) or []
@@ -955,17 +980,32 @@ _BUILD_DISPATCH = {
 
 def _write_dat(path: Path, columns: list, header_lines: list,
                delimiter: str, precision: int) -> None:
-    """Write a .dat file with given header (already prefixed with '# ') and columns."""
+    """Write a .dat file with given header (already prefixed with '# ') and columns.
+
+    Written to a temporary file in the same folder and renamed into place, so
+    a failure part-way leaves no half-written file (and an existing file of
+    the same name untouched).
+    """
     n_rows = len(columns[0])
     n_cols = len(columns)
     sep = delimiter
-    with open(path, "w", encoding="ascii", newline="\n") as fh:
-        for line in header_lines:
-            fh.write(line + "\n")
-        for r in range(n_rows):
-            row_strs = [_format_value(columns[c][r], precision, delimiter)
-                        for c in range(n_cols)]
-            fh.write(sep.join(row_strs) + "\n")
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii", errors="replace", newline="\n") as fh:
+            for line in header_lines:
+                fh.write(_ascii_safe(line) + "\n")
+            for r in range(n_rows):
+                row_strs = [_format_value(columns[c][r], precision, delimiter)
+                            for c in range(n_cols)]
+                fh.write(sep.join(row_strs) + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 # ──────────────────────────────────────────────────────────────────────────────
