@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-from pyirena.batch._common import _load_config, _load_data
+from pyirena.batch._common import _load_config, _load_data, _result_file
 
 # ===========================================================================
 # SAXS Morph (headless)
@@ -56,12 +56,14 @@ def fit_saxs_morph(
     Parameters
     ----------
     data_file : str or Path
-        NXcanSAS HDF5 (.h5/.hdf5/.nxs) or .dat/.txt SAS data.
+        NXcanSAS HDF5 or .dat/.txt/.csv SAS data (text is converted to an
+        NXcanSAS sibling and the result saved there).
     config_file : str or Path
         pyIrena JSON config containing a ``'saxs_morph'`` block
         (e.g. produced by Export Parameters in the GUI).
     save_to_nexus : bool
-        Save voxelgram + params into the HDF5 file (HDF5 only).
+        Save voxelgram + params into the HDF5 file the data were read from
+        (the NXcanSAS sibling for text input); returned as ``'output_file'``.
 
     Returns
     -------
@@ -172,12 +174,15 @@ def fit_saxs_morph(
 
     # --- Save ---
     out_path = None
-    if save_to_nexus and data_file.suffix.lower() in ('.h5', '.hdf5', '.nxs'):
+    # Into the file the data came from (the NXcanSAS sibling for text input),
+    # not gated on the caller's extension, which skipped .dat and .hdf input.
+    if save_to_nexus:
+        target = _result_file(data)
         try:
             # Embed the config section as the setup state, so the panel's
             # "Load Setup from File…" restores a batch-produced result too.
-            save_saxs_morph_results(data_file, result, setup_state=dict(sm_cfg))
-            out_path = data_file
+            save_saxs_morph_results(target, result, setup_state=dict(sm_cfg))
+            out_path = target
         except Exception:
             log.error(f"[pyirena.batch.fit_saxs_morph] Save error:\n"
                   f"{traceback.format_exc()}")

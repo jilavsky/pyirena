@@ -30,7 +30,17 @@ is no need to write configuration code by hand.
 
 ## Quick start
 
-**Note on text-file Q units:** `.dat`/`.txt` inputs are assumed to be in 1/Å
+**Where results go.** Every fitting function writes into the file the data were
+read from: the HDF5 file itself, or for text input (`.dat`, `.txt`, `.csv`) the
+converted NXcanSAS sibling (`<name>.h5` or `<name>_NX.h5`). Each returns that
+path as `output_file` (None when nothing was written: `save_to_nexus=False`, a
+failed fit, or a save error, which is logged). Any extension other than the
+three text ones is handed to the HDF5 reader, so `.nxs`, `.nx` and `.hdf` work
+too. (Up to 1.3.1 Simple Fits, WAXS, Modeling and SAXS Morph checked the
+caller's extension instead, so text input — and some HDF5 extensions —
+reported success and saved nothing.)
+
+**Note on text-file Q units:** `.dat`/`.txt`/`.csv` inputs are assumed to be in 1/Å
 unless the Data Selector's *Configure → Text File Options → Q unit in text
 files* setting says otherwise — every batch function converts Q (and dQ) to
 1/Å per that same setting before fitting, so a script and the GUI behave
@@ -141,8 +151,13 @@ be replayed from wherever you happen to be holding it:
 | `{"ok": …, "tool": …, "config": {…}, "fit_q_range": …, "data": …}` | every `export_results()` reply over MCP and the ZMQ service |
 | `{"tool": …, "model": {…}}` | the minimal form, for a caller assembling one by hand |
 
-A bare tool section works too, when you name the tool. So this round trip
-holds:
+A bare tool section works too, when you name the tool — in `analyze()`.
+The batch functions read a config *file*, and every one of the four wrappers
+above is accepted there, including an `export_results()` reply saved as JSON
+(up to 1.3.1 batch refused it for lacking the `_pyirena_config` header). A
+file holding only a bare section is refused by batch, because any JSON object
+would otherwise be fitted as an all-defaults model. `fit_pyirena` runs the one
+tool a single-tool wrapper names. So this round trip holds:
 
 ```python
 from pyirena.api.control import analyze, export_results
@@ -373,11 +388,13 @@ result = fit_unified(
 
 ### What it does, step by step
 
-1. **Loads the config file** — validates the `_pyirena_config` header and reads
-   the `unified_fit` section.
+1. **Loads the config file** — any of the four wrappers (see
+   [Four envelopes, one reader](#four-envelopes-one-reader)) — and reads the
+   `unified_fit` settings.
 2. **Loads data** — detects format by file extension:
-   - `.dat` / `.txt` → column-delimited text (Q, Intensity, Error)
-   - `.h5` / `.hdf5` → NXcanSAS HDF5 via `readGenericNXcanSAS`
+   - `.dat` / `.txt` / `.csv` → column-delimited text (Q, Intensity, Error),
+     converted to an NXcanSAS sibling first
+   - anything else → NXcanSAS HDF5 via `readGenericNXcanSAS`
 3. **Applies Q range** — masks data to `[cursor_left, cursor_right]` from config.
    If either cursor is absent, the full Q range is used.
 4. **Builds `UnifiedFitModel`** — constructs `UnifiedLevel` objects from config
@@ -473,8 +490,13 @@ result = fit_simple(
 
 ### What it does
 
-Fits a single analytical model to one SAS file and, for NXcanSAS HDF5 inputs,
-saves the results to `entry/simple_fit_results`.  The `config` argument accepts
+Fits a single analytical model to one SAS file and saves the results to
+`entry/simple_fit_results` of the file the data were read from (the NXcanSAS
+sibling for text input). `load_slit_smeared=True` (or the config key
+`"load_slit_smeared"`) loads the file's slit-smeared copy and fits it with a
+smeared model, as Unified, Size Distribution and Modeling do; up to 1.3.1
+`fit_simple_from_config` dropped the key and fitted the desmeared copy as
+pinhole.  The `config` argument accepts
 either a `SimpleFitModel` instance or a plain dict:
 
 ```python
@@ -521,7 +543,7 @@ Use `from pyirena import MODEL_NAMES` for the full list at runtime.
 ### Returns
 
 `dict` with keys `success`, `model`, `params`, `params_std`, `I_model`, `q`,
-`residuals`, `chi2`, `reduced_chi2`, `dof`, `derived`.  On failure: `success=False`
+`residuals`, `chi2`, `reduced_chi2`, `dof`, `derived`, `output_file`.  On failure: `success=False`
 and `error` message.  Returns `None` only if the data file cannot be loaded.
 
 ---
@@ -545,10 +567,10 @@ background, and (if `save_to_nexus=True`) writes results back to the HDF5 file.
 
 ### What it does, step by step
 
-1. **Loads the config file** — reads `'waxs_peakfit'` section; validates the
-   `_pyirena_config` header.
-2. **Loads data** — same format detection as `fit_unified` (`.h5`/`.hdf5` via
-   NXcanSAS, `.dat`/`.txt` via text reader).
+1. **Loads the config file** — reads the `'waxs_peakfit'` settings from any of
+   the four wrappers.
+2. **Loads data** — same format detection as `fit_unified` (`.dat`/`.txt`/`.csv`
+   via the text reader into an NXcanSAS sibling, anything else as HDF5).
 3. **Applies Q range** — masks data to `[q_min, q_max]` stored in the config
    (set by the GUI cursors at Export time).
 4. **Auto-finds peaks** *(if config has `peak_find` section and no explicit
@@ -557,7 +579,8 @@ background, and (if `save_to_nexus=True`) writes results back to the HDF5 file.
    shapes and background polynomial specified in the config; bounds are applied
    unless `no_limits=true`.
 6. **Saves results** *(if `save_to_nexus=True`)* — writes
-   `entry/waxs_peakfit_results` (NXprocess group) to the HDF5 file, including
+   `entry/waxs_peakfit_results` (NXprocess group) to the HDF5 file the data
+   were read from (the NXcanSAS sibling for text input), including
    per-peak parameter arrays, fit curve, background curve, and residuals.
 7. **Returns** a result dict (see below).
 
@@ -591,6 +614,7 @@ background, and (if `save_to_nexus=True`) writes results back to the HDF5 file.
 | `residuals` | ndarray | Normalized residuals `(I − fit) / σ` |
 | `bg_params` | dict | Fitted background coefficients with uncertainties |
 | `peaks` | list | Per-peak dicts: `shape`, `Q0`, `A`, `FWHM`, (`eta`) each with `value` and `std` |
+| `output_file` | Path or None | HDF5 file the result was written to; None when nothing was written |
 
 Returns `None` only on fatal pre-fit errors (file not found, data unreadable).
 
@@ -657,11 +681,11 @@ result = fit_modeling(
 
 ### What it does, step by step
 
-1. **Loads the config file** — validates the `_pyirena_config` header and reads
+1. **Loads the config file** — reads
    the `modeling` section (written by the **Modeling** GUI panel's **Export Parameters**
    button).
-2. **Loads data** — same format detection as `fit_unified` (`.h5`/`.hdf5` via
-   NXcanSAS, `.dat`/`.txt` via text reader).
+2. **Loads data** — same format detection as `fit_unified` (`.dat`/`.txt`/`.csv`
+   via the text reader into an NXcanSAS sibling, anything else as HDF5).
 3. **Builds populations** — deserializes each population dict from the config into
    the appropriate dataclass based on the `pop_type` field.
 4. **Runs the fit** — `ModelingEngine.fit()` using `scipy.optimize.least_squares`
@@ -802,11 +826,11 @@ and a description of all GUI controls.
 
 ### What it does, step by step
 
-1. **Loads the config file** — validates the `_pyirena_config` header and reads
+1. **Loads the config file** — reads
    the `saxs_morph` section (written by the **SAXS Morph** panel's **Export
    Parameters** button).
-2. **Loads data** — same format detection as `fit_unified` (`.h5`/`.hdf5` via
-   NXcanSAS, `.dat`/`.txt` via text reader).
+2. **Loads data** — same format detection as `fit_unified` (`.dat`/`.txt`/`.csv`
+   via the text reader into an NXcanSAS sibling, anything else as HDF5).
 3. **Applies Q range** — masks data to `[q_min, q_max]` from config.
 4. **Pre-fits background** *(if windows are configured)*:
    - **Power-law pre-fit** over `[power_law_q_min, power_law_q_max]` → resolves
@@ -1422,7 +1446,9 @@ results = fit_pyirena(
 ### What it does
 
 Reads the config file, discovers which tool sections are present, and dispatches
-to the appropriate fitting function for each.  Recognised tool sections:
+to the appropriate fitting function for each. A single-tool wrapper without a
+named section (an `export_results()` reply, or the `_pyirena_config` attribute
+of a results group) runs the tool it names.  Recognised tool sections:
 
 | Config key | Function called |
 |------------|----------------|

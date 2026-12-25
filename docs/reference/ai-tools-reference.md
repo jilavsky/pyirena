@@ -1453,7 +1453,11 @@ fit and change the answer.  `tool` (`unified_fit`, `sizes`, `simple_fits`,
 one tool section.  `n_mc_runs > 0` asks for Monte-Carlo uncertainties (see
 **Parameter uncertainties**); they come back in the `uncertainty` block with
 the number of refits that succeeded. WAXS Peak Fit ignores it (its covariance
-σ are always reported) and says so in `analyze.notes`.
+σ are always reported) and says so in `analyze.notes`. A WAXS config with no
+peaks inside the fitted range and a `peak_find` block has its peaks found
+first, exactly as batch does. A config setting the tool's fit function does
+not take is listed in `analyze.notes`; an exception inside the fit comes back
+as a `FIT_EXCEPTION` error and the fit is not rerun with defaults.
 
 For exploring a fit step by step, use `open_dataset_from_data` and the
 per-tool tools instead.

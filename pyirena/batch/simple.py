@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-from pyirena.batch._common import _load_config, _load_data
+from pyirena.batch._common import _load_config, _load_data, _result_file
 
 # ---------------------------------------------------------------------------
 # fit_simple — headless Simple Fits API
@@ -37,6 +37,7 @@ def fit_simple(
     setup_state: Optional[Dict] = None,
     save_to_nexus: bool = True,
     no_limits: bool = False,
+    load_slit_smeared: Optional[bool] = None,
 ) -> Optional[Dict]:
     """
     Fit a single analytical model to one SAS file and save the result.
@@ -44,7 +45,8 @@ def fit_simple(
     Parameters
     ----------
     data_file : str or Path
-        Path to a text (.dat/.txt) or NXcanSAS HDF5 (.h5/.hdf5) file.
+        Path to a text (.dat/.txt/.csv) or NXcanSAS HDF5 file.  Text input is
+        converted to an NXcanSAS sibling and the result is saved there.
     config : dict or SimpleFitModel
         Model configuration.  If a dict, must have key ``'model'`` (model
         name string) and optionally ``'params'``, ``'limits'``,
@@ -67,12 +69,20 @@ def fit_simple(
         excluded.  None means use all data.
     verbose : bool
         If True, print progress messages to stdout.
+    load_slit_smeared : bool or None
+        Load the file's slit-smeared (``_SMR``) dataset — the config key
+        ``"load_slit_smeared"``, read the same way by every tool. None means
+        "use the config dict's key" (False when absent). Which dataset to
+        load is its own setting: a model with slit smearing switched on at a
+        typed-in slit length fits whatever curve is loaded.
 
     Returns
     -------
     dict or None
-        Fit result dict (same structure as ``SimpleFitModel.fit()``), with
-        the result also saved to the HDF5 file.  Returns None on failure.
+        Fit result dict (same structure as ``SimpleFitModel.fit()``), plus
+        ``'output_file'`` — the HDF5 file the result was written to, or None
+        when nothing was written (``save_to_nexus=False`` or a save error,
+        which is logged).  Returns None on failure.
     """
     _ensure_console()
     from pyirena.core.simple_fits import SimpleFitModel
@@ -94,12 +104,14 @@ def fit_simple(
         return None
 
     # ── Load data ────────────────────────────────────────────────────────────
-    # "load_slit_smeared" (config dict key, or model attr) picks the file's _SMR
-    # dataset; smearing is then auto-enabled at the file-derived slit length.
-    load_slit_smeared = bool(
-        (config.get('load_slit_smeared') if isinstance(config, dict) else False)
-        or getattr(model, 'use_slit_smearing', False)
-    )
+    # "load_slit_smeared" picks the file's _SMR dataset, exactly as Unified,
+    # Sizes and Modeling read it; smearing is then auto-enabled at the
+    # file-derived slit length. It used to be read only from a config *dict*,
+    # so fit_simple_from_config (which passes a built model) never saw it and
+    # fitted the desmeared copy as pinhole.
+    if load_slit_smeared is None:
+        load_slit_smeared = bool(
+            config.get('load_slit_smeared', False) if isinstance(config, dict) else False)
     data = _load_data(data_file, load_slit_smeared=load_slit_smeared)
     if data is None:
         return None
@@ -147,6 +159,9 @@ def fit_simple(
     if not result.get('success'):
         msg = result.get('error', 'Unknown error')
         log.error(f"[pyirena.batch.fit_simple] Fit failed: {msg}")
+        result['output_file'] = None
+        if save_to_nexus:
+            log.warning("[pyirena.batch.fit_simple] fit failed; nothing written.")
         return result
 
     if verbose:
@@ -169,25 +184,31 @@ def fit_simple(
         else:
             log.error(f"[pyirena.batch] MC uncertainty not computed: {run.mc['reason']}.")
 
-    # ── Save to HDF5 (only for NXcanSAS files) ───────────────────────────────
+    # ── Save to HDF5 ─────────────────────────────────────────────────────────
     # save_to_nexus=False must actually mean it: this writes into the file it
     # was handed, so a caller that asked not to — a test, a read-only sweep
     # over someone's data — must not find their file modified afterwards.
-    ext = data_file.suffix.lower()
-    if save_to_nexus and ext in ('.h5', '.hdf5', '.hdf', '.nx'):
+    # The result goes to the file the data were read from (the NXcanSAS
+    # sibling for text input), as Unified, Sizes and Carbon do; testing the
+    # caller's extension here skipped .dat/.nxs input while reporting success.
+    result['output_file'] = None
+    if save_to_nexus:
+        out_path = _result_file(data)
         try:
             save_simple_fit_results(
-                filepath=data_file,
+                filepath=out_path,
                 result=result,
                 model_obj=model,
                 intensity_data=run.data.intensity,
                 intensity_error=run.data.error,
                 setup_state=setup_state,
             )
+            result['output_file'] = out_path
             if verbose:
-                log.info(f"[pyirena.batch] Results saved to '{data_file.name}'")
+                log.info(f"[pyirena.batch] Results saved to '{out_path.name}'")
         except Exception as exc:
-            log.error(f"[pyirena.batch.fit_simple] Could not save results: {exc}")
+            log.error(f"[pyirena.batch.fit_simple] Could not save results to "
+                      f"'{out_path}': {exc}")
 
     return result
 
@@ -209,14 +230,15 @@ def fit_simple_from_config(
     Parameters
     ----------
     data_file : str or Path
-        Path to SAS data file (.h5/.hdf5 NXcanSAS, or .dat/.txt text).
+        Path to SAS data file (NXcanSAS HDF5, or .dat/.txt/.csv text).
     config_file : str or Path
         Path to a pyIrena JSON configuration file containing a
         ``'simple_fits'`` section (created by "Export Parameters" in the
-        Simple Fits GUI panel).
+        Simple Fits GUI panel), or any other wrapper the shared reader
+        accepts (an ``export_results()`` reply saved as JSON, …).
     save_to_nexus : bool, optional
-        If True (default), save fit results into the HDF5 file.
-        Only HDF5 files are written; text-file results are not saved.
+        If True (default), save fit results into the HDF5 file — the
+        NXcanSAS sibling for text input.
     with_uncertainty : bool, optional
         If True, run Monte Carlo uncertainty estimation.  Default False.
     n_mc_runs : int, optional
@@ -241,7 +263,7 @@ def fit_simple_from_config(
     # fit_q_range and held parameters, and no_limits (ignored here before).
     from pyirena.core.tool_config import ConfigError, build_setup, unwrap_config
     try:
-        _, sf_cfg, _ = unwrap_config(config, 'simple_fits')
+        _, sf_cfg, _ = unwrap_config(config, 'simple_fits', allow_bare=False)
         setup = build_setup(config, 'simple_fits')
     except ConfigError as exc:
         log.info(f"[pyirena.batch.fit_simple_from_config] {exc}")
@@ -262,6 +284,7 @@ def fit_simple_from_config(
         setup_state=sf_cfg,
         save_to_nexus=save_to_nexus,
         no_limits=bool(sf_cfg.get('no_limits', False)),
+        load_slit_smeared=setup.load_slit_smeared,
     )
 
     if result is None:

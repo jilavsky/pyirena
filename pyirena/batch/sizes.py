@@ -127,7 +127,7 @@ def fit_sizes(
         config = _load_config(config_file)
         if config is None:
             return None
-        _, sizes_state, _ = unwrap_config(config, 'sizes')
+        _, sizes_state, _ = unwrap_config(config, 'sizes', allow_bare=False)
     except ConfigError as exc:
         log.info(f"[pyirena.batch] Config file '{config_file}': {exc}")
         return None

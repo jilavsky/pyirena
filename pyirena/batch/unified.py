@@ -244,7 +244,7 @@ def fit_unified(
         config = _load_config(config_file)
         if config is None:
             return None
-        _, unified_state, _ = unwrap_config(config, 'unified_fit')
+        _, unified_state, _ = unwrap_config(config, 'unified_fit', allow_bare=False)
     except ConfigError as exc:
         log.info(f"[pyirena.batch] Config file '{config_file}': {exc}")
         return None

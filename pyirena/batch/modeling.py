@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-from pyirena.batch._common import _load_config, _load_data
+from pyirena.batch._common import _load_config, _load_data, _result_file
 
 # ---------------------------------------------------------------------------
 # fit_modeling — headless Modeling (parametric size distribution) API
@@ -45,13 +45,15 @@ def fit_modeling(
     Parameters
     ----------
     data_file : str or Path
-        Path to SAS data file (.h5/.hdf5 NXcanSAS, or .dat/.txt text).
+        Path to SAS data file (NXcanSAS HDF5, or .dat/.txt/.csv text; text is
+        converted to an NXcanSAS sibling and the result saved there).
     config_file : str or Path
         Path to a pyIrena JSON configuration file containing a ``'modeling'``
         section (created by "Export Parameters" in the Modeling GUI panel).
     save_to_nexus : bool, optional
-        If True (default), save fit results into the HDF5 file.
-        Text-file inputs are not saved.
+        If True (default), save fit results into the HDF5 file the data were
+        read from (the NXcanSAS sibling for text input); returned as
+        ``'output_file'``.
     with_uncertainty : bool, optional
         If True, run Monte Carlo uncertainty estimation after the main fit.
         Default False.
@@ -99,7 +101,7 @@ def fit_modeling(
         config = _load_config(config_file)
         if config is None:
             return None
-        _, mod_cfg, _ = unwrap_config(config, 'modeling')
+        _, mod_cfg, _ = unwrap_config(config, 'modeling', allow_bare=False)
     except ConfigError as exc:
         log.info(f"[pyirena.batch.fit_modeling] {exc}")
         return {'success': False, 'message': str(exc)}
@@ -181,7 +183,10 @@ def fit_modeling(
     if save_to_nexus and not fit_result.success:
         log.warning("[pyirena.batch.fit_modeling] fit did not produce a finite χ²; "
                     "nothing written to the file.")
-    elif save_to_nexus and data_file.suffix.lower() in ('.h5', '.hdf5', '.nxs'):
+    elif save_to_nexus:
+        # Into the file the data came from (the NXcanSAS sibling for text
+        # input). An extension test on data_file used to skip .dat and .hdf
+        # input while the call still reported success.
         try:
             # Robust fit-quality metrics over the fitted Q range.
             fq_metrics = None
@@ -200,9 +205,10 @@ def fit_modeling(
             # The fitted setup (values the fit ended at, the range and
             # options it ran with), not the input section, so Load Setup and
             # a replay start from the result.
-            save_modeling_results(data_file, fit_result, fit_quality=fq_metrics,
+            target = _result_file(data)
+            save_modeling_results(target, fit_result, fit_quality=fq_metrics,
                                   setup_state=fit_result.config.to_dict())
-            out_path = data_file
+            out_path = target
         except Exception:
             log.error(f"[pyirena.batch.fit_modeling] Save error:\n{traceback.format_exc()}")
 
