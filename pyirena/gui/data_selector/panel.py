@@ -2573,11 +2573,14 @@ class DataSelectorPanel(QWidget):
         try:
             self.status_label.setText(f"Importing {pxp_path.name}…")
             QApplication.processEvents()
+            from pyirena.state.state_manager import text_import_settings
             result = igor_to_nexus(
                 igor_file=str(pxp_path),
                 output_folder=opts['output_folder'],
                 techniques=opts['techniques'],
                 overwrite=opts['overwrite'],
+                error_fraction=text_import_settings(
+                    self.state_manager)['error_fraction'],
             )
         except Exception as exc:
             QMessageBox.critical(
@@ -2607,6 +2610,19 @@ class DataSelectorPanel(QWidget):
             msg_lines.append(
                 f"Note: {result['n_unparseable_records']} wave record(s) in the "
                 f"pxp could not be parsed (skipped)."
+            )
+
+        noted = [fr for fr in result['files'] if fr['status'] == 'ok' and fr.get('message')]
+        n_generated = sum(1 for fr in noted if 'No error wave' in fr['message'])
+        if n_generated:
+            msg_lines.append(
+                f"Note: {n_generated} folder(s) had no error wave; their "
+                f"uncertainties were generated (Configure → Text File Options)."
+            )
+        if len(noted) > n_generated:
+            msg_lines.append(
+                f"Note: {len(noted) - n_generated} file(s) had points dropped or "
+                f"uncertainties repaired; each file's notes say how many."
             )
 
         # Per-technique tally

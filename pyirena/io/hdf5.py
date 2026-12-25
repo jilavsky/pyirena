@@ -4,6 +4,7 @@
 """
 import logging
 import os
+import re
 
 import h5py
 import numpy as np
@@ -120,14 +121,210 @@ def _read_text_lines(filepath):
             return f.readlines()
 
 
+# Lines starting with one of these are comments wherever they appear.
+_COMMENT_STARTS = ('#', '!', '%')
+
+# Fortran double-precision exponent: 1.0D-03, 2.5d+1.
+_FORTRAN_EXP = re.compile(r'(?<=[0-9.])[dD](?=[+-]?[0-9])')
+
+# How the columns of a data line may be separated. Tried in this order; on a
+# tie (same size of data block) the earlier one wins, so ordinary files read
+# exactly as before. In the decimal-comma variants a token containing '.' is
+# not a number, and they come last, so "1,5" stays a comma-separated pair
+# unless the file can only be read with decimal commas.
+_TEXT_LAYOUTS = (
+    ('whitespace', None, False),
+    ('comma', ',', False),
+    ('semicolon', ';', False),
+    ('whitespace, decimal comma', None, True),
+    ('semicolon, decimal comma', ';', True),
+)
+
+
+def _parse_text_number(token, decimal_comma):
+    """Float value of one column token, or None if it is not a number."""
+    token = token.strip()
+    if not token:
+        return None
+    if decimal_comma:
+        if '.' in token:
+            return None
+        token = token.replace(',', '.')
+    token = _FORTRAN_EXP.sub('e', token)
+    try:
+        return float(token)
+    except ValueError:
+        return None
+
+
+def _parse_text_row(line, delimiter, decimal_comma):
+    """Numbers on one line, or None when the line is not all numbers."""
+    tokens = line.split(delimiter)
+    if delimiter is not None:
+        # One trailing delimiter ("0.01,10,1,") is common; drop empty tails.
+        while tokens and not tokens[-1].strip():
+            tokens.pop()
+    if not tokens:
+        return None
+    values = []
+    for tok in tokens:
+        v = _parse_text_number(tok, decimal_comma)
+        if v is None:
+            return None
+        values.append(v)
+    return values
+
+
+def _strip_text_line(line):
+    """The line without inline '#' comments and surrounding space; '' when
+    the line is blank or a comment line."""
+    line = line.strip()
+    if not line or line.startswith(_COMMENT_STARTS):
+        return ''
+    if '#' in line:
+        line = line.split('#', 1)[0].strip()
+    return line
+
+
+def _numeric_in_any_layout(line):
+    """True when *line* reads as numbers in any of the accepted layouts."""
+    return any(_parse_text_row(line, d, dc) is not None for _, d, dc in _TEXT_LAYOUTS)
+
+
+def _longest_numeric_block(content, delimiter, decimal_comma):
+    """Longest run of consecutive lines that are all numbers with the same
+    number of columns (at least two). Returns (length, start, n_columns)."""
+    best = (0, -1, 0)
+    run_len = run_start = run_cols = 0
+    for idx, line in content:
+        row = _parse_text_row(line, delimiter, decimal_comma)
+        n = len(row) if row is not None else 0
+        if n >= 2 and n == run_cols:
+            run_len += 1
+        elif n >= 2:
+            run_len, run_start, run_cols = 1, idx, n
+        else:
+            run_len = run_cols = 0
+        if run_len > best[0]:
+            best = (run_len, run_start, run_cols)
+    return best
+
+
+def _parse_text_columns(lines):
+    """Find the numeric data in a text SAS file and return it as an array.
+
+    The column separator and the first data line are chosen from the data
+    themselves: the layout that reads the longest block of lines with the
+    same number of numeric columns wins. Lines before that block are header
+    (a header line with a comma no longer makes a whitespace file
+    comma-separated, and a numeric header line with a different column count
+    is not taken as data). Text lines after the last data line are skipped
+    as a trailer. Lines starting with '#', '!' or '%' and blank lines are
+    ignored anywhere.
+
+    Kept as errors, because guessing would change the data: a data line with
+    a different number of columns (ragged file), or a text line between data
+    lines.
+
+    Args:
+        lines: The file's lines (from :func:`_read_text_lines`).
+
+    Returns:
+        tuple: ``(data, info)`` — a 2-D float array, and a dict with
+        ``layout`` (str), ``n_header_lines`` and ``n_trailer_lines``.
+
+    Raises:
+        ValueError: no numeric block of at least two columns, or a ragged or
+            interrupted block.
+    """
+    content = [(i, s) for i, s in ((i, _strip_text_line(raw)) for i, raw in enumerate(lines))
+               if s]
+    if not content:
+        raise ValueError("the file has no data lines")
+
+    best = None
+    for name, delimiter, decimal_comma in _TEXT_LAYOUTS:
+        length, start, n_cols = _longest_numeric_block(content, delimiter, decimal_comma)
+        if length == 0:
+            continue
+        if best is None or length > best[0]:
+            best = (length, start, n_cols, name, delimiter, decimal_comma)
+    if best is None:
+        raise ValueError("no lines with at least two numeric columns were found")
+    _, start, n_cols, name, delimiter, decimal_comma = best
+
+    rows = []
+    first_line = None
+    n_header = 0
+    trailer_from = None
+    for i, s in content:
+        row = _parse_text_row(s, delimiter, decimal_comma)
+        if i < start:
+            if row is not None and len(row) == n_cols:
+                raise ValueError(
+                    f"line {i + 1} looks like data but is separated from the data "
+                    "below it by a text line; remove the text or mark it with '#'")
+            n_header += 1
+            continue
+        if row is None:
+            if _numeric_in_any_layout(s):
+                raise ValueError(
+                    f"line {i + 1} is written differently from the data lines "
+                    f"({name}-separated)")
+            if trailer_from is None:
+                trailer_from = i
+            continue
+        if trailer_from is not None:
+            raise ValueError(
+                f"line {trailer_from + 1} is text between data lines; "
+                "remove it or mark it as a comment with '#'")
+        if len(row) != n_cols:
+            raise ValueError(
+                f"line {i + 1} has {len(row)} columns where the data have {n_cols}")
+        if first_line is None:
+            first_line = s
+        rows.append(row)
+    n_trailer = 0 if trailer_from is None else sum(1 for i, _ in content
+                                                    if i >= trailer_from)
+    data = np.array(rows, dtype=float)
+
+    # A header that happens to be all numbers with the data's column count,
+    # such as a date "2024 03 01", is not caught above. Drop the first row
+    # only when it cannot be a data point: all its fields are integers while
+    # the rest of the first column is not, and its first value lies more than
+    # a factor 10 outside the rest of the first column.
+    if data.shape[0] >= 3:
+        tokens = [t for t in first_line.split(delimiter) if t.strip()]
+        ints_only = all(re.fullmatch(r'[+-]?\d+', t.strip()) for t in tokens)
+        rest_q = data[1:, 0]
+        rest_has_fraction = bool(np.any(rest_q != np.round(rest_q)))
+        pos = rest_q[np.isfinite(rest_q) & (rest_q > 0)]
+        q0 = data[0, 0]
+        outside = bool(pos.size and np.isfinite(q0)
+                       and (q0 > 10 * pos.max() or q0 < pos.min() / 10))
+        if ints_only and rest_has_fraction and outside:
+            data = data[1:]
+            n_header += 1
+
+    return data, {'layout': name, 'n_header_lines': n_header,
+                  'n_trailer_lines': n_trailer}
+
+
 def readTextFile(path, filename, error_fraction=0.05, q_unit='1/A'):
     """
     Read text data files (.dat, .txt, .csv) with Q, Intensity, and optional
     Error columns.
 
-    The column delimiter (whitespace or comma) is auto-detected from the
-    first non-empty, non-comment line, so comma-separated (.csv) files are
-    handled the same way as whitespace-separated (.dat/.txt) files.
+    The layout is found from the data lines (see :func:`_parse_text_columns`):
+    whitespace-, comma- or semicolon-separated, decimal commas when the file
+    can only be read that way, Fortran exponents (``1.0D-03``), any number of
+    header lines, and trailing text lines. A header line with a comma does
+    not make a whitespace file comma-separated. A ragged data block, or text
+    between data lines, is still an error.
+
+    Rows are returned in increasing Q. Rows at the same Q are kept and
+    counted (``n_duplicate_q``); the fits merge them with the shared point
+    rule of :mod:`pyirena.core.fit_data`.
 
     Files with only 2 columns (Q and I) are accepted. In that case the uncertainty
     is generated as  Error = Intensity * error_fraction  so that downstream tools
@@ -143,8 +340,11 @@ def readTextFile(path, filename, error_fraction=0.05, q_unit='1/A'):
                 (pyIrena's native unit) on read. Default '1/A' (no conversion).
 
     Returns:
-        dict: Dictionary with 'Q', 'Intensity', 'Error', 'dQ' keys
-              Returns None if file cannot be read
+        dict: Dictionary with 'Q', 'Intensity', 'Error', 'dQ' and
+              'error_generated' keys, plus how the file was read: 'layout',
+              'n_header_lines', 'n_trailer_lines', 'was_sorted',
+              'n_duplicate_q'. Returns None if the file cannot be read
+              (the reason is logged).
 
     Raises:
         ValueError: If q_unit is not a recognized unit key.
@@ -161,42 +361,13 @@ def readTextFile(path, filename, error_fraction=0.05, q_unit='1/A'):
         # First, read all lines to find where numeric data starts
         lines = _read_text_lines(filepath)
 
-        # Detect the column delimiter from the first data-bearing line:
-        # a comma present outside of a comment means a comma-separated file.
-        delimiter = None   # None == whitespace, np.loadtxt's default
-        for line in lines:
-            line = line.strip()
-            if not line or line.startswith('#'):
-                continue
-            if ',' in line:
-                delimiter = ','
-            break
-
-        # Find the first line with numeric data
-        skip_rows = 0
-        for i, line in enumerate(lines):
-            line = line.strip()
-            if not line or line.startswith('#'):
-                # Skip empty lines and comments
-                skip_rows = i + 1
-                continue
-            # Try to parse first value as float
-            try:
-                parts = line.split(delimiter)
-                float(parts[0])
-                # This is numeric data, start here
-                skip_rows = i
-                break
-            except (ValueError, IndexError):
-                # Not numeric, skip this line
-                skip_rows = i + 1
-                continue
-
-        # Now read data with proper skip_rows.  Parse the lines already decoded
-        # above rather than reopening the path: np.loadtxt(path) would decode a
-        # second time with the platform default encoding, which is cp1252 on
-        # Windows and would undo the fallback in _read_text_lines.
-        data = np.loadtxt(lines, comments='#', skiprows=skip_rows, delimiter=delimiter)
+        data, layout = _parse_text_columns(lines)
+        if layout['n_header_lines'] or layout['n_trailer_lines']:
+            logging.info(
+                f"{filename}: {layout['layout']}-separated; skipped "
+                f"{layout['n_header_lines']} header and "
+                f"{layout['n_trailer_lines']} trailing text line(s)"
+            )
 
         if data.ndim == 1:
             # Single row, reshape
@@ -206,6 +377,22 @@ def readTextFile(path, filename, error_fraction=0.05, q_unit='1/A'):
         if data.shape[1] < 2:
             logging.error(f"Text file {filename} must have at least 2 columns (Q, Intensity)")
             return None
+
+        # Rows in increasing Q (stable, so equal-Q rows keep file order).
+        # Several tools need an increasing grid; descending files are common.
+        # Points at the same Q are kept and counted: every fit merges them
+        # with the shared point rule (core.fit_data), so import does not
+        # average measured points on its own.
+        q_col = data[:, 0]
+        q_fin = q_col[np.isfinite(q_col)]
+        was_sorted = bool(np.any(np.diff(q_fin) < 0))
+        if was_sorted:
+            data = data[np.argsort(q_col, kind='stable')]
+            logging.info(f"{filename}: rows sorted to increasing Q")
+        q_fin = np.sort(q_fin)
+        n_duplicate_q = int(np.sum(np.diff(q_fin) == 0))
+        if n_duplicate_q:
+            logging.info(f"{filename}: {n_duplicate_q} row(s) repeat a Q value")
 
         Q = data[:, 0]
         I = data[:, 1]
@@ -244,6 +431,12 @@ def readTextFile(path, filename, error_fraction=0.05, q_unit='1/A'):
             'dQ': dQ,
             # True when Error was made up as I × error_fraction (no column).
             'error_generated': error_generated,
+            # How the file was read, for the conversion note.
+            'layout': layout['layout'],
+            'n_header_lines': layout['n_header_lines'],
+            'n_trailer_lines': layout['n_trailer_lines'],
+            'was_sorted': was_sorted,
+            'n_duplicate_q': n_duplicate_q,
         }
 
     except Exception as e:
