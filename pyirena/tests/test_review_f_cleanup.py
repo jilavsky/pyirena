@@ -52,7 +52,10 @@ def test_invariant_rescale_matches_data_integral():
 
 def test_fractals_panel_delegates_to_core():
     from pyirena.core.fractals import derive_fractal_targets
-    from pyirena.gui.fractals_panel import FractalsPanel
+    try:
+        from pyirena.gui.fractals_panel import FractalsPanel
+    except ImportError:     # no Qt / pyqtgraph (the CI core job)
+        pytest.skip("GUI extras not installed (pyirena[gui])")
 
     levels = [dict(G=10, Rg=20, B=1e-3, P=4, RgCutoff=0),
               dict(G=5000, Rg=400, B=2e-4, P=2.2, RgCutoff=21)]

@@ -8,6 +8,7 @@ that row *i* of ``Rg_L1`` belongs to row *i* of ``SampleNames``.
 from __future__ import annotations
 
 import shutil
+import sys
 
 import h5py
 import numpy as np
@@ -129,7 +130,14 @@ def test_same_stem_files_get_distinct_folders(tmp_path):
         assert set(f["Packed Data/SAXS"]) == {"S", "S_2", "s_3"}
 
 
-@pytest.mark.parametrize("stem", ["it's", 'say "x"', "a;b", "a:b"])
+# '"' and ':' cannot appear in a Windows file name, so there is no such file to
+# export there; the other two characters are legal on every platform.
+_NOT_ON_WINDOWS = pytest.mark.skipif(sys.platform == "win32",
+                                     reason="character not allowed in Windows file names")
+
+
+@pytest.mark.parametrize("stem", ["it's", pytest.param('say "x"', marks=_NOT_ON_WINDOWS),
+                                  "a;b", pytest.param("a:b", marks=_NOT_ON_WINDOWS)])
 def test_illegal_igor_characters_are_replaced(tmp_path, stem):
     p = _make(tmp_path / f"{stem}.h5", [_lvl(10.0)])
     out = tmp_path / "out.h5xp"

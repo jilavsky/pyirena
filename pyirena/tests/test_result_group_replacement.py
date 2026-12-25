@@ -177,6 +177,11 @@ class TestCarbonBatchKeepsAcceptedResult:
         return cfg
 
     def test_non_converged_fit_leaves_stored_result(self, carbon_file, tmp_path):
+        # Without the contrast libraries the 'auto' contrasts fall back to the
+        # manual values and the starved fit no longer fails, which this test
+        # relies on (planning/TODO.md, Carbon contrast fallback).
+        pytest.importorskip("periodictable")
+        pytest.importorskip("xraydb")
         from pyirena.batch.carbon_fit import fit_carbon_from_config
 
         path, model = carbon_file
@@ -221,6 +226,9 @@ class _Obj:
     (object(), True),
 ])
 def test_series_default_honours_the_success_flag(result, ok):
-    from pyirena.gui.series.host import SeriesHostMixin
+    try:
+        from pyirena.gui.series.host import SeriesHostMixin
+    except ImportError:     # the Qt shim raises a plain ImportError without Qt
+        pytest.skip("Qt not available (pyirena[gui] not installed)")
 
     assert SeriesHostMixin._series_result_ok(None, result) is ok

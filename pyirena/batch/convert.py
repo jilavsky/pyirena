@@ -51,7 +51,7 @@ def igor_to_nexus(
         overwrite: If True, existing files in the destination are overwritten.
             If False (default), an unused suffix is appended.
         verbose: Print per-file summary to stdout.
-        error_fraction: Fraction of |I| used as the uncertainty for folders
+        error_fraction: Fraction of ``abs(I)`` used as the uncertainty for folders
             without an error wave and for σ <= 0. ``None`` (default) uses the
             Data Selector's "Generated uncertainty fraction", as text import
             does.

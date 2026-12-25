@@ -198,6 +198,16 @@ is left:
 - **Unified-only API tool names.** `get_residuals`, `get_chi_squared`, `save_fit` read as shared tools. Since #48 they return `WRONG_MODEL` on other sessions; renaming them breaks saved agent prompts and MCP clients.
 - **`_qt.py` PyQt6 fallback.** House rule is PySide6 only: remove it or write the reason next to it. Removing touches `diagnostics.py` too: `OPTIONAL_DEPENDENCIES` lists PyQt6 as "Qt bindings (fallback)", the doctor reports "OK: Qt bindings available" when only PyQt6 loads, and `PYTHON_MIN` is still (3, 9) against the house floor 3.10.
 - **Tests location.** Tests live in `pyirena/tests/`; the house layout is top-level `tests/`. Either move them (imports such as `pyirena.tests.…`, conftest, CI paths) or write the reason in `pyproject.toml`.
+- **Carbon contrast fallback without the contrast libraries.** Found 25-12-2026 when the
+  CI core job (no `periodictable`/`xraydb`) failed a Carbon batch test. With
+  `contrast_mode='auto'`, `carbon_density.xray_sld_per_gram` swallows the ImportError
+  and returns NaN, and `CarbonFitModel` then quietly uses `contrast_porod_manual` /
+  `contrast_micropore_manual` (287). Intensities differ by 3–20 % on the default model.
+  This has been there since the Carbon model was added (b13b8c1, 21-09-2026). It affects
+  only a bare `pip install pyirena`: the `gui`, `mcp` and `zmq` extras all pull in
+  `contrast`. The NaN fallback is meant for a formula being typed in the GUI. Decide
+  whether a missing library should raise (or warn and record the fallback in the result)
+  rather than reuse the manual values. The test skips without the libraries until then.
 - **Ruff `UP` and `B`.** House standard, not enabled here: about 1700 hits, 1500 auto-fixable — a large diff best done right after a release. Read the `zip()` calls without `strict=` by hand (#45 was one) and the five `B023` closures over loop variables in `core/reporting.py:200–215`.
 
 ### Larger refactors

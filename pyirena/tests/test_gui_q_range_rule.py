@@ -12,7 +12,13 @@ import os
 import numpy as np
 import pytest
 
-from pyirena.gui.q_range_ui import clamp_q_range
+try:
+    from pyirena.gui.q_range_ui import clamp_q_range
+except ImportError:
+    # q_range_ui imports the Qt shim, which raises a plain ImportError (not
+    # ModuleNotFoundError) without Qt, so pytest.importorskip would not catch it.
+    # The CI core job has no Qt; the test-gui job runs this module.
+    pytest.skip("Qt not available (pyirena[gui] not installed)", allow_module_level=True)
 
 Q = np.geomspace(1e-3, 0.3, 120)
 
