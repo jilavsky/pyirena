@@ -331,6 +331,10 @@ class ModelingPopulation:
     # Per-type parameters live in 'parameters' (size_dist uses dist_params/ff_params/sf_params)
     parameters: dict = field(default_factory=dict)
     derived: dict = field(default_factory=dict)
+    # Monte Carlo σ of the fitted parameters, keyed as in `parameters`
+    # (size_dist: scale, contrast, dist_<name>, ff_<name>, sf_<name>);
+    # empty when no Monte Carlo run was saved.
+    uncertainties: dict = field(default_factory=dict)
     # Size-dist only:
     dist_type: Optional[str] = None
     form_factor: Optional[str] = None
@@ -349,6 +353,8 @@ class ModelingResult(_BaseToolResult):
     reduced_chi_squared: Optional[float] = None
     dof: Optional[int] = None
     background: Optional[float] = None
+    # Monte Carlo σ of the background; None when no Monte Carlo run was saved.
+    background_err: Optional[float] = None
     q_min: Optional[float] = None
     q_max: Optional[float] = None
     timestamp: Optional[str] = None

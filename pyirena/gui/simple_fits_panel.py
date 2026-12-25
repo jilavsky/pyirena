@@ -1940,6 +1940,8 @@ class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
 
         stds = mc['params_std']
         self.fit_result['params_std'] = stds
+        # Stored with the σ: the run count used, not the model's setting.
+        self.fit_result['n_mc_runs'] = int(mc.get('n_runs', n_runs))
         self._apply_result_to_widgets(self.fit_result)
         note = ' — cancelled' if self._jobs.cancelled else ''
         if mc.get('sigma_source') == 'generated':

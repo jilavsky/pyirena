@@ -403,17 +403,26 @@ def print_sizes_results(results: dict) -> None:
     print("=" * 60)
     print(f"  Shape:           {results.get('shape', 'N/A')}")
     print(f"  Method:          {results.get('method', 'N/A')}")
-    print(f"  Contrast (Δρ)²:  {results.get('contrast', 'N/A'):.4g} ×10²⁰ cm⁻⁴")
-    print(f"  Chi-squared:     {results.get('chi_squared', 'N/A'):.4f}")
-    print(f"  Volume fraction: {results.get('volume_fraction', 'N/A'):.4g}")
-    print(f"  Rg:              {results.get('rg', 'N/A'):.2f} Å")
+    def num(key, spec):
+        # A missing or non-numeric value prints as N/A; formatting the
+        # 'N/A' default with a float spec used to raise ValueError.
+        v = results.get(key)
+        try:
+            return format(float(v), spec)
+        except (TypeError, ValueError):
+            return 'N/A'
+
+    print(f"  Contrast (Δρ)²:  {num('contrast', '.4g')} ×10²⁰ cm⁻⁴")
+    print(f"  Chi-squared:     {num('chi_squared', '.4f')}")
+    print(f"  Volume fraction: {num('volume_fraction', '.4g')}")
+    print(f"  Rg:              {num('rg', '.2f')} Å")
     if results.get('rg_std') is not None:
         print(f"  MC σ:            Rg ± {results['rg_std']:.2g} Å, "
               f"Vf ± {results.get('volume_fraction_std') or 0:.2g}, "
               f"peak r ± {results.get('peak_r_std') or 0:.2g} Å")
     print(f"  Iterations:      {results.get('n_iterations', 'N/A')}")
     r = results.get('r_grid')
-    if r is not None:
+    if r is not None and len(r):
         print(f"  R range:         {r.min():.1f} – {r.max():.1f} Å")
     print(f"  Timestamp:       {results.get('timestamp', 'N/A')}")
     print("=" * 60)

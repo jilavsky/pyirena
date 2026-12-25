@@ -473,6 +473,7 @@ def run_simple_fit(session_id: str, no_limits: bool = False,
             # As the GUI does: the MC σ replace the covariance σ, so results,
             # export and save all report the estimate that was asked for.
             result["params_std"] = mc["params_std"]
+            result["n_mc_runs"] = mc["n_runs"]   # saved with the σ
             method = unc.MONTE_CARLO
 
     return {

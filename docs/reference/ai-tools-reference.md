@@ -245,9 +245,10 @@ Returns `{model, success, chi_squared, reduced_chi_squared, dof, q_min,
 q_max, params{}, params_std{}, derived{}, ...}`. Single model per file.
 
 #### `pyirena_read_unified_fit(path)`
-Returns `{num_levels, background, chi_squared, levels: [...]}` where each
-level has `{G, Rg, B, P, RgCutoff, ETA, PACK, correlations,
-G_err, Rg_err, ...}`. Use this for the most common question:
+Returns `{num_levels, background, background_err, chi_squared, levels: [...]}`
+where each level has `{G, Rg, B, P, RgCutoff, ETA, PACK, correlations,
+G_err, Rg_err, ...}`. The `_err` values are Monte Carlo uncertainties and
+are absent (`background_err` is `null`) when none were saved. Use this for the most common question:
 hierarchical structure with multiple Rg's.
 
 #### `pyirena_read_size_distribution(path)`
@@ -260,8 +261,12 @@ fraction), plus `Q` (1/Å), the intensities (1/cm) and `residuals`
 1e24 smaller; the reader rescales them, so every file reads in these units.
 
 #### `pyirena_read_modeling(path)`
-Returns `{chi_squared, background, populations: [...]}` where each
-population has `{pop_type, label, parameters{}, derived{}}`. `pop_type`
+Returns `{chi_squared, background, background_err, populations: [...]}`
+where each population has `{pop_type, label, parameters{}, derived{},
+uncertainties{}}`. `uncertainties` holds the saved Monte Carlo σ under the
+parameter names (size distribution: `scale`, `contrast`, `dist_<name>`,
+`ff_<name>`, `sf_<name>`); it is empty, and `background_err` is `null`, when
+no Monte Carlo run was saved. `pop_type`
 is one of: `size_dist`, `unified_level`, `diffraction_peak`,
 `guinier_porod`, `mass_fractal`, `surface_fractal`. Population
 parameters vary by type — refer to the `parameters` dict for what's
