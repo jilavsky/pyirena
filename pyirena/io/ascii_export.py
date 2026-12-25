@@ -456,7 +456,11 @@ def _hdr_unif(uf: dict) -> list:
     chi2 = uf.get("chi_squared", None)
     parts = [f"Levels = {n_levels}"]
     if bg is not None:
-        parts.append(f"Background 1/cm = {_format_scalar_for_header(bg)}")
+        bg_err = uf.get("background_err")
+        bg_txt = f"Background 1/cm = {_format_scalar_for_header(bg)}"
+        if bg_err is not None and float(bg_err) > 0:
+            bg_txt += f" +/- {_format_scalar_for_header(bg_err)}"
+        parts.append(bg_txt)
     if chi2 is not None:
         parts.append(f"chi^2 = {_format_scalar_for_header(chi2)}")
     lines.append("# " + "   ".join(parts))

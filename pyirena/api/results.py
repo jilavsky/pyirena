@@ -252,7 +252,7 @@ def read_modeling(path: str, include_arrays: bool = False,
 
     result.found = True
     for key in ("chi_squared", "reduced_chi_squared", "background",
-                "q_min", "q_max", "timestamp"):
+                "background_err", "q_min", "q_max", "timestamp"):
         result.__dict__[key] = raw.get(key)
     if raw.get("dof") is not None:
         try:
@@ -322,6 +322,9 @@ def read_modeling(path: str, include_arrays: bool = False,
         derived = pd.get("derived") or {}
         pop.derived = {k: float(v) for k, v in derived.items()
                        if v is not None}
+        pop.uncertainties = {k: float(v) for k, v in
+                             (pd.get("uncertainties") or {}).items()
+                             if v is not None}
         pops_out.append(pop)
     result.populations = pops_out
     result.fit_quality = raw.get("fit_quality")

@@ -382,14 +382,16 @@ def save_unified_fit_results(filepath: Path,
                 level_group.attrs['level_number'] = np.int32(level_num)
 
                 for param_name, param_value in level_params.items():
-                    if isinstance(param_value, (int, float)) and not isinstance(param_value, bool):
-                        # Numeric params as scalar datasets (browseable/collectable)
-                        level_group.create_dataset(param_name, data=float(param_value))
-                    elif isinstance(param_value, (bool, np.bool_)):
+                    if isinstance(param_value, (bool, np.bool_)):
                         # Flags (e.g. 'correlated') as attributes: a results-only
                         # reader cannot infer them from the numbers. They used
                         # to be dropped silently.
                         level_group.attrs[param_name] = bool(param_value)
+                    elif isinstance(param_value, (int, float, np.integer, np.floating)):
+                        # Numeric params as scalar datasets (browseable/collectable).
+                        # numpy scalars (np.float32, np.int32, ...) count too;
+                        # they used to be dropped silently.
+                        level_group.create_dataset(param_name, data=float(param_value))
                     elif isinstance(param_value, str):
                         # String params stay as attributes
                         level_group.attrs[param_name] = param_value
@@ -443,6 +445,8 @@ def load_unified_fit_results(filepath: Path) -> Dict:
             - num_levels: Number of levels
             - background: Background value
             - chi_squared: Chi-squared value
+            - background_err: Monte Carlo uncertainty of the background, or
+              None when no Monte Carlo run was saved
             - levels: List of dictionaries with level parameters
             - timestamp: When fit was saved
     """
@@ -466,6 +470,12 @@ def load_unified_fit_results(filepath: Path) -> Dict:
         results['chi_squared'] = (
             float(unified['chi_squared'][()]) if 'chi_squared' in unified
             else unified.attrs.get('chi_squared', np.nan)
+        )
+        # Monte Carlo uncertainty of the background, written only when MC ran
+        # and gave a positive value (None otherwise, and for older files).
+        results['background_err'] = (
+            float(unified['background_err'][()]) if 'background_err' in unified
+            else None
         )
 
         # Load arrays

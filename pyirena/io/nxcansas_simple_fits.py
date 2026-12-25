@@ -85,8 +85,10 @@ def save_simple_fit_results(
         ``q``, ``residuals``, ``chi2``, ``dof``, ``reduced_chi2``,
         ``derived``.
     model_obj : SimpleFitModel, optional
-        Model object — used to persist ``use_complex_bg``, ``n_mc_runs``,
-        and ``limits``.
+        Model object — used to persist ``use_complex_bg`` and ``limits``.
+        When given, ``n_mc_runs`` is also written: ``result['n_mc_runs']``,
+        the Monte Carlo run count behind ``params_std``, or 0 when the σ
+        come from the covariance matrix.
     intensity_data : array, optional
         Measured I(Q) values to store alongside the fit.
     intensity_error : array, optional
@@ -118,7 +120,12 @@ def save_simple_fit_results(
 
             if model_obj is not None:
                 grp.attrs['use_complex_bg'] = bool(model_obj.use_complex_bg)
-                grp.attrs['n_mc_runs']      = int(model_obj.n_mc_runs)
+                # The Monte Carlo run count behind the stored σ, 0 when the σ
+                # are from the covariance matrix (no MC run on this fit). The
+                # callers set result['n_mc_runs'] when MC σ replace the
+                # covariance ones; this used to store the model's setting
+                # (default 50) whether or not MC ran, or with another count.
+                grp.attrs['n_mc_runs']      = int(result.get('n_mc_runs') or 0)
                 grp.attrs['invariant_porod_tail'] = bool(
                     getattr(model_obj, 'invariant_porod_tail', False))
 

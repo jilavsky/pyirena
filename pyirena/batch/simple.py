@@ -163,6 +163,7 @@ def fit_simple(
         result['mc_n_runs'] = run.mc['n_runs']
         if run.mc['available']:
             result['params_std'] = run.mc['params_std']
+            result['n_mc_runs'] = run.mc['n_runs']   # saved with the σ
             if verbose:
                 log.info(f"[pyirena.batch] MC uncertainty done "
                          f"({run.mc['n_ok']}/{run.mc['n_runs']} successful runs).")

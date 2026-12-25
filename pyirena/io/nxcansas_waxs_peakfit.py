@@ -128,7 +128,17 @@ def save_waxs_peakfit_results(
     bg_shape: str      = result.get("bg_shape", "Constant")
     bg_params: Dict    = result.get("bg_params", {})
     bg_params_std: Dict = result.get("bg_params_std", {})
-    peaks_std: List    = result.get("peaks_std", [{} for _ in peaks])
+    # One σ dict per peak.  A fit without uncertainties (no list, or an empty
+    # one) saves every peak with NaN σ; a list of another length means peaks
+    # and σ are out of step, so refuse rather than drop peaks or pair σ with
+    # the wrong peak (zip() used to stop at the shorter list silently).
+    peaks_std: List = list(result.get("peaks_std") or [])
+    if not peaks_std:
+        peaks_std = [{} for _ in peaks]
+    elif len(peaks_std) != len(peaks):
+        raise ValueError(
+            f"WAXS result has {len(peaks)} peaks but {len(peaks_std)} sets of "
+            "peak uncertainties; refusing to save mismatched peaks.")
 
     with open_h5(filepath, "a") as f:
         with replacing_group(f, _GROUP) as grp:
@@ -195,7 +205,8 @@ def save_waxs_peakfit_results(
                 bg_std_grp.create_dataset(name, data=std, dtype="float64")
 
             # ── Per-peak groups ───────────────────────────────────────────────
-            for i, (peak, p_std) in enumerate(zip(peaks, peaks_std)):
+            for i, (peak, p_std) in enumerate(zip(peaks, peaks_std, strict=True)):
+                p_std = p_std or {}
                 shape    = peak.get("shape", "Gauss")
                 pnames   = _PEAK_PARAM_NAMES.get(shape, [])
                 pk_grp   = grp.create_group(f"peak_{i+1:02d}")

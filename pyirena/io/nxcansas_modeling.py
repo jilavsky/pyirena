@@ -18,9 +18,11 @@ load_modeling_results(filepath)          → dict
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Optional
 
+import h5py
 import numpy as np
 
 from pyirena.core.modeling import (
@@ -287,6 +289,27 @@ def save_modeling_results(
 # Load
 # ──────────────────────────────────────────────────────────────────────────────
 
+# A saved Monte Carlo uncertainty: pop<N>_<group>_<name>_err, as written by
+# save_modeling_results from ModelingResult.params_std
+# (pyirena.core.modeling._key_label).
+_MC_ERR_NAME = re.compile(
+    r'^pop\d+_(?P<group>dist|ff|sfp|contrast|scale|uf|gp|mf|sf|peak)_(?P<name>.+)_err$')
+
+
+def _mc_param_key(group: str, name: str) -> str:
+    """Key of an MC uncertainty in a loaded population's ``uncertainties``.
+
+    Named as the value is named in the loaded population dict: size-distribution
+    parameters as ``dist_<name>``, ``ff_<name>``, ``sf_<name>`` (the Tabulate
+    column names), ``scale`` and ``contrast``; every other population type by
+    its bare parameter name (``G``, ``Rg``, ``position``, ...).
+    """
+    if group in ('dist', 'ff'):
+        return f'{group}_{name}'
+    if group == 'sfp':
+        return f'sf_{name}'
+    return name
+
 def load_modeling_results(
     filepath: Path,
     group_name: str = 'modeling_results',
@@ -303,7 +326,11 @@ def load_modeling_results(
         populations: list of per-population dicts with sub-keys:
             dist_type, dist_params, form_factor, ff_params, structure_factor,
             sf_params, scale, contrast, use_number_dist, n_bins,
-            model_I, radius_grid, volume_dist, number_dist, derived.
+            model_I, radius_grid, volume_dist, number_dist, derived,
+            uncertainties (Monte Carlo σ keyed as in :func:`_mc_param_key`,
+            empty when no Monte Carlo run was saved).
+        params_std: flat Monte Carlo σ dict with the labels of
+            ``ModelingResult.params_std``; background_err (None if absent).
     """
     filepath = Path(filepath)
     if not filepath.exists():
@@ -336,6 +363,16 @@ def load_modeling_results(
             'residuals':           grp['residuals'][()] if 'residuals' in grp else None,
             'populations':         [],
         }
+
+        # Monte Carlo uncertainties: written as <label>_err datasets, with the
+        # labels of ModelingResult.params_std ('background',
+        # 'pop<N>_<group>_<name>').  Read back into the same flat dict, so a
+        # reloaded result carries what the live one did.  Empty (and
+        # background_err None) when no Monte Carlo run was saved.
+        result['params_std'] = {}
+        result['background_err'] = _scalar('background_err')
+        if result['background_err'] is not None:
+            result['params_std']['background'] = result['background_err']
 
         # Robust fit-quality metrics (None for files written before this feature)
         from pyirena.io.nxcansas_fit_quality import read_fit_quality
@@ -418,6 +455,16 @@ def load_modeling_results(
             if dervg is not None:
                 for dn in dervg:
                     pop_dict['derived'][dn] = float(dervg[dn][()])
+
+            # Monte Carlo uncertainties of this population (see above).
+            pop_dict['uncertainties'] = {}
+            for name in pg:
+                m = _MC_ERR_NAME.match(name)
+                if m is None or not isinstance(pg[name], h5py.Dataset):
+                    continue
+                std = float(pg[name][()])
+                result['params_std'][name[:-len('_err')]] = std
+                pop_dict['uncertainties'][_mc_param_key(m['group'], m['name'])] = std
 
             result['populations'].append(pop_dict)
 
