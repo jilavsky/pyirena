@@ -441,6 +441,34 @@ def _rename_profile_refusal(result: Any) -> Any:
     return result
 
 
+def _is_path_key(key: Any) -> bool:
+    return isinstance(key, str) and (
+        key in ("path", "paths") or key.endswith("_path") or key.endswith("_paths")
+    )
+
+
+def strip_server_paths(result: Any) -> Any:
+    """Remove every server-side path from a result, recursively.
+
+    The path-free profiles (``json_only``, ``json_images``) promise the caller
+    no paths: it has no access to this machine's filesystem, and a path only
+    tells it how the server is laid out. Image tools return ``image_base64``
+    *and* ``image_path``, and the compound-library listing returns
+    ``library_path``; both reached the caller before (finding 50 of the 2026
+    year-end review). Done here, by key name, so a new tool that returns a
+    path is covered the day it is added.
+    """
+    if isinstance(result, dict):
+        return {
+            k: strip_server_paths(v)
+            for k, v in result.items()
+            if not (_is_path_key(k) and isinstance(v, (str, list, tuple, type(None))))
+        }
+    if isinstance(result, list):
+        return [strip_server_paths(v) for v in result]
+    return result
+
+
 def handle_parsed(envelope: dict, options: Optional[ServerOptions] = None) -> dict:
     """Run one already-parsed request and return the reply envelope."""
     options = options or ServerOptions()
@@ -456,6 +484,8 @@ def handle_parsed(envelope: dict, options: Optional[ServerOptions] = None) -> di
     started = time.perf_counter()
     try:
         result = _rename_profile_refusal(_dispatch_op(envelope, effective))
+        if not effective.allow_files:
+            result = strip_server_paths(result)
     except Exception as exc:
         # The api layer returns errors rather than raising, so reaching here
         # is a bug. The traceback goes to the log; the caller gets the message

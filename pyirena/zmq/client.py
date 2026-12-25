@@ -24,7 +24,10 @@ exactly once before every later call fails for a reason that has nothing to do
 with pyIrena.
 
 The service is designed never to make you need it: it answers ``TIMEOUT``
-inside its own budget rather than going silent. The reconnect is for the cases
+inside its own budget rather than going silent, and while work abandoned by
+that budget is still finishing it answers every other request ``BUSY`` at
+once (:class:`PyIrenaBusy`) without running it, so a retry after ``BUSY`` can
+never make an action happen twice. The reconnect is for the cases
 the server cannot cover — a network drop, a killed process, a machine reboot.
 """
 from __future__ import annotations
@@ -45,6 +48,19 @@ class PyIrenaError(RuntimeError):
         self.code = code
         self.message = message
         self.suggestion = suggestion
+
+
+class PyIrenaBusy(PyIrenaError):
+    """The service refused the request because its worker is still busy.
+
+    The request was **not run**; nothing changed on the server. Wait
+    ``retry_after_s`` seconds and send it again.
+    """
+
+    def __init__(self, message: str, suggestion: str = "",
+                 retry_after_s: float = 1.0) -> None:
+        super().__init__("BUSY", message, suggestion)
+        self.retry_after_s = retry_after_s
 
 
 class PyIrenaTimeout(TimeoutError):
@@ -117,6 +133,12 @@ class PyIrenaClient:
     def _result(self, reply: dict) -> Any:
         if not reply.get("ok"):
             error = reply.get("error") or {}
+            if error.get("code") == "BUSY":
+                raise PyIrenaBusy(
+                    error.get("message", "server busy"),
+                    error.get("suggestion", ""),
+                    float(error.get("retry_after_s") or 1.0),
+                )
             raise PyIrenaError(
                 error.get("code", "ERROR"),
                 error.get("message", "unknown error"),

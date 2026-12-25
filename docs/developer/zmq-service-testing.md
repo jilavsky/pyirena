@@ -416,6 +416,7 @@ Only once Parts 1–6 pass.
 | Every call returns `NOT_AVAILABLE_OVER_ZMQ` | Expected for `save_*`, `open_dataset` with a path, data operations and image tools. The service has no shared filesystem. |
 | `TIMEOUT` on a fit that is fine in the GUI | Monte-Carlo uncertainties, or a Modeling config with many populations. Check `n_mc_runs`. |
 | `SESSION_STALE` | A previous call on that session hit the budget. Close it and start again. |
+| `BUSY` | An earlier call hit the budget and is still finishing. Your request was not run; wait `retry_after_s` and send it again. `ping` shows `"busy": true` meanwhile. |
 | `BAD_CONFIG` from `analyze` | The config has no recognisable tool section. It wants the whole exported file, `{"_pyirena_config": …, "<tool>": …}`. |
 | Results differ from the GUI | Not a transport problem. Check the notes in the reply — a clipped Q range or a skipped pre-fit — then raise it. |
 | `pyirena-zmq: command not found` | Wrong environment, or installed without the extra: `pip install -e ".[zmq]"`. |
