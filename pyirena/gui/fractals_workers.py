@@ -16,9 +16,9 @@ panel binds to via Qt.QueuedConnection (the default for cross-thread signals).
 
 from __future__ import annotations
 
+import logging
 import queue
 import time
-import traceback
 import uuid
 from dataclasses import dataclass
 from typing import Optional
@@ -34,6 +34,8 @@ from pyirena.core.fractals import (
     optimize_growth,
 )
 from pyirena.gui._qt import QThread, Signal
+
+log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Job descriptors
@@ -171,7 +173,7 @@ class GrowthQueueWorker(QThread):
                                     f"done in {elapsed:.1f}s")
             self.aggregate_complete.emit(job.job_id, agg)
         except Exception as exc:
-            traceback.print_exc()
+            log.exception("Error traceback")
             self.job_failed.emit(job.job_id, str(exc))
         finally:
             self._cancel_flags.pop(job.job_id, None)
@@ -201,7 +203,7 @@ class GrowthQueueWorker(QThread):
                                     f"best in {elapsed:.1f}s")
             self.optimizer_complete.emit(job.job_id, best, all_aggs)
         except Exception as exc:
-            traceback.print_exc()
+            log.exception("Error traceback")
             self.job_failed.emit(job.job_id, str(exc))
         finally:
             self._cancel_flags.pop(job.job_id, None)
@@ -268,5 +270,5 @@ class MCIntensityWorker(QThread):
             )
             self.finished_ok.emit(agg_uuid, self._q, I_mc)
         except Exception as exc:
-            traceback.print_exc()
+            log.exception("Error traceback")
             self.failed.emit(agg_uuid, str(exc))

@@ -245,9 +245,10 @@ Returns `{model, success, chi_squared, reduced_chi_squared, dof, q_min,
 q_max, params{}, params_std{}, derived{}, ...}`. Single model per file.
 
 #### `pyirena_read_unified_fit(path)`
-Returns `{num_levels, background, chi_squared, levels: [...]}` where each
-level has `{G, Rg, B, P, RgCutoff, ETA, PACK, correlations,
-G_err, Rg_err, ...}`. Use this for the most common question:
+Returns `{num_levels, background, background_err, chi_squared, levels: [...]}`
+where each level has `{G, Rg, B, P, RgCutoff, ETA, PACK, correlations,
+G_err, Rg_err, ...}`. The `_err` values are Monte Carlo uncertainties and
+are absent (`background_err` is `null`) when none were saved. Use this for the most common question:
 hierarchical structure with multiple Rg's.
 
 #### `pyirena_read_size_distribution(path)`
@@ -260,8 +261,12 @@ fraction), plus `Q` (1/Å), the intensities (1/cm) and `residuals`
 1e24 smaller; the reader rescales them, so every file reads in these units.
 
 #### `pyirena_read_modeling(path)`
-Returns `{chi_squared, background, populations: [...]}` where each
-population has `{pop_type, label, parameters{}, derived{}}`. `pop_type`
+Returns `{chi_squared, background, background_err, populations: [...]}`
+where each population has `{pop_type, label, parameters{}, derived{},
+uncertainties{}}`. `uncertainties` holds the saved Monte Carlo σ under the
+parameter names (size distribution: `scale`, `contrast`, `dist_<name>`,
+`ff_<name>`, `sf_<name>`); it is empty, and `background_err` is `null`, when
+no Monte Carlo run was saved. `pop_type`
 is one of: `size_dist`, `unified_level`, `diffraction_peak`,
 `guinier_porod`, `mass_fractal`, `surface_fractal`. Population
 parameters vary by type — refer to the `parameters` dict for what's
@@ -432,11 +437,17 @@ other dispatched tool.
 
 A **sibling** of the source folder, not a subfolder — the same place the
 GUI and `pyirena.batch` write, so the user finds results where they expect.
-Repeating an operation overwrites its own previous output; different
-operations use different suffixes and never collide. Pass `output_folder`
-to override, which you must do if you get `PATH_NOT_ALLOWED` (that happens
-when `PYIRENA_DATA_ROOT` is the data folder itself, putting the sibling
-outside the sandbox).
+Repeating an operation on the same input overwrites its own previous
+output; different operations use different suffixes and never collide. Two
+*inputs* with the same file name (`A/s1.h5`, `B/s1.h5`) sent to one output
+folder would produce the same output name: the second is refused with
+`OUTPUT_EXISTS`, naming the file it would have overwritten, instead of
+silently replacing it — pass a different `output_folder` for it. Pass
+`output_folder` to override, which you must do if you get `PATH_NOT_ALLOWED`
+(that happens when `PYIRENA_DATA_ROOT` is the data folder itself, putting the
+sibling outside the sandbox). The output folder is checked before any input
+is read, so a refused call writes nothing — not even the NXcanSAS copy of a
+text input.
 
 ### Always check the point accounting
 
@@ -523,9 +534,11 @@ worth knowing comes back in `slit_warning`.
 
 #### `match_merge_files(folder1, folder2, strip1=None, strip2=None)`
 
-Read-only. Pairs files across two folders on (text before the first
-underscore, last integer in the name), so `sampleA_usaxs_007.h5` pairs with
-`sampleA_saxs_007.h5`. Call it before looping `merge_datasets` over a run,
+Read-only. Pairs files across two folders on (the name without its order
+number and without instrument words such as `usaxs`/`saxs`/`waxs`, the order
+number compared as an integer), so `sampleA_usaxs_007.h5` pairs with
+`sampleA_saxs_007.h5` and `S1_0001` with `S1_001`, while `Al_alloyA_0007`
+does not pair with `Al_alloyB_0007`. Call it before looping `merge_datasets` over a run,
 and check `unmatched_1` / `unmatched_2` for files with no partner. When the
 two datasets glue an instrument code onto the sample name
 (`SmySample_0001.dat` vs `WmySample_0001.dat`), pass regexes `strip1="^S"`,
@@ -654,6 +667,17 @@ run_fit(session_id)               → improved chi_squared
 save_fit(session_id)              → write back to HDF5
 export_fit_report(session_id)     → markdown summary
 ```
+
+A fit belongs to the settings it was run with. Changing any parameter value,
+bound, fixed flag, level option or the fit Q range afterwards makes it stale:
+results, quality, save and export then return `FIT_STALE` until `run_fit` is
+called again. This applies to all six tools.
+
+`save_*(…, output_path=…)` into an **existing** file other than the
+session's own is accepted only when that file holds the same curve (Q, I,
+uncertainties, slit length). That lets several analyses of one curve go into
+one file. Otherwise the save returns `TARGET_DATA_MISMATCH` and leaves the
+file untouched.
 
 ### Session lifecycle
 
@@ -963,6 +987,10 @@ Q-region to fix; uneven per-band χ² is itself a misfit signal.
 Handle the image return value the same way as `pyirena_plot_iq`:
 check `content.type`, render the `image` item, show the `text` item as a label.
 
+The tools in this section are **Unified Fit only**. Called on a session that
+holds another model they return `WRONG_MODEL`, naming that model's own tools
+(or `export_results`, which serves every model).
+
 ### Persistence
 
 | Tool | Effect |
@@ -1222,7 +1250,7 @@ take over).
 | `set_population_parameter(...)` / `set_population_parameter_fit(...)` / `set_population_parameter_bounds(...)` | value / fitted / bounds |
 | `set_population_option(session_id, index, option, value)` | `dist_type`, `form_factor`, `structure_factor`, `peak_type`, `correlations`, `use_porod_transition`, `use_number_dist`, `n_bins`, `label` |
 | `set_modeling_background(session_id, value, fit)` | flat background |
-| `set_modeling_q_range(session_id, q_min, q_max)` | **Modeling's own** Q range — not the shared `set_fit_q_range` |
+| `set_modeling_q_range(session_id, q_min, q_max)` | the fit Q range — the same range as the shared `set_fit_q_range` / `reset_fit_q_range`: whichever was called last wins, and the fit, `get_fit_q_range` and `export_results` all use it |
 | `get_modeling_config(session_id)` | global settings (Q range, background, fit method, slit smearing) and a summary of every population |
 | `run_modeling_fit(session_id, fit_method, no_limits=False, n_mc_runs=0, random_seed=None)` | `"local"` (default) or `"global"`; `no_limits=True` drops the population bounds (unconstrained Nelder-Mead, forces `"local"`); `n_mc_runs > 0` adds Monte-Carlo uncertainties (slow with many populations); `random_seed` seeds the global search and the Monte-Carlo refits |
 | `get_modeling_results(session_id)` | quality + every population, with derived volume fraction, mean radius, Rg, specific surface |
@@ -1440,7 +1468,11 @@ fit and change the answer.  `tool` (`unified_fit`, `sizes`, `simple_fits`,
 one tool section.  `n_mc_runs > 0` asks for Monte-Carlo uncertainties (see
 **Parameter uncertainties**); they come back in the `uncertainty` block with
 the number of refits that succeeded. WAXS Peak Fit ignores it (its covariance
-σ are always reported) and says so in `analyze.notes`.
+σ are always reported) and says so in `analyze.notes`. A WAXS config with no
+peaks inside the fitted range and a `peak_find` block has its peaks found
+first, exactly as batch does. A config setting the tool's fit function does
+not take is listed in `analyze.notes`; an exception inside the fit comes back
+as a `FIT_EXCEPTION` error and the fit is not rerun with defaults.
 
 For exploring a fit step by step, use `open_dataset_from_data` and the
 per-tool tools instead.

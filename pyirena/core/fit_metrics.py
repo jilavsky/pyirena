@@ -50,10 +50,19 @@ __all__ = ["fit_quality_metrics", "robust_residual_scale", "rescale_residuals"]
 # estimator of the Gaussian standard deviation.
 _MAD_TO_SIGMA = 1.4826
 
-# A point's fractional residual (I - M) / I is only meaningful where |I| is well
-# above zero. Below this fraction of the median |I| the point is excluded from the
-# fractional arrays (NaN) to avoid blow-ups after background subtraction.
+# A point's fractional residual (I - M) / I is only meaningful where |I| is
+# clearly away from zero (e.g. not an over-subtracted background point). The test
+# is local, so a curve spanning many decades keeps its weak high-Q end:
+#   * with sigma: |I| must exceed _FRAC_SIGMA_MULTIPLE * sigma at that point,
+#     i.e. the measurement can tell I from zero;
+#   * without sigma: |I| must exceed _FRAC_I_FLOOR_FRACTION of the median |I|
+#     over the _FRAC_LOCAL_HALF_WIDTH neighbours on each side.
+# Points failing the test are NaN in the fractional arrays. (Until December 2026
+# the floor was 1e-3 of the *global* median |I|, which silently dropped every
+# point more than about three decades below the median.)
+_FRAC_SIGMA_MULTIPLE = 1.0
 _FRAC_I_FLOOR_FRACTION = 1e-3
+_FRAC_LOCAL_HALF_WIDTH = 5
 
 # Minimum number of valid points required in a Q-band for its per-band statistics
 # to be meaningful. n_bands is reduced adaptively so each band holds at least this.
@@ -120,6 +129,29 @@ def _sign_autocorr_lag1(residual: np.ndarray) -> float:
     return float(np.sum(s0 * s1) / denom)
 
 
+def _fraction_is_meaningful(intensity: np.ndarray,
+                            sigma: Optional[np.ndarray]) -> np.ndarray:
+    """Mask of points where ``(I - M) / I`` and ``sigma / I`` are meaningful.
+
+    See the comment at ``_FRAC_SIGMA_MULTIPLE`` for the rule. Inputs are the
+    already-validated arrays (finite I, and finite positive sigma when given).
+    """
+    abs_I = np.abs(intensity)
+    if sigma is not None:
+        return abs_I > _FRAC_SIGMA_MULTIPLE * sigma
+    n = abs_I.size
+    if n == 0:
+        return np.zeros(0, dtype=bool)
+    h = min(_FRAC_LOCAL_HALF_WIDTH, n - 1)
+    if h == 0:
+        local_median = abs_I
+    else:
+        padded = np.pad(abs_I, h, mode="reflect")
+        windows = np.lib.stride_tricks.sliding_window_view(padded, 2 * h + 1)
+        local_median = np.median(windows, axis=1)
+    return abs_I > _FRAC_I_FLOOR_FRACTION * local_median
+
+
 def _band_metrics(
     q: np.ndarray,
     resid_raw: np.ndarray,
@@ -134,6 +166,14 @@ def _band_metrics(
     ``q_lo, q_hi, n, reduced_chi2, robust_scale_s, max_abs_frac_misfit``.
     The band count is reduced adaptively so each band holds at least
     ``_MIN_POINTS_PER_BAND`` points.
+
+    A band's ``reduced_chi2`` is its sum of squared normalized residuals over
+    its share of the degrees of freedom, ``n_b * (N - n_params) / N``. The
+    fitted parameters are shared by the whole curve, so each band is charged
+    for them in proportion to its points; the global ``reduced_chi2`` is then
+    exactly the point-weighted mean of the band values. (Subtracting the full
+    ``n_params`` from every band inflated small bands and blanked them when
+    ``n_b <= n_params``.)
     """
     n = q.size
     if n == 0:
@@ -153,6 +193,7 @@ def _band_metrics(
         edges[0] = min(edges[0], np.min(q))
         edges[-1] = max(edges[-1], np.max(q))
 
+    dof_share = (n - n_params) / n  # degrees of freedom per point
     bands: list[dict] = []
     for b in range(n_bands_used):
         lo, hi = edges[b], edges[b + 1]
@@ -173,7 +214,7 @@ def _band_metrics(
         if nb > 0:
             if norm_residual is not None:
                 nr = norm_residual[mask]
-                dof_b = nb - n_params
+                dof_b = nb * dof_share
                 if dof_b > 0:
                     band["reduced_chi2"] = float(np.sum(nr ** 2) / dof_b)
                 band["robust_scale_s"] = _robust_scale(nr)
@@ -274,11 +315,11 @@ def fit_quality_metrics(
     # --- Fractional arrays (sigma-independent backstop) ---
     # Guard against |I| ~ 0 (e.g. after background subtraction) where (I-M)/I and
     # sigma/I blow up: such points become NaN and are excluded from extrema.
+    # The guard is local (see _fraction_is_meaningful), not a global floor.
     frac_residual = np.full(n_valid, np.nan)
     frac_uncertainty: Optional[np.ndarray] = None
     if n_valid:
-        i_floor = _FRAC_I_FLOOR_FRACTION * np.median(np.abs(Iv)) if np.any(Iv) else 0.0
-        good_I = np.isfinite(Iv) & (np.abs(Iv) > i_floor)
+        good_I = _fraction_is_meaningful(Iv, sv)
         frac_residual[good_I] = resid_raw[good_I] / Iv[good_I]
         if sigma_available:
             frac_uncertainty = np.full(n_valid, np.nan)

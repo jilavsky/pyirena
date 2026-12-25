@@ -489,3 +489,114 @@ class TestRebuildWithStoredResults:
         reasons = []
         ensure_nxcansas_sibling(txt, confirm_rebuild=lambda i: reasons.append(i.reason) or 'keep')
         assert reasons == ['source_newer']
+
+
+# ── Source identity and foreign files (2026 year-end review #1) ─────────────
+
+def _read_I(h5):
+    from pyirena.io.hdf5 import readGenericNXcanSAS
+    return readGenericNXcanSAS(str(h5.parent), h5.name)['Intensity']
+
+
+def _marker(h5):
+    from pyirena.io.h5open import open_h5
+    with open_h5(h5, 'r') as f:
+        m = f.attrs[_PROVENANCE_ATTR]
+    return m.decode() if isinstance(m, bytes) else str(m)
+
+
+def _write_foreign(path, sentinel):
+    import h5py
+    with h5py.File(path, 'w') as f:
+        f.create_dataset('sentinel', data=sentinel)
+    return path.read_bytes()
+
+
+_ROWS_1 = [(0.01, 100.0, 5.0), (0.02, 80.0, 4.0), (0.05, 30.0, 1.5)]
+_ROWS_2 = [(q, 2 * i, 2 * e) for q, i, e in _ROWS_1]
+
+
+class TestSourceIdentity:
+
+    @pytest.mark.parametrize('first', ['txt', 'dat'])
+    def test_same_stem_text_files_get_separate_conversions(self, tmp_path, first):
+        """x.txt and x.dat are different measurements; neither may reuse the
+        other's conversion, in either order, even with equal timestamps."""
+        import os
+        txt, dat = tmp_path / 'x.txt', tmp_path / 'x.dat'
+        _write_text_file(txt, _ROWS_1)
+        _write_text_file(dat, _ROWS_2)
+        os.utime(txt, (1_000_000_000, 1_000_000_000))
+        os.utime(dat, (1_000_000_000, 1_000_000_000))
+        order = [txt, dat] if first == 'txt' else [dat, txt]
+        out = {src.suffix: ensure_nxcansas_sibling(src) for src in order}
+        assert out['.txt'] != out['.dat']
+        assert _marker(out['.txt']) == 'x.txt' and _marker(out['.dat']) == 'x.dat'
+        np.testing.assert_allclose(sorted(_read_I(out['.txt'])), sorted(r[1] for r in _ROWS_1))
+        np.testing.assert_allclose(sorted(_read_I(out['.dat'])), sorted(r[1] for r in _ROWS_2))
+        # Asking again returns each one's own file, unchanged.
+        for src in order:
+            assert ensure_nxcansas_sibling(src) == out[src.suffix]
+
+    def test_occupied_fallback_is_never_truncated(self, tmp_path):
+        """Foreign files at x.h5 and x_NX.h5 must survive byte for byte."""
+        dat = tmp_path / 'x.dat'
+        _write_text_file(dat)
+        b1 = _write_foreign(tmp_path / 'x.h5', 1.0)
+        b2 = _write_foreign(tmp_path / 'x_NX.h5', 2.0)
+        h5 = ensure_nxcansas_sibling(dat)
+        assert h5.name == 'x_dat_NX.h5'
+        assert (tmp_path / 'x.h5').read_bytes() == b1
+        assert (tmp_path / 'x_NX.h5').read_bytes() == b2
+        # A forced rebuild touches only its own file.
+        ensure_nxcansas_sibling(dat, force=True)
+        assert (tmp_path / 'x.h5').read_bytes() == b1
+        assert (tmp_path / 'x_NX.h5').read_bytes() == b2
+
+    def test_conversion_of_other_source_is_not_rebuilt(self, tmp_path):
+        """A forced rebuild of x.dat must not touch x.txt's conversion."""
+        txt, dat = tmp_path / 'x.txt', tmp_path / 'x.dat'
+        _write_text_file(txt, _ROWS_1)
+        _write_text_file(dat, _ROWS_2)
+        h5_txt = ensure_nxcansas_sibling(txt)
+        before = h5_txt.read_bytes()
+        ensure_nxcansas_sibling(dat, force=True)
+        ensure_nxcansas_sibling(dat, q_unit='1/nm')
+        assert h5_txt.read_bytes() == before
+
+    def test_owned_fallback_found_after_preferred_name_frees(self, tmp_path):
+        """Results stored in x_NX.h5 must not be stranded when x.h5 goes away."""
+        dat = tmp_path / 'x.dat'
+        _write_text_file(dat)
+        _write_foreign(tmp_path / 'x.h5', 1.0)
+        h5 = ensure_nxcansas_sibling(dat)
+        assert h5.name == 'x_NX.h5'
+        (tmp_path / 'x.h5').unlink()
+        assert ensure_nxcansas_sibling(dat) == h5
+
+    def test_failed_rebuild_leaves_previous_file(self, tmp_path, monkeypatch):
+        import pyirena.io.nxcansas_unified as nxu
+        dat = tmp_path / 'x.dat'
+        _write_text_file(dat)
+        h5 = ensure_nxcansas_sibling(dat)
+        before = h5.read_bytes()
+
+        def boom(filepath, *a, **k):
+            Path(filepath).write_bytes(b'half-written')   # truncates, then fails
+            raise OSError("disk full")
+        monkeypatch.setattr(nxu, 'create_nxcansas_file', boom)
+        with pytest.raises(OSError):
+            ensure_nxcansas_sibling(dat, force=True)
+        assert h5.read_bytes() == before
+        assert not list(tmp_path.glob('*.tmp'))
+
+    def test_marker_and_file_name_survive_temp_write(self, tmp_path):
+        from pyirena.io.h5open import open_h5
+        dat = tmp_path / 'x.dat'
+        _write_text_file(dat)
+        h5 = ensure_nxcansas_sibling(dat)
+        with open_h5(h5, 'r') as f:
+            fn = f.attrs['file_name']
+        assert (fn.decode() if isinstance(fn, bytes) else fn) == 'x.h5'
+        assert _marker(h5) == 'x.dat'
+        assert not list(tmp_path.glob('*.tmp'))

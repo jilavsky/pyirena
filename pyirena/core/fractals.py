@@ -43,22 +43,19 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from pyirena.core.modeling import (
-    UnifiedLevelPopulation,
-    _SerialisableDataclass,
-    _unified_level_intensity,
-)
+from pyirena.core.modeling import UnifiedLevelPopulation, unified_level_intensity
+from pyirena.core.serialisable import SerialisableDataclass
 
 # ---------------------------------------------------------------------------
 # Dataclasses
 # ---------------------------------------------------------------------------
 
 @dataclass
-class GrowthConfig(_SerialisableDataclass):
+class GrowthConfig(SerialisableDataclass):
     """Input parameters for `grow_aggregate`.
 
     ``to_dict()`` / ``from_dict()`` come from
-    :class:`~pyirena.core.modeling._SerialisableDataclass` and walk the
+    :class:`~pyirena.core.serialisable.SerialisableDataclass` and walk the
     dataclass fields, so a field is serialised the moment it is declared and
     an unknown key in an older file is ignored rather than raising. Fractals
     had no such pair at all: the panel wrote the same field list out by hand
@@ -112,7 +109,7 @@ class FractalAggregate:
 
 
 @dataclass
-class OptimizerConfig(_SerialisableDataclass):
+class OptimizerConfig(SerialisableDataclass):
     """Targets and growth template for `optimize_growth`.
 
     See :class:`GrowthConfig` for why the serialisation pair is inherited
@@ -599,6 +596,131 @@ def compute_fractal_params(
 # Intensity (fast): two-level Unified-fit closed form
 # ---------------------------------------------------------------------------
 
+def derive_fractal_targets(levels: list[dict]) -> dict:
+    """Find the first consecutive (low, high) level pair where the high
+    level's RgCutoff ≈ the low level's Rg (within ±25 %), then derive
+    the target fractal parameters.
+
+    Igor (IR3A_*) formulas:
+      df    = P2
+      dmin  = B2 · Rg2^P2 / ( Γ(P2/2) · G2 )
+      c     = P2 / dmin
+      Z     = G2 / G1 + 1            (degree of aggregation)
+      fBr   = 1 − (G2/G1)^(1/(c-1))  (branched fraction, informational)
+      fM    = 1 − (G2/G1)^(1/(dmin-1))  (mass fraction, informational)
+
+    Returns a dict with keys:
+      level_low, level_high, rg_primary, rg_aggregate,
+      df, z_target, dmin_target, c_target, fBr, fM
+    Empty dict if no qualifying pair.
+
+    Moved from the Fractals panel in December 2026 (review section F).
+    """
+    if not levels or len(levels) < 2:
+        return {}
+    for i in range(len(levels) - 1):
+        lo = levels[i]
+        hi = levels[i + 1]
+        rg_lo = float(lo.get("Rg", 0.0))
+        rg_hi = float(hi.get("Rg", 0.0))
+        cutoff_hi = float(hi.get("RgCutoff", 0.0))
+        if rg_lo <= 0 or rg_hi <= 0 or cutoff_hi <= 0:
+            continue
+        if abs(cutoff_hi - rg_lo) / rg_lo > 0.25:
+            continue
+        G1 = float(lo.get("G", 0.0))
+        G2 = float(hi.get("G", 0.0))
+        B2 = float(hi.get("B", 0.0))
+        P2 = float(hi.get("P", 0.0))
+        if not (G1 > 0 and G2 > 0 and B2 > 0 and P2 > 0):
+            continue
+        try:
+            gamma_term = math.exp(math.lgamma(P2 / 2.0))
+            dmin = (B2 * (rg_hi ** P2)) / (gamma_term * G2)
+            if not math.isfinite(dmin) or dmin <= 0:
+                continue
+            c = P2 / dmin
+            z_target = G2 / G1 + 1.0
+            df = P2
+            # Auxiliary fractions (informational; NaN-safe if exponent invalid)
+            ratio = G2 / G1
+            try:
+                fBr = 1.0 - ratio ** (1.0 / (c - 1.0)) if c != 1.0 else float("nan")
+            except (OverflowError, ValueError):
+                fBr = float("nan")
+            try:
+                fM = 1.0 - ratio ** (1.0 / (dmin - 1.0)) if dmin != 1.0 else float("nan")
+            except (OverflowError, ValueError):
+                fM = float("nan")
+            return {
+                "level_low": i + 1, "level_high": i + 2,
+                "rg_primary": rg_lo, "rg_aggregate": rg_hi,
+                "df": df, "z_target": z_target,
+                "dmin_target": dmin, "c_target": c,
+                "fBr": fBr, "fM": fM,
+            }
+        except (OverflowError, ValueError, ZeroDivisionError):
+            continue
+    return {}
+
+
+def invariant_rescale(q: np.ndarray, I: np.ndarray,
+                      q_data: np.ndarray, I_data: np.ndarray,
+                      rg_primary: Optional[float] = None,
+                      rg_aggregate: Optional[float] = None) -> np.ndarray:
+    """Scale a model curve to the data using the *fractal-regime* invariant.
+
+    Matches Igor's `IR3A_Calculate1DIntensity`: integrate over
+    Q ∈ [0.5π/Rg_aggregate, 1.5π/Rg_primary].  This window covers the
+    Q range where the aggregate's mass-fractal scattering dominates,
+    and deliberately EXCLUDES:
+      * very low Q where a sample-level power-law from larger structures
+        inflates the data integral
+      * very high Q where flat instrumental background dominates the data
+    Without this window the model would always sit too high relative to
+    the data when either contamination is present.
+
+    Falls back to the visible-Q overlap when no usable Rg pair exists.
+    Returns *I* unchanged when the scale cannot be computed. Moved from the
+    Fractals panel in December 2026 (review section F).
+    """
+    try:
+        q_d = np.asarray(q_data, dtype=float)
+        I_d = np.asarray(I_data, dtype=float)
+        # Choose the integration window
+        qlo, qhi = None, None
+        if rg_primary is not None and rg_aggregate is not None:
+            rg_p, rg_a = float(rg_primary), float(rg_aggregate)
+            if (math.isfinite(rg_p) and math.isfinite(rg_a)
+                    and rg_p > 0 and rg_a > rg_p):
+                qlo = 0.5 * math.pi / rg_a
+                qhi = 1.5 * math.pi / rg_p
+        if qlo is None or qhi is None:
+            # Fall back to visible-Q overlap
+            qlo = max(float(np.min(q_d[q_d > 0])),
+                      float(np.min(q[q > 0])))
+            qhi = min(float(np.max(q_d[q_d > 0])),
+                      float(np.max(q[q > 0])))
+        # Always clamp to the union of both Q ranges
+        qlo = max(qlo, float(np.min(q_d[q_d > 0])),
+                  float(np.min(q[q > 0])))
+        qhi = min(qhi, float(np.max(q_d[q_d > 0])),
+                  float(np.max(q[q > 0])))
+        if qhi <= qlo:
+            return I
+        mask_d = (q_d >= qlo) & (q_d <= qhi) & (I_d > 0)
+        mask_m = (q >= qlo) & (q <= qhi) & (I > 0)
+        if not (np.any(mask_d) and np.any(mask_m)):
+            return I
+        int_d = float(np.trapezoid(I_d[mask_d], q_d[mask_d]))
+        int_m = float(np.trapezoid(I[mask_m], q[mask_m]))
+        if int_m <= 0:
+            return I
+        return I * (int_d / int_m)
+    except Exception:
+        return I
+
+
 def intensity_unified(params: FractalParams, q: np.ndarray) -> np.ndarray:
     """Two-level Beaucage Unified-fit intensity from fractal parameters.
 
@@ -607,8 +729,12 @@ def intensity_unified(params: FractalParams, q: np.ndarray) -> np.ndarray:
     Level 1 — primary sphere:
         G = 1, Rg = Rg_primary, P = 4, B = 4π / Rg_primary⁴
     Level 2 — aggregate (mass fractal):
-        G = z, Rg = Rg_aggregate, P = df,
+        G = z − 1, Rg = Rg_aggregate, P = df,
         B = (G·P / Rg^P) · Γ(P/2),  RgCutoff = Rg_primary
+
+    G₂ = z − 1 as in Igor (``Level2G = zval - 1``, assuming G₁ = 1), so the
+    forward intensity is G₁ + G₂ = z primaries.  It is also the inverse of
+    the ``Z = G2/G1 + 1`` relation used to read z back from a Unified fit.
     """
     q = np.asarray(q, dtype=np.float64)
     if not (math.isfinite(params.rg_primary) and params.rg_primary > 0):
@@ -622,25 +748,27 @@ def intensity_unified(params: FractalParams, q: np.ndarray) -> np.ndarray:
         RgCO=0.0,
         correlations=False,
     )
-    I1 = _unified_level_intensity(q, pop1)
+    I1 = unified_level_intensity(q, pop1)
 
     if (math.isfinite(params.rg_aggregate) and params.rg_aggregate > 0
             and math.isfinite(params.df) and params.df > 0):
         rg2 = float(params.rg_aggregate)
         df = float(params.df)
         z = float(params.z)
-        # B for the aggregate level (matches Igor's IR3A_Calculate1DIntensity)
+        # G and B of the aggregate level, as Igor's IR3A_Calculate1DIntensity
+        # (IR3_3DModels.ipf): Level2G = z - 1, Level2B from Level2G.
+        G2 = z - 1.0
         try:
-            B2 = (z * df / (rg2 ** df)) * math.gamma(df * 0.5)
+            B2 = (G2 * df / (rg2 ** df)) * math.gamma(df * 0.5)
         except (OverflowError, ValueError):
             B2 = 0.0
         pop2 = UnifiedLevelPopulation(
-            G=z, Rg=rg2,
+            G=G2, Rg=rg2,
             B=B2, P=df,
             RgCO=rg1,                  # Rg-cutoff at primary level
             correlations=False,
         )
-        I2 = _unified_level_intensity(q, pop2)
+        I2 = unified_level_intensity(q, pop2)
     else:
         I2 = np.zeros_like(q)
 

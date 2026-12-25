@@ -52,6 +52,9 @@ shared ones** — those are what gets reimplemented by accident.
 | Module | Lines | Purpose |
 |---|---:|---|
 | `unified.py` | 1687 | Unified Fit model (Beaucage levels) |
+| `unified_utils.py` | 150 | Unified analysis helpers: initial-parameter estimate, size moments |
+| `serialisable.py` | 75 | `SerialisableDataclass` — field-driven `to_dict`/`from_dict` shared by Modeling, Carbon, Fractals |
+| `backgrounds.py` | 140 | Power-law and flat background estimates from a Q window (SAXS Morph, Simple Fits) |
 | `sizes.py` | 1824 | Particle size-distribution fitting (MaxEnt, Reg, TNNLS, MCSaS) |
 | `modeling.py` | 2698 | Modeling tool engine — multi-population forward model |
 | `simple_fits.py` | 1706 | Simple Fits model library (`MODEL_REGISTRY`) |
@@ -87,6 +90,7 @@ shared ones** — those are what gets reimplemented by accident.
 | Module | Lines | Purpose |
 |---|---:|---|
 | `nxcansas_unified.py` | 573 | Unified Fit results ↔ `entry/unified_fit_results` |
+| `unified_text_export.py` | 80 | Plain-text table of a Unified model and its data |
 | `nxcansas_sizes.py` | 373 | Size-distribution results |
 | `nxcansas_modeling.py` | 404 | Modeling results |
 | `nxcansas_simple_fits.py` | 361 | Simple Fits results (group is `entry/simple_fit_results`) |
@@ -272,7 +276,7 @@ Nothing here imports `zmq` at module level. See `docs/reference/zmq-service.md`.
 | Module | Lines | Purpose |
 |---|---:|---|
 | `state/state_manager.py` | 930 | Schema-versioned JSON settings; per-tool default blocks |
-| `plotting/unified_plots.py` | 409 | Headless matplotlib for Unified Fit |
+| `plotting/unified_plots.py` | 220 | Headless matplotlib for Unified Fit (re-exports the moved helpers) |
 | `plotting/plot_saxs.py` | 395 | `plot_saxs` multi-file CLI plotting utility |
 | `diagnostics.py` | 609 | `pyirena-doctor` |
 | `logging_setup.py` | 166 | Rotating log configuration |

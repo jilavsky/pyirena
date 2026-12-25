@@ -15,6 +15,7 @@ The model combines multiple structural levels, each described by:
 With optional correlations using Born-Green approximation.
 """
 
+import logging
 import warnings
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -25,6 +26,8 @@ from scipy.optimize import least_squares
 from scipy.special import digamma, erf, gamma
 
 from pyirena.core.smearing import SlitSmearer
+
+log = logging.getLogger(__name__)
 
 #: Version of the Unified Fit *setup state* — the dict the panel collects,
 #: the StateManager stores and ``_pyirena_config`` embeds.
@@ -348,6 +351,16 @@ def panel_auto_limits(name: str, value: float) -> Tuple[float, float]:
     :meth:`UnifiedFitModel.fit_with_limit_walking` to walk pinned
     parameters toward a distant optimum.
 
+    The clamp to the sensible range applies only while the value lies inside
+    that range. A value already outside it (a fit that ended at P = 0.9, or
+    PACK = 14) gets the plain multiplicative window, stretched to reach back
+    to the edge of the sensible range. The window therefore always contains
+    the value, its low limit is always below its high limit, and the next
+    fit can move the value back into the range. Clamping such a value used
+    to build a window that excluded it (P = 0.9 gave (1.0, 1.35)) or was
+    inverted (P = 0.5 gave (1.0, 0.75)). SciPy rejects both, so the fit
+    raised instead of returning.
+
     Args:
         name:  One of 'G', 'Rg', 'B', 'P', 'ETA', 'PACK'.
         value: Current parameter value (must be > 0 for a useful window).
@@ -356,16 +369,29 @@ def panel_auto_limits(name: str, value: float) -> Tuple[float, float]:
         (low, high) limits.
     """
     v = float(value)
-    if name == 'P':
-        return (max(1.0, v * 0.5), min(5.0, v * 1.5))
-    if name == 'Rg':
-        return (max(0.1, v * 0.2), v * 5.0)
-    if name == 'ETA':
-        return (max(0.1, v * 0.2), v * 5.0)
-    if name == 'PACK':
-        return (max(0.0, v * 0.2), min(12.0, v * 5.0))
-    # G, B: plain multiplicative window
-    return (v * 0.2, v * 5.0)
+    # (low factor, high factor, low clamp, high clamp)
+    policy = {
+        'P':    (0.5, 1.5, 1.0, 5.0),
+        'Rg':   (0.2, 5.0, 0.1, None),
+        'ETA':  (0.2, 5.0, 0.1, None),
+        'PACK': (0.2, 5.0, 0.0, 12.0),
+    }
+    lo_f, hi_f, lo_clamp, hi_clamp = policy.get(name, (0.2, 5.0, None, None))
+    lo, hi = v * lo_f, v * hi_f
+    if lo_clamp is not None:
+        if v >= lo_clamp:
+            lo = max(lo_clamp, lo)
+        else:
+            # Below the sensible range: keep the value inside the window and
+            # let the window reach back up to the range, so a fit that strayed
+            # (P → 0 while B was pinned) can return on the next pass.
+            hi = max(hi, lo_clamp)
+    if hi_clamp is not None:
+        if v <= hi_clamp:
+            hi = min(hi_clamp, hi)
+        else:
+            lo = min(lo, hi_clamp)
+    return (lo, hi)
 
 
 class UnifiedFitModel:
@@ -419,6 +445,9 @@ class UnifiedFitModel:
         self.fit_intensity: Optional[np.ndarray] = None
         self.chi_squared: Optional[float] = None
         self.reduced_chi_squared: Optional[float] = None
+        # Number of parameters the optimiser varied in the last fit (fixed and
+        # linked ones excluded); the degrees of freedom use this.
+        self.n_fit_params: int = 0
 
     # ── Serialisation ────────────────────────────────────────────────────
 
@@ -431,6 +460,9 @@ class UnifiedFitModel:
             'An implementation detail of how the solver gets its gradient. It '
             'does not change the fitted result, and fit() falls back to finite '
             'differences by itself if the analytic path raises.',
+        'n_fit_params':
+            'A fit output, like chi_squared: how many parameters the last fit '
+            'varied. It is recomputed by every fit, not a setting.',
     }
 
     def to_dict(self) -> dict:
@@ -620,26 +652,6 @@ class UnifiedFitModel:
             return self.calculate_intensity(q)
         return smearer.smear_model(self.calculate_intensity)
 
-    def apply_slit_smearing(self, q: np.ndarray, intensity: np.ndarray) -> np.ndarray:
-        """Slit-smear an already-tabulated intensity curve.
-
-        Kept for backward compatibility; uses :func:`smearing.smear_curve`
-        (power-law extrapolation beyond qmax).  Prefer
-        :meth:`calculate_intensity_smeared`, which evaluates the analytic model
-        on an extended grid and avoids extrapolation entirely.
-
-        Args:
-            q: Scattering vector [1/Angstrom]
-            intensity: Calculated intensity [cm^-1]
-
-        Returns:
-            Slit-smeared intensity [cm^-1] (unchanged when smearing is off).
-        """
-        if not self.use_slit_smearing or self.slit_length <= 0:
-            return intensity
-        from pyirena.core.smearing import smear_curve
-        return smear_curve(q, intensity, self.slit_length)
-
     def _pack_parameters(self) -> np.ndarray:
         """Pack all fittable parameters into a 1D array."""
         params = []
@@ -732,6 +744,57 @@ class UnifiedFitModel:
                 for name, value in original.items():
                     setattr(level, name, value)
             self.background_limits = saved_background
+
+    def _parameter_names(self) -> List[str]:
+        """Names of the packed parameters, in :meth:`_pack_parameters` order."""
+        names: List[str] = []
+        for i, level in enumerate(self.levels, start=1):
+            if level.fit_Rg:
+                names.append(f'Level {i} Rg')
+            if level.fit_G:
+                names.append(f'Level {i} G')
+            if level.fit_P:
+                names.append(f'Level {i} P')
+            if level.fit_B and not level.link_B and not level.mass_fractal:
+                names.append(f'Level {i} B')
+            if level.fit_ETA_effective:
+                names.append(f'Level {i} ETA')
+            if level.fit_PACK_effective:
+                names.append(f'Level {i} PACK')
+            if level.fit_RgCO and not level.link_RGCO:
+                names.append(f'Level {i} RgCO')
+        if self.fit_background:
+            names.append('background')
+        return names
+
+    def _start_inside_bounds(self, p0: np.ndarray, lower: np.ndarray,
+                             upper: np.ndarray) -> np.ndarray:
+        """Check the bounds and move a start value that lies outside them.
+
+        Inverted or empty limits (low >= high) are a setup error and raise a
+        ``ValueError`` naming the parameter. A start value outside valid
+        limits is clipped onto the nearest limit, with a logged note, rather
+        than letting SciPy reject the whole fit.
+        """
+        p0 = np.asarray(p0, dtype=float)
+        if p0.size == 0:
+            return p0
+        names = self._parameter_names()
+        bad = np.flatnonzero(~(lower < upper))
+        if bad.size:
+            detail = ', '.join(f'{names[k]} ({lower[k]:.4g} .. {upper[k]:.4g})'
+                               for k in bad)
+            raise ValueError(
+                f"Unified fit limits are inverted or empty: {detail}. "
+                "The low limit must be below the high limit.")
+        clipped = np.clip(p0, lower, upper)
+        for k in np.flatnonzero(clipped != p0):
+            log.info("Unified fit: start value of %s (%.6g) is outside its "
+                     "limits %.6g .. %.6g; starting from %.6g.",
+                     names[k], p0[k], lower[k], upper[k], clipped[k])
+        if np.any(clipped != p0):
+            self._unpack_parameters(clipped)
+        return clipped
 
     def _get_bounds(self) -> Tuple[np.ndarray, np.ndarray]:
         """Get parameter bounds for fitting."""
@@ -1023,6 +1086,7 @@ class UnifiedFitModel:
         # Get bounds
         with self.default_bounds(no_limits):
             lower, upper = self._get_bounds()
+        p0 = self._start_inside_bounds(p0, lower, upper)
 
         # Perform fit
         # x_scale='jac' auto-rescales each parameter by its Jacobian-column
@@ -1127,6 +1191,7 @@ class UnifiedFitModel:
         # Degrees of freedom
         n_data = len(self.q_data)
         n_params = len(p0)
+        self.n_fit_params = n_params
         dof = n_data - n_params
 
         self.reduced_chi_squared = self.chi_squared / dof if dof > 0 else np.inf
@@ -1142,10 +1207,16 @@ class UnifiedFitModel:
         fit_succeeded = np.isfinite(self.chi_squared) and len(self.levels) > 0
         results = {
             'success': fit_succeeded,
+            # The optimiser's own verdict, kept apart from 'success' (an
+            # accepted, finite result): False when the last restart stopped
+            # at the evaluation budget. 'message' says why it stopped.
+            'converged': bool(self.fit_result.success),
             'message': self.fit_result.message,
             'chi_squared': self.chi_squared,
             'reduced_chi_squared': self.reduced_chi_squared,
             'n_iterations': self.fit_result.nfev,
+            'n_params': n_params,
+            'dof': dof,
             'levels': self.levels,
             'background': self.background,
             'fit_intensity': self.fit_intensity,
@@ -1153,6 +1224,28 @@ class UnifiedFitModel:
         }
 
         return results
+
+    def fit_quality(self, n_bands: int = 4) -> Optional[Dict]:
+        """Fit-quality metrics of the last fit, scored where it was fitted.
+
+        Uses exactly what the optimiser used: the fitted points (the fit Q
+        range, invalid points removed), the uncertainties after the shared
+        σ ≤ 0 repair (``None`` = unit weights), the smeared model when
+        smearing is on, and the number of parameters actually varied. Every
+        interface (GUI, batch, API) passes this to the writer, so a saved
+        ``fit_quality`` group reports the same χ² and degrees of freedom as
+        the live fit.
+
+        Returns:
+            The :func:`~pyirena.core.fit_metrics.fit_quality_metrics` dict, or
+            ``None`` before any fit.
+        """
+        if self.fit_intensity is None or self.q_data is None or self.I_data is None:
+            return None
+        from pyirena.core.fit_metrics import fit_quality_metrics
+        return fit_quality_metrics(
+            self.q_data, self.I_data, self.fit_intensity, self.error_data,
+            n_params=max(1, int(self.n_fit_params)), n_bands=n_bands)
 
     # ── Limit walking (GUI-style repeated fitting) ────────────────────────
 
@@ -1164,19 +1257,14 @@ class UnifiedFitModel:
 
         A parameter counts as pinned when it sits within 0.1 % of either
         bound.  Parameters at a zero bound are skipped — recentring a window
-        around zero cannot make progress.  ETA/PACK use their *effective*
-        fit flags (they are only live when correlations are on).
+        around zero cannot make progress.  Only free parameters count (see
+        :meth:`_is_free_parameter`): a derived B or an inactive ETA/PACK
+        sitting at its limit is not something a refit can move.
         """
         pinned = []
         for i, level in enumerate(self.levels[:self.num_levels]):
             for name in self._WALKABLE:
-                if name == 'ETA':
-                    if not level.fit_ETA_effective:
-                        continue
-                elif name == 'PACK':
-                    if not level.fit_PACK_effective:
-                        continue
-                elif not getattr(level, f'fit_{name}', False):
+                if not self._is_free_parameter(level, name):
                     continue
                 value = float(getattr(level, name))
                 lo, hi = getattr(level, f'{name}_limits')
@@ -1223,7 +1311,7 @@ class UnifiedFitModel:
                 break
             for level in self.levels[:self.num_levels]:
                 for name in self._WALKABLE:
-                    if not getattr(level, f'fit_{name}', False):
+                    if not self._is_free_parameter(level, name):
                         continue
                     value = float(getattr(level, name))
                     if value <= 0:
@@ -1232,6 +1320,23 @@ class UnifiedFitModel:
                             panel_auto_limits(name, value))
             result = self.fit(q, intensity, error, **fit_kwargs)
         return result
+
+    @staticmethod
+    def _is_free_parameter(level: 'UnifiedLevel', name: str) -> bool:
+        """True when *name* is a free fit parameter of *level*.
+
+        Mirrors :meth:`_pack_parameters`: B is derived (not free) under
+        ``link_B`` or ``mass_fractal``, and ETA/PACK are live only when
+        correlations are on. Limit walking must not rewrite the limits of a
+        parameter the optimizer never sees.
+        """
+        if name == 'ETA':
+            return level.fit_ETA_effective
+        if name == 'PACK':
+            return level.fit_PACK_effective
+        if name == 'B' and (level.link_B or level.mass_fractal):
+            return False
+        return bool(getattr(level, f'fit_{name}', False))
 
     # ── Monte-Carlo uncertainty ───────────────────────────────────────────
 
@@ -1244,10 +1349,12 @@ class UnifiedFitModel:
         """Monte-Carlo parameter uncertainties, as Irena's "Analyze Results".
 
         Each pass refits a copy of *this* model — same levels, fit flags,
-        limits, links and slit smearing — to ``I + σ·N(0,1)`` (clipped to
-        positive values), starting from the current parameter values, so the
-        spread describes exactly the model the fit used. Call it on the
-        fitted model. The model itself is not modified.
+        limits, links and slit smearing — to ``I + σ·N(0,1)``, starting from
+        the current parameter values, so the spread describes exactly the
+        model the fit used. Perturbed points that go negative are kept, as
+        the main fit keeps measured I ≤ 0 (fit-runner decision, 2026-11-10);
+        clipping them to a positive floor biased weak points upward. Call it
+        on the fitted model. The model itself is not modified.
 
         Args:
             q, intensity: The fitted Q range.
@@ -1292,8 +1399,7 @@ class UnifiedFitModel:
         for key in self.MC_LEVEL_KEYS:
             samples[key] = [[] for _ in range(n_lv)]
 
-        noisy = mcu.perturbed_intensities(intensity, sigma, n_runs, seed,
-                                          floor=mcu.POSITIVE_FLOOR)
+        noisy = mcu.perturbed_intensities(intensity, sigma, n_runs, seed)
         n_done = 0
         for I_k in noisy:
             if mcu.cancelled(cancel_cb):
@@ -1329,84 +1435,6 @@ class UnifiedFitModel:
             ],
         }
         return out
-
-    def calculate_invariant(self, level_idx: int = 0,
-                           q_min: float = 0.0,
-                           q_max: Optional[float] = None) -> Dict[str, float]:
-        """
-        Calculate the scattering invariant Q for a given level.
-
-        Q = ∫₀^∞ I(q) q² dq
-
-        Note:
-            This integrates over an explicit [q_min, q_max] range (default:
-            the data range).  For the Igor-equivalent calculation used by the
-            GUI and batch API — fixed Qmax = 2*pi/(Rg/10) with Simpson
-            integration — use :func:`compute_invariant_sv` instead.
-
-            The invariant is ALWAYS computed from the ideal (pinhole) model
-            intensity — even when the data are slit smeared and the fit used
-            slit smearing.  This is valid because the fitted parameters are
-            ideal-space; the smearing only affects the comparison with data.
-            Callers should label it "from ideal model" when data are slit
-            smeared (Unified Fit Q1 decision, 2026-07-20).
-
-        Args:
-            level_idx: Level index (0-based)
-            q_min: Minimum q for integration [1/Angstrom]
-            q_max: Maximum q for integration [1/Angstrom]
-
-        Returns:
-            Dictionary with invariant and related quantities
-        """
-        level = self.levels[level_idx]
-
-        if q_max is None:
-            if self.q_data is not None:
-                q_max = self.q_data[-1]
-            else:
-                q_max = 1.0  # Default
-
-        # Create q array for integration
-        q = np.linspace(q_min, q_max, 1000)
-
-        # Calculate intensity
-        intensity = self.calculate_level_intensity(q, level_idx)
-
-        # Integrate I(q) * q^2
-        # At q=0 the power-law term blows up to +inf (the erf denominator is
-        # clamped to a constant instead of vanishing like q), so the bin
-        # evaluates to inf*0 = nan and poisons the integral.  Its true
-        # contribution to I(q)*q^2 there is 0, so zero out any non-finite bin
-        # (and silence the expected inf*0 warning from that single bin).
-        with np.errstate(invalid='ignore', over='ignore'):
-            integrand = intensity * q ** 2
-        integrand = np.where(np.isfinite(integrand), integrand, 0.0)
-        invariant = np.trapezoid(integrand, q)
-
-        # Add analytic Porod tail beyond q_max when there is no cutoff.
-        # Skip when P ~ 3 (the (3-P) denominator is singular there).
-        if level.RgCO < 0.1:
-            denom = 3.0 - abs(level.P)
-            if abs(denom) > 1e-6:
-                invariant += -level.B * q_max ** denom / denom
-
-        # Convert from cm^-1 Angstrom^-3 to cm^-4
-        invariant_cm4 = invariant * 1e24
-
-        # Surface/volume ratio, only meaningful in the Porod regime (P ~ 4).
-        # 1e4 converts pi*B/Q from A^-1 to m^2/cm^3 (matches Igor Irena).
-        surf_to_vol = None
-        if 3.95 <= level.P <= 4.05 and invariant > 0:
-            surf_to_vol = 1e4 * np.pi * level.B / invariant  # m^2/cm^3
-
-        return {
-            'invariant': invariant,
-            'invariant_cm4': invariant_cm4,
-            'surface_to_volume': surf_to_vol,
-            'q_min': q_min,
-            'q_max': q_max
-        }
 
     def get_parameter_summary(self) -> str:
         """Generate a formatted summary of all parameters."""
@@ -1719,6 +1747,40 @@ def fit_local_power_law(
     if warning:
         result["warning"] = warning
     return result
+
+
+def unified_setup_state(model: "UnifiedFitModel",
+                        fit_q_min: Optional[float] = None,
+                        fit_q_max: Optional[float] = None,
+                        no_limits: bool = False,
+                        panel_options: Optional[dict] = None) -> dict:
+    """The setup to embed with a saved Unified fit, in the core dialect.
+
+    One builder for every non-GUI writer (control API and batch), so a file
+    records the same thing whichever interface produced it: the model's
+    settings as they are after the fit (``to_dict()`` — fitted values, fit
+    flags, bounds, links, ``K``, ``mass_fractal``, the ``correlated`` flag),
+    the Q range the fit used, and the options it actually ran with
+    (``no_limits``). The panel reads this dialect, so *Load Setup from File…*
+    restores it.
+
+    Args:
+        model: The fitted model.
+        fit_q_min, fit_q_max: Fit range (``None`` = open), stored as the
+            panel's ``cursor_left`` / ``cursor_right``.
+        no_limits: Whether the fit ran without limits.
+        panel_options: GUI-only switches to carry over (``update_auto``,
+            ``display_local``, ``skip_fit_check``, ``store_local``); default
+            off.
+    """
+    state = model.to_dict()
+    state["schema_version"] = UNIFIED_STATE_SCHEMA_VERSION
+    state["cursor_left"] = fit_q_min
+    state["cursor_right"] = fit_q_max
+    state["no_limits"] = bool(no_limits)
+    for key in ("update_auto", "display_local", "skip_fit_check", "store_local"):
+        state[key] = bool((panel_options or {}).get(key, False))
+    return state
 
 
 def compute_invariant_sv(

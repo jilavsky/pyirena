@@ -177,8 +177,8 @@ def _q_range_of(block: Any) -> Tuple[Optional[float], Optional[float]]:
     return _num("q_min"), _num("q_max")
 
 
-def unwrap_config(config: Dict, tool: Optional[str] = None
-                  ) -> Tuple[str, Dict, _Envelope]:
+def unwrap_config(config: Dict, tool: Optional[str] = None, *,
+                  allow_bare: bool = True) -> Tuple[str, Dict, _Envelope]:
     """Return ``(tool, section, envelope)`` for any wrapper pyIrena writes.
 
     pyIrena writes a tool's settings inside four different wrappers, and for
@@ -197,6 +197,13 @@ def unwrap_config(config: Dict, tool: Optional[str] = None
 
     A bare tool section with *tool* given is accepted too. The settings are
     the same object in all five cases; only the wrapper differs.
+
+    *allow_bare* False refuses that fifth case. Batch reads a config *file*,
+    which pyIrena only ever writes inside one of the four wrappers; taking
+    any JSON object as a bare section there would fit an unrelated file as
+    an all-defaults model. (Batch used to enforce this with its own header
+    check ahead of this reader, which also refused the ``export_results()``
+    reply — AGENTS.md invariant 6.)
     """
     if not isinstance(config, dict):
         raise ConfigError(f"config must be an object, got {type(config).__name__}.")
@@ -260,6 +267,11 @@ def unwrap_config(config: Dict, tool: Optional[str] = None
     #    tool (or an empty one) is fitted as an all-defaults model.
     if PYIRENA_CONFIG_HEADER in config:
         raise ConfigError(f"Config has no '{tool}' section.")
+    if not allow_bare:
+        raise ConfigError(
+            f"Not a pyIrena configuration: no '{tool}' section, results-file "
+            "state or export_results() reply found."
+        )
     if detected is None or detected == tool:
         return tool, config, env
 

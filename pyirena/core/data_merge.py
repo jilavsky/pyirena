@@ -126,6 +126,63 @@ class MergeResult:
 # Main engine
 # ---------------------------------------------------------------------------
 
+#: Half-width (as a factor) of the scale search window around the
+#: median-ratio estimate: the scale may lie within 1e-3…1e3 × that ratio.
+_SCALE_WINDOW = 1.0e3
+
+_PARAM_NAMES = ("background", "scale", "Q shift")
+
+
+def _params_on_bounds(values, bounds, fitted, rtol: float = 1e-6) -> list:
+    """Names of fitted parameters that ended on (or within *rtol* of) a bound.
+
+    A solution resting on a search bound was set by the bound, not by the
+    data; the merge must report that instead of success.
+    """
+    hit = []
+    for name, v, (lo, hi), free in zip(_PARAM_NAMES, values, bounds, fitted):
+        if not free:
+            continue
+        span = max(abs(hi - lo), 1e-300)
+        tol = rtol * max(abs(lo), abs(hi), span)
+        if v <= lo + tol or v >= hi - tol:
+            hit.append(name)
+    return hit
+
+
+def _bound_message(on_bound: list) -> str:
+    if not on_bound:
+        return ""
+    return ("Merge failed: " + ", ".join(on_bound) + " reached its search bound — "
+            "the value is set by the bound, not the data. Check the overlap "
+            "range and whether the two datasets really overlap.")
+
+
+#: Filename tokens that name the instrument or reduction step rather than the
+#: sample; left out of the pairing key so ``sampleA_usaxs_007`` pairs with
+#: ``sampleA_saxs_007`` (compared case-insensitively).
+INSTRUMENT_TOKENS = frozenset({'usaxs', 'saxs', 'waxs', 'swaxs', 'maxs', 'smr', 'dsm'})
+
+
+def pairing_key(stem: str) -> Tuple[str, Optional[int]]:
+    """Pairing key of a file stem: ``(name without order number, order number)``.
+
+    See :meth:`DataMerge.match_files` for the rule. The order number is the
+    last ``_``/``-``-separated token made only of digits, as an ``int``;
+    ``None`` when there is none. Instrument tokens (:data:`INSTRUMENT_TOKENS`)
+    are dropped from the name part.
+    """
+    tokens = [t for t in re.split(r'[_\-]', stem) if t != '']
+    number = None
+    for i in range(len(tokens) - 1, -1, -1):
+        if tokens[i].isdigit():
+            number = int(tokens[i])
+            tokens = tokens[:i] + tokens[i + 1:]
+            break
+    name = [t for t in tokens if t.lower() not in INSTRUMENT_TOKENS]
+    return '_'.join(name), number
+
+
 class DataMerge:
     """Core merge engine — no GUI dependencies."""
 
@@ -230,15 +287,20 @@ class DataMerge:
         # return the wrong slope (matching the degenerate BG≈I1, scale≈0 solution).
         # The median ratio is not sensitive to peak positions and always gives a
         # reasonable starting point.
-        if config.fit_scale:
-            if config.scale_dataset == 2 and med2 > 0:
-                scale_init = float(np.clip(med1 / med2, 0.001, 1000.0))
-            elif config.scale_dataset == 1 and med1 > 0:
-                scale_init = float(np.clip(med2 / med1, 0.001, 1000.0))
-            else:
-                scale_init = 1.0
-        else:
-            scale_init = config.fixed_scale_value
+        #
+        # The scale bounds are centred on that ratio — three decades either
+        # side — rather than fixed at 0.001–1000: detector counts against
+        # absolute intensity routinely need a factor outside that window, and
+        # the old bounds clipped it and still reported success.
+        ratio = 1.0
+        if config.scale_dataset == 2 and med2 > 0:
+            ratio = med1 / med2
+        elif config.scale_dataset == 1 and med1 > 0:
+            ratio = med2 / med1
+        if not (np.isfinite(ratio) and ratio > 0):
+            ratio = 1.0
+        bounds_scale = (ratio * _SCALE_WINDOW ** -1, ratio * _SCALE_WINDOW)
+        scale_init = ratio if config.fit_scale else config.fixed_scale_value
 
         # Background starts at 0 when fitted — the BG regularisation in
         # _objective_wrapper keeps it small and avoids the scale–BG valley.
@@ -266,11 +328,12 @@ class DataMerge:
                 q1, I1, dI1, q2, I2, dI2, config,
                 scale_init=scale_init, max_bg=max_bg,
                 n_pts_init=int(mask2_init.sum()),
+                bounds_scale=bounds_scale,
             )
 
         bounds = [
             (-max_bg, max_bg),  # background
-            (0.001, 1000.0),      # scale
+            bounds_scale,       # scale
             (-0.1, 0.1),        # q_shift
         ]
 
@@ -322,16 +385,8 @@ class DataMerge:
         if not fixed_qshift:
             free_p0.append(p0[2]); free_bounds.append(bounds[2])
 
-        if not free_p0:
-            # Nothing to optimise — just evaluate at defaults
-            chi2 = self._objective(p0, q1, I1, dI1, q2, I2, dI2, config)
-            n_pts = int(mask2_init.sum())
-            return MergeResult(
-                scale=1.0, q_shift=0.0, background=0.0,
-                success=True, chi_squared=chi2,
-                n_overlap_points=n_pts,
-                message="No free parameters — nothing to optimise.",
-            )
+        # free_p0 is never empty: the guard at the top refuses a call with
+        # neither scale nor background free.
 
         opt = minimize(
             _objective_wrapper,
@@ -364,14 +419,16 @@ class DataMerge:
             & (I2_adj > 0) & np.isfinite(I2_adj)
         )
 
+        on_bound = _params_on_bounds(
+            params_final, bounds, (not fixed_bg, not fixed_scale, not fixed_qshift))
         return MergeResult(
             scale=params_final[1],
             q_shift=params_final[2],
             background=params_final[0],
-            success=opt.success or opt.fun < 1e10,
+            success=bool(opt.success or opt.fun < 1e10) and not on_bound,
             chi_squared=float(opt.fun),
             n_overlap_points=int(mask2_final.sum()),
-            message=opt.message,
+            message=_bound_message(on_bound) or opt.message,
         )
 
     def merge(
@@ -454,11 +511,26 @@ class DataMerge:
         strip1: str = "",
         strip2: str = "",
     ) -> List[Tuple[str, str]]:
-        """Match files by (prefix-before-first-underscore, last-integer-in-stem).
+        """Match files by (stem without its order number, order number as an integer).
 
-        Files that share both parts of the key are considered a pair.
-        Unmatched files are silently skipped.  If multiple files in one folder
-        share the same key, a warning is printed and the first is used.
+        The key rule: the stem (after *strip*) is split at ``_`` and ``-``;
+        the **order number** is the last token made only of digits, and it is
+        compared as an integer, so ``S1_0001`` pairs with ``S1_001``. The rest
+        of the stem — every other token, in order — must be identical, so
+        ``Al_alloyA_0007`` does not pair with ``Al_alloyB_0007``, except that
+        instrument tokens (``usaxs``, ``saxs``, ``waxs``, …, see
+        :data:`INSTRUMENT_TOKENS`) are ignored, so ``sampleA_usaxs_007``
+        pairs with ``sampleA_saxs_007``. Other instrument codes glued to the
+        name are removed with *strip1*/*strip2*. A token
+        that mixes letters and digits (``v2``, ``84min``) is part of the name,
+        never the order number: ``S1_0001_v2`` has key ``("S1_v2", 1)``. A
+        stem without an all-digit token pairs only with the identical stem.
+        (Until 2026-12 the key was the text before the first underscore plus
+        the last digit run anywhere, compared as text; review finding 34.)
+
+        Files that share the key are considered a pair. Unmatched files are
+        skipped. If multiple files in one folder share the same key, a
+        warning is logged and the first is used.
 
         Some facilities glue an instrument code onto the sample name instead
         of keeping the base name identical across sets, e.g.
@@ -482,20 +554,16 @@ class DataMerge:
         -------
         list of (name1, name2) tuples sorted by the common key.
         """
-        def _extract_key(fname: str, strip_pattern: str) -> Optional[Tuple[str, str]]:
+        def _extract_key(fname: str, strip_pattern: str):
             stem = Path(fname).stem
             if strip_pattern:
                 try:
                     stem = re.sub(strip_pattern, '', stem, count=1)
                 except re.error:
                     log.warning("Invalid strip pattern %r; ignoring.", strip_pattern)
-            prefix = stem.split('_')[0]
-            numbers = re.findall(r'\d+', stem)
-            if not numbers:
-                return None
-            return (prefix, numbers[-1])
+            return pairing_key(stem)
 
-        dict1: dict[Tuple[str, str], str] = {}
+        dict1: dict = {}
         for f in filenames1:
             k = _extract_key(f, strip1)
             if k is None:
@@ -506,7 +574,7 @@ class DataMerge:
             else:
                 dict1[k] = f
 
-        dict2: dict[Tuple[str, str], str] = {}
+        dict2: dict = {}
         for f in filenames2:
             k = _extract_key(f, strip2)
             if k is None:
@@ -517,7 +585,8 @@ class DataMerge:
             else:
                 dict2[k] = f
 
-        common_keys = sorted(set(dict1.keys()) & set(dict2.keys()))
+        common_keys = sorted(set(dict1.keys()) & set(dict2.keys()),
+                             key=lambda k: (k[0], -1 if k[1] is None else k[1]))
         return [(dict1[k], dict2[k]) for k in common_keys]
 
     # ------------------------------------------------------------------ #
@@ -640,6 +709,7 @@ class DataMerge:
         scale_init: float,
         max_bg: float,
         n_pts_init: int,
+        bounds_scale: Tuple[float, float] = (0.001, 1000.0),
     ) -> MergeResult:
         """Analytical WLS optimizer for scale_dataset=2.
 
@@ -654,8 +724,9 @@ class DataMerge:
         regularisation penalty needed.
         """
         bounds_bg     = (-max_bg, max_bg)
-        bounds_scale  = (0.001, 1000.0)
         bounds_qshift = (-0.1, 0.1)
+        all_bounds = (bounds_bg, bounds_scale, bounds_qshift)
+        fitted = (config.fit_background, config.fit_scale, config.fit_qshift)
 
         def _solve_at_qshift(q_shift: float) -> Tuple[float, float, float, int]:
             """Return (bg, scale, chi2, n_pts) for the given q_shift."""
@@ -674,7 +745,8 @@ class DataMerge:
                 if bg is None:
                     # Degenerate: DS2 nearly constant — fall back to medians
                     scale = float(np.clip(
-                        np.median(I1_ov) / np.median(I2_interp), 0.001, 1000.0
+                        np.median(I1_ov) / np.median(I2_interp),
+                        bounds_scale[0], bounds_scale[1],
                     ))
                     w  = 1.0 / sigma ** 2
                     bg = float(np.clip(
@@ -724,12 +796,14 @@ class DataMerge:
             # --- pure analytical, no Nelder-Mead ---
             q_shift = config.fixed_qshift_value
             bg, scale, chi2, n_pts = _solve_at_qshift(q_shift)
+            on_bound = _params_on_bounds([bg, scale, q_shift], all_bounds, fitted)
             return MergeResult(
                 scale=scale, q_shift=q_shift, background=bg,
-                success=(chi2 < 1e29),
+                success=(chi2 < 1e29) and not on_bound,
                 chi_squared=chi2,
                 n_overlap_points=n_pts if n_pts > 0 else n_pts_init,
-                message="Analytical WLS (scale_dataset=2, no Q-shift optimisation).",
+                message=(_bound_message(on_bound)
+                         or "Analytical WLS (scale_dataset=2, no Q-shift optimisation)."),
             )
 
         # --- 1-D Nelder-Mead over q_shift; (BG, scale) solved analytically ---
@@ -765,12 +839,13 @@ class DataMerge:
             qs_f = float(np.clip(opt.x[0], bounds_qshift[0], bounds_qshift[1]))
             bg_f, scale_f, chi2_f, n_pts_f = _solve_at_qshift(qs_f)
 
+        on_bound = _params_on_bounds([bg_f, scale_f, qs_f], all_bounds, fitted)
         return MergeResult(
             scale=scale_f, q_shift=qs_f, background=bg_f,
-            success=(opt.success or chi2_f < 1e10),
+            success=bool(opt.success or chi2_f < 1e10) and not on_bound,
             chi_squared=chi2_f,
             n_overlap_points=n_pts_f if n_pts_f > 0 else n_pts_init,
-            message=opt.message,
+            message=_bound_message(on_bound) or opt.message,
         )
 
     def _objective(

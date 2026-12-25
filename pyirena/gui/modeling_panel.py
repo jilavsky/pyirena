@@ -80,6 +80,7 @@ from pyirena.gui._qt import (
     Signal,
 )
 from pyirena.gui.data_loading import DataFileLoaderRow
+from pyirena.gui.fit_stamp import FitStampMixin
 from pyirena.gui.plot_export import attach_plot_export, save_plot_image
 from pyirena.gui.q_range_ui import QRangeFields
 from pyirena.gui.report_buttons import make_report_buttons
@@ -1815,8 +1816,17 @@ class PopulationTab(QWidget):
         return d
 
     def from_full_dict(self, d: dict):
-        """Restore all three panels from a state dict (used by _load_state)."""
+        """Restore all three panels from a state dict (used by _load_state).
+
+        Reads both dialects: the panel's own (type blocks ``uf``/``peak``/…)
+        and the core one (``population.to_dict()``, the active type's fields
+        flat), which batch and the control API embed with the fitted values.
+        """
         pt = d.get('pop_type', 'size_dist')
+        block_key = POPULATION_PANEL_BLOCKS.get(pt)
+        if block_key and not isinstance(d.get(block_key), dict):
+            # Core dialect: the block uses the same field names, flat.
+            d = {**d, block_key: d}
         self._building = True
         try:
             enabled = d.get('enabled', self.pop_index == 0)
@@ -2269,8 +2279,7 @@ class _FitWorker(QThread):
         except _FitCancelled:
             self.error.emit('Fit cancelled by user.')
         except Exception as exc:
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
             self.error.emit(str(exc))
 
 
@@ -2313,8 +2322,7 @@ class _MCWorker(QThread):
             )
             self.finished.emit(stds)
         except Exception as exc:
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
             self.error.emit(str(exc))
 
 
@@ -2322,11 +2330,14 @@ class _MCWorker(QThread):
 # Main panel
 # ──────────────────────────────────────────────────────────────────────────────
 
-class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
+class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
     # Series drawer (gui/series/). Modeling runs its own fit thread, so it
     # reports "busy" itself (series_fit_busy below).
     _series_tool_key = "modeling"
     _series_fit_method = "run_fit"
+    # Display, worker counts and MC run count are not fit inputs (#27).
+    _FIT_STAMP_IGNORE = ("autoupdate", "show_individual", "de_workers", "mc_workers",
+                         "n_mc_runs", "load_slit_smeared")
     _series_store_method = "save_results"
     _series_result_attr = "_last_result"
 
@@ -2343,6 +2354,10 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         self._file_path: Optional[Path] = None
         self._last_result: Optional[ModelingResult] = None
         self._fit_pending = False     # fit started, result not yet delivered
+        # Bumped on every set_data; a fit/MC that finishes under a different
+        # generation ran on the previous data and is discarded (review #26).
+        self._data_generation = 0
+        self._job_generation = 0
 
         self._engine = ModelingEngine()
         self._state = StateManager()
@@ -2774,6 +2789,8 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
 
     def load_state(self):
         mod_state = self._state.get('modeling') or {}
+        # Slit keys are saved; read them back too (review #31).
+        self._apply_slit_state(mod_state)
         self.bg_edit.setText(_fmt(mod_state.get('background', 0.0)))
         self.bg_fit_cb.setChecked(mod_state.get('fit_background', True))
         nl = mod_state.get('no_limits', False)
@@ -2937,7 +2954,7 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         the current P; checked → fit both B and P.  Writes starting values into
         the population widgets (does not run the full fit).
         """
-        from pyirena.core.saxs_morph import fit_power_law_bg, fit_power_law_bg_fixed_p
+        from pyirena.core.backgrounds import fit_power_law_bg, fit_power_law_bg_fixed_p
 
         tab = self._active_pop_tab()
         if tab is None or not tab.is_unified_level():
@@ -3135,6 +3152,8 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         self._data_q = q
         self._data_I = I
         self._data_dI = dI
+        self._data_generation += 1
+        self._fit_stamp = None   # no fit belongs to the new data (#27)
 
         # New data invalidate the previous fit. Without this, Store in File
         # after loading another file wrote the previous file's result (its
@@ -3160,14 +3179,18 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         set_robust_y_range(self.graph.iq_plot, I)
         self.graph.add_cursors(np.log10(q_min), np.log10(q_max))
 
-        # Restore saved Q range if it falls within the loaded data range
+        # Restore the saved Q range, each bound clamped to this file's data by
+        # the shared rule (#32). It used to fall back to the full range when
+        # the new grid ended slightly earlier than the saved range.
         mod_state = self._state.get('modeling') or {}
         saved_q_min = mod_state.get('q_min')
         saved_q_max = mod_state.get('q_max')
-        if (saved_q_min is not None and saved_q_max is not None
-                and saved_q_min >= q_min and saved_q_max <= q_max
-                and saved_q_min < saved_q_max):
-            self.graph.set_q_range(saved_q_min, saved_q_max)
+        if saved_q_min is not None or saved_q_max is not None:
+            from pyirena.gui.q_range_ui import clamp_q_range
+            rng = clamp_q_range(saved_q_min if saved_q_min is not None else q_min,
+                                saved_q_max if saved_q_max is not None else q_max, q)
+            if rng is not None:
+                self.graph.set_q_range(*rng)
 
         self.graph.set_status(
             f'Loaded {filename}: {len(q)} points, '
@@ -3183,7 +3206,8 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
     # ── Series drawer hooks (see gui/series/host.py) ─────────────────────────
 
     def series_fit_busy(self) -> bool:
-        return bool(self._fit_pending)
+        mc_running = self._mc_worker is not None and self._mc_worker.isRunning()
+        return bool(self._fit_pending or mc_running)
 
     def series_has_data(self) -> bool:
         return self._data_q is not None
@@ -3352,9 +3376,8 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
                 self.graph.set_status('Model graphed successfully.', 'success')
 
         except Exception as e:
-            import traceback
             self.graph.set_status(f'Error: {e}', 'error')
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     # ── Fit ──────────────────────────────────────────────────────────────────
 
@@ -3400,7 +3423,25 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         self._fit_worker.finished.connect(self._on_fit_done)
         self._fit_worker.error.connect(self._on_fit_error)
         self._fit_pending = True
+        self._start_job()
         self._fit_worker.start()
+
+    # ── Background-job bookkeeping (review #26) ──────────────────────────────
+
+    def _start_job(self) -> None:
+        """A fit or MC starts: no new file may be loaded until it ends."""
+        self._job_generation = self._data_generation
+        self.data_loader.setEnabled(False)
+
+    def _end_job(self) -> bool:
+        """A fit or MC ended. Returns False when it ran on the previous data."""
+        self.data_loader.setEnabled(True)
+        if self._job_generation == self._data_generation:
+            return True
+        self.graph.set_status(
+            'The job started on the previous data finished after new data were '
+            'loaded; its result was discarded. Fit again.', 'warning')
+        return False
 
     def _restore_fit_button(self):
         """Restore the Fit button to its normal appearance after fitting/cancel."""
@@ -3410,6 +3451,10 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
     def _on_fit_done(self, result):
         self._fit_pending = False
         self._restore_fit_button()
+        if not self._end_job():
+            self.btn_fit.setEnabled(True)
+            self.btn_graph.setEnabled(True)
+            return
         self._last_result = result
 
         try:
@@ -3475,8 +3520,7 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             else:
                 self.graph.set_status(msg, 'success')
         except Exception as exc:
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
             self.graph.set_status(f'Fit completed but display error: {exc}', 'error')
 
         # Always re-enable buttons and save state, even if display code fails
@@ -3486,10 +3530,17 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         self.btn_save.setEnabled(True)
         self.btn_revert.setEnabled(self._pre_fit_state is not None)
         self.save_state()
+        # Remember the setup this fit belongs to; Store refuses after any
+        # change to it (review #27).
+        self._stamp_fit()
 
     def _on_fit_error(self, msg: str):
         self._fit_pending = False
         self._restore_fit_button()
+        if not self._end_job():
+            self.btn_fit.setEnabled(True)
+            self.btn_graph.setEnabled(True)
+            return
         self.graph.set_status(f'Fit error: {msg}', 'error')
         self.btn_fit.setEnabled(True)
         self.btn_graph.setEnabled(True)
@@ -3543,6 +3594,7 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         self._mc_worker.progress.connect(self._on_mc_progress)
         self._mc_worker.finished.connect(self._on_mc_done)
         self._mc_worker.error.connect(self._on_mc_error)
+        self._start_job()
         self._mc_worker.start()
 
     def _restore_mc_button(self):
@@ -3558,6 +3610,11 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         self.graph.set_status(f'MC uncertainty — {done} / {total} passes …', 'working')
 
     def _on_mc_done(self, stds: dict):
+        if not self._end_job():
+            self._restore_mc_button()
+            self.btn_mc.setEnabled(self._last_result is not None)
+            self.btn_fit.setEnabled(True)
+            return
         if self._last_result is not None:
             self._last_result.params_std = stds
 
@@ -3588,6 +3645,11 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             )
 
     def _on_mc_error(self, msg: str):
+        if not self._end_job():
+            self._restore_mc_button()
+            self.btn_mc.setEnabled(self._last_result is not None)
+            self.btn_fit.setEnabled(True)
+            return
         self.graph.set_status(f'MC error: {msg}', 'error')
         self._restore_mc_button()
         self.btn_fit.setEnabled(True)
@@ -3618,9 +3680,19 @@ class ModelingPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             return None
         return {'Q': q, 'I': intensity, 'I_error': getattr(self, '_dI', None)}
 
+    def _fit_stamp_extra(self) -> dict:
+        """The fit Q range, which the setup dict leaves empty (#27)."""
+        try:
+            lo, hi = self.graph.get_q_range()
+            return {"q_range": [float(lo), float(hi)]}
+        except Exception:
+            return {"q_range": None}
+
     def save_results(self):
         """Save ModelingResult to the current HDF5 file."""
         if self._last_result is None:
+            return False
+        if self._store_blocked_by_edits():
             return False
         if self._file_path is None:
             self._file_path = Path(QFileDialog.getSaveFileName(

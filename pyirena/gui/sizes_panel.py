@@ -46,6 +46,7 @@ from pyirena.gui._qt import (
     QWidget,
 )
 from pyirena.gui.data_loading import DataFileLoaderRow
+from pyirena.gui.fit_stamp import FitStampMixin
 from pyirena.gui.fit_worker import FitJobRunner
 from pyirena.gui.plot_export import attach_plot_export, tag_curve_uncertainty
 from pyirena.gui.report_buttons import make_report_buttons
@@ -893,13 +894,15 @@ def _style_axes(plot_item):
 # SizesFitPanel
 # ─────────────────────────────────────────────────────────────────────────────
 
-class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
+class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
     # Series drawer (gui/series/): "Fit" is Fit Cmplx. Bckg. & Sizes, which runs
     # the checked power-law/background pre-fits first, as batch does (fit-runner D4).
     _series_tool_key = "sizes"
     _series_fit_method = "fit_all_action"
     _series_store_method = "store_results_to_file"
     _series_result_attr = "fit_result"
+    # Not fit inputs: changing them does not change the stored fit (#27).
+    _FIT_STAMP_IGNORE = ("unc_n_runs", "load_slit_smeared")
 
     """
     Main Sizes Distribution panel for pyIrena.
@@ -936,6 +939,9 @@ class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             self.import_params_button, self.reset_button,
             self.uncertainty_button, self.results_to_graph_button,
         ])
+        # Open / drag-and-drop stay off while a job runs, and a job that
+        # finishes after new data arrived is dropped (review #26).
+        self._jobs.add_lock(self.data_loader)
         self.load_state()
 
     # ── UI construction ──────────────────────────────────────────────────────
@@ -1930,6 +1936,12 @@ class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
     def set_data(self, q, intensity, error=None, label='Data', filepath=None,
                  is_nxcansas=False, slit_length=0.0, is_slit_smeared=False):
         """Set the SAS data to be fitted."""
+        # New data: a fit or MC still running on the previous data must not
+        # land here (review #26).
+        jobs = getattr(self, '_jobs', None)
+        if jobs is not None:
+            jobs.invalidate()
+        self._fit_stamp = None   # no fit belongs to the new data (#27)
         self.data = {
             'Q': q,
             'Intensity': intensity,
@@ -1957,9 +1969,13 @@ class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
                 self.graph_window.data_folder = str(Path(filepath).parent)
             self.graph_window.init_plots()
             self.graph_window.plot_data(q, intensity, error, label)
-            # Restore saved cursor Q range (cursors exist after plot_data)
+            # Restore saved cursor Q range (cursors exist after plot_data),
+            # clamped to this file's data by the shared rule (#32).
             if self._pending_cursor_q_range is not None:
-                self.graph_window.set_cursor_range(*self._pending_cursor_q_range)
+                from pyirena.gui.q_range_ui import clamp_q_range
+                rng = clamp_q_range(*self._pending_cursor_q_range, q)
+                if rng is not None:
+                    self.graph_window.set_cursor_range(*rng)
                 self._pending_cursor_q_range = None
 
         self.status_label.setText(f"Loaded: {label} ({len(q)} points)")
@@ -2141,8 +2157,7 @@ class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
 
         except Exception as exc:
             self.graph_window.show_error_message(f"Error computing model: {exc}")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     # ── Fit ──────────────────────────────────────────────────────────────────
 
@@ -2188,8 +2203,7 @@ class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         except Exception as exc:
             self.graph_window.show_error_message(f"Error during fitting: {exc}")
             self.status_label.setText("Fit failed")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     def _fit_failed(self, message):
         """A background inversion raised."""
@@ -2328,12 +2342,14 @@ class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             else:
                 self.graph_window.show_success_message(msg)
             self.status_label.setText(f"Fit done: χ²={chi2:.4g}, Vf={vf:.4g}")
+            # Remember the setup this fit belongs to; Store refuses after any
+            # change to it (review #27).
+            self._stamp_fit()
 
         except Exception as exc:
             self.graph_window.show_error_message(f"Error during fitting: {exc}")
             self.status_label.setText("Fit failed")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     # ── Slit-smearing display helpers ─────────────────────────────────────────
 
@@ -2421,8 +2437,7 @@ class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
                 self.graph_window.show_error_message(result['message'])
         except Exception as exc:
             self.graph_window.show_error_message(f"Error fitting P/B: {exc}")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     def fit_background_action(self):
         """Fit flat background by averaging I − B·q^(-P) in the Q range."""
@@ -2444,8 +2459,7 @@ class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
                 self.graph_window.show_error_message(result['message'])
         except Exception as exc:
             self.graph_window.show_error_message(f"Error fitting background: {exc}")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     def fit_all_action(self):
         """Fit power law (if checked), then background (if Q range specified), then sizes."""
@@ -2806,6 +2820,14 @@ class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
                 self._pending_cursor_q_range = (float(q_min), float(q_max))
             except (TypeError, ValueError):
                 self._pending_cursor_q_range = None
+            # Data already loaded: apply now, where it can be seen, instead of
+            # holding it back for the next file (#32).
+            if self._pending_cursor_q_range is not None and self.data is not None:
+                from pyirena.gui.q_range_ui import clamp_q_range
+                rng = clamp_q_range(*self._pending_cursor_q_range, self.data['Q'])
+                if rng is not None:
+                    self.graph_window.set_cursor_range(*rng)
+                self._pending_cursor_q_range = None
 
         self.rmin_edit.setText(str(state.get('r_min', 10.0)))
         self.rmax_edit.setText(str(state.get('r_max', 1000.0)))
@@ -2846,6 +2868,8 @@ class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         bg_q_max = state.get('background_q_max')
         self.bg_q_min_edit.setText(str(bg_q_min) if bg_q_min is not None else '')
         self.bg_q_max_edit.setText(str(bg_q_max) if bg_q_max is not None else '')
+        # Slit keys are saved; read them back too (review #31).
+        self._apply_slit_state(state)
 
     def load_state(self):
         state = self.state_manager.get('sizes')
@@ -3108,6 +3132,11 @@ class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         return result.get('distribution_std')
 
 
+    def _fit_stamp_extra(self) -> dict:
+        """The fit's Q range, which the setup dict does not carry (#27)."""
+        rng = self.graph_window.get_cursor_range()
+        return {"q_range": None if rng is None else [float(rng[0]), float(rng[1])]}
+
     def store_results_to_file(self):
         """Save size distribution results to NXcanSAS HDF5 file."""
         from pyirena.io.nxcansas_sizes import save_sizes_results
@@ -3119,6 +3148,8 @@ class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             self.graph_window.show_error_message(
                 "No fit results yet — run a fit first."
             )
+            return False
+        if self._store_blocked_by_edits():
             return False
 
         try:
@@ -3201,8 +3232,7 @@ class SizesFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
 
         except Exception as exc:
             self.graph_window.show_error_message(f"Error storing results: {exc}")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
         return False
 
 

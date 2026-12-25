@@ -42,6 +42,7 @@ from pyirena.core.saxs_morph import (
     SaxsMorphConfig,
     SaxsMorphResult,
 )
+from pyirena.io._group_swap import replacing_group
 from pyirena.io.h5open import open_h5
 
 log = logging.getLogger(__name__)
@@ -94,88 +95,85 @@ def save_saxs_morph_results(
             nxe.create_dataset('definition', data='NXsas')
 
         full = f'entry/{group_name}'
-        if full in f:
-            del f[full]
+        with replacing_group(f, full) as grp:
+            grp.attrs['NX_class'] = 'NXprocess'
+            grp.attrs['analysis_type'] = 'SAXS Morph'
+            grp.attrs['program'] = 'pyirena'
+            grp.attrs['timestamp'] = timestamp
 
-        grp = f.create_group(full)
-        grp.attrs['NX_class'] = 'NXprocess'
-        grp.attrs['analysis_type'] = 'SAXS Morph'
-        grp.attrs['program'] = 'pyirena'
-        grp.attrs['timestamp'] = timestamp
+            if setup_state:
+                from pyirena.io.setup_config import write_setup_config
+                write_setup_config(grp, "saxs_morph", setup_state)
 
-        if setup_state:
-            from pyirena.io.setup_config import write_setup_config
-            write_setup_config(grp, "saxs_morph", setup_state)
+            cfg = result.config
 
-        cfg = result.config
+            # ── Scalars ──────────────────────────────────────────────────────
+            for name, val in [
+                ('chi_squared', result.chi_squared),
+                ('reduced_chi_squared', result.reduced_chi_squared),
+                ('dof', result.dof),
+                ('q_min', cfg.q_min),
+                ('q_max', cfg.q_max),
+                ('volume_fraction', cfg.volume_fraction),
+                ('contrast', cfg.contrast),
+                ('power_law_B', cfg.power_law_B),
+                ('power_law_P', cfg.power_law_P),
+                ('background', cfg.background),
+                ('voxel_size', result.voxel_size),
+                ('box_size_A', result.box_size_A),
+                ('voxel_pitch_A', result.voxel_pitch_A),
+                ('phi_actual', result.phi_actual),
+                ('rng_seed', result.rng_seed_used),
+                ('rg_A', getattr(result, 'rg_A', float('nan'))),
+                ('q_max_model_A', getattr(result, 'q_max_model_A', float('nan'))),
+            ]:
+                grp.create_dataset(name, data=_h5_scalar(val))
 
-        # ── Scalars ──────────────────────────────────────────────────────
-        for name, val in [
-            ('chi_squared', result.chi_squared),
-            ('reduced_chi_squared', result.reduced_chi_squared),
-            ('dof', result.dof),
-            ('q_min', cfg.q_min),
-            ('q_max', cfg.q_max),
-            ('volume_fraction', cfg.volume_fraction),
-            ('contrast', cfg.contrast),
-            ('power_law_B', cfg.power_law_B),
-            ('power_law_P', cfg.power_law_P),
-            ('background', cfg.background),
-            ('voxel_size', result.voxel_size),
-            ('box_size_A', result.box_size_A),
-            ('voxel_pitch_A', result.voxel_pitch_A),
-            ('phi_actual', result.phi_actual),
-            ('rng_seed', result.rng_seed_used),
-            ('rg_A', getattr(result, 'rg_A', float('nan'))),
-            ('q_max_model_A', getattr(result, 'q_max_model_A', float('nan'))),
-        ]:
-            grp.create_dataset(name, data=_h5_scalar(val))
+            grp.create_dataset('link_phi_contrast', data=bool(cfg.link_phi_contrast))
 
-        grp.create_dataset('link_phi_contrast', data=bool(cfg.link_phi_contrast))
+            # ── 1-D arrays ───────────────────────────────────────────────────
+            _save_1d(grp, 'data_q', result.data_q, units='1/angstrom')
+            _save_1d(grp, 'data_I', result.data_I, units='1/cm')
+            _save_1d(grp, 'data_dI', result.data_dI, units='1/cm')
+            _save_1d(grp, 'data_I_corr', result.data_I_corr, units='1/cm')
+            _save_1d(grp, 'model_q', result.model_q, units='1/angstrom')
+            _save_1d(grp, 'model_I', result.model_I, units='1/cm')
+            _save_1d(grp, 'r_grid', result.r_grid, units='angstrom')
+            _save_1d(grp, 'gamma_r', result.gamma_r, units='dimensionless')
+            _save_1d(grp, 'spectral_k', result.spectral_k, units='1/angstrom')
+            _save_1d(grp, 'spectral_F', result.spectral_F, units='angstrom**3')
 
-        # ── 1-D arrays ───────────────────────────────────────────────────
-        _save_1d(grp, 'data_q', result.data_q, units='1/angstrom')
-        _save_1d(grp, 'data_I', result.data_I, units='1/cm')
-        _save_1d(grp, 'data_dI', result.data_dI, units='1/cm')
-        _save_1d(grp, 'data_I_corr', result.data_I_corr, units='1/cm')
-        _save_1d(grp, 'model_q', result.model_q, units='1/angstrom')
-        _save_1d(grp, 'model_I', result.model_I, units='1/cm')
-        _save_1d(grp, 'r_grid', result.r_grid, units='angstrom')
-        _save_1d(grp, 'gamma_r', result.gamma_r, units='dimensionless')
-        _save_1d(grp, 'spectral_k', result.spectral_k, units='1/angstrom')
-        _save_1d(grp, 'spectral_F', result.spectral_F, units='angstrom**3')
-
-        # ── Voxelgram (compressed) ───────────────────────────────────────
-        N = result.voxelgram.shape[0]
-        chunk_z = min(N, 1)
-        ds_vox = grp.create_dataset(
-            'voxelgram',
-            data=np.ascontiguousarray(result.voxelgram, dtype=np.uint8),
-            chunks=(N, N, chunk_z),
-            compression='gzip', compression_opts=4,
-        )
-        ds_vox.attrs['pitch_A'] = float(result.voxel_pitch_A)
-        ds_vox.attrs['box_size_A'] = float(result.box_size_A)
-        ds_vox.attrs['phi_actual'] = float(result.phi_actual)
-        ds_vox.attrs['description'] = (
-            'Binary phase indicator: 0 = phase A (background), '
-            '1 = phase B (scattering phase). Cube of side voxel_size.'
-        )
-
-        # ── Morphology metrics (Tier A + B; minority-phase only) ─────────
-        # Saved as a flat set of scalars under a sub-group so they're
-        # browsable in HDF5 viewers and easy to read with read_group_to_dict.
-        mm = getattr(result, 'morphology_metrics', None)
-        if mm is not None:
-            mg = grp.create_group('morphology_metrics')
-            mg.attrs['description'] = (
-                'Topology / connectivity / pore-size descriptors of the '
-                'minority phase of the voxelgram, computed via '
-                'pyirena.core.morphology.compute_morphology_metrics.  '
-                'See `MorphologyMetrics` docstring for definitions.'
+            # ── Voxelgram (compressed) ───────────────────────────────────────
+            N = result.voxelgram.shape[0]
+            chunk_z = min(N, 1)
+            ds_vox = grp.create_dataset(
+                'voxelgram',
+                data=np.ascontiguousarray(result.voxelgram, dtype=np.uint8),
+                chunks=(N, N, chunk_z),
+                compression='gzip', compression_opts=4,
             )
-            for k, v in mm.as_dict().items():
-                mg.create_dataset(k, data=_h5_scalar(v))
+            ds_vox.attrs['pitch_A'] = float(result.voxel_pitch_A)
+            ds_vox.attrs['box_size_A'] = float(result.box_size_A)
+            ds_vox.attrs['phi_actual'] = float(result.phi_actual)
+            ds_vox.attrs['description'] = (
+                'Binary phase indicator: 0 = phase A (background), '
+                '1 = phase B (scattering phase). Cube of side voxel_size.'
+            )
+
+            # ── Morphology metrics (Tier A + B; minority-phase only) ─────────
+            # Saved as a flat set of scalars under a sub-group so they're
+            # browsable in HDF5 viewers and easy to read with read_group_to_dict.
+            mm = getattr(result, 'morphology_metrics', None)
+            if mm is not None:
+                mg = grp.create_group('morphology_metrics')
+                mg.attrs['description'] = (
+                    'Topology / connectivity / pore-size descriptors of the '
+                    'minority phase of the voxelgram, computed via '
+                    'pyirena.core.morphology.compute_morphology_metrics.  '
+                    'See `MorphologyMetrics` docstring for definitions.'
+                )
+                for k, v in mm.as_dict().items():
+                    mg.create_dataset(k, data=_h5_scalar(v))
 
     log.info(f"Saved SAXS Morph results to {filepath}")
 

@@ -120,9 +120,9 @@ class SeriesDrawer(QWidget):
 
         Written into the panel's own StateManager (so the panel's save on
         close keeps it) *and* straight to disk through a freshly loaded
-        manager, which changes only this section. Saving the panel's manager
-        instead would also write its stale copy of every other tool's
-        settings over newer ones.
+        manager, so the option survives even if the panel is never saved.
+        (``StateManager.save`` writes only the values a manager changed, so
+        neither save can put stale settings of another tool back.)
         """
         from pyirena.state.state_manager import StateManager
 
@@ -521,6 +521,16 @@ class SeriesDrawer(QWidget):
 
     def _run(self, names: List[str], batch: bool) -> None:
         if not names or self._walker.busy:
+            return
+        # The tool's own fit or Monte Carlo is still running: loading another
+        # file now would let that job's result land on the new file (#26).
+        try:
+            panel_busy = bool(self._panel.series_fit_busy())
+        except Exception:
+            panel_busy = False
+        if panel_busy:
+            self.status_label.setText(
+                "The tool is still fitting — wait for it (or cancel it) first.")
             return
         self._run_is_batch = batch
         self._walker.run(

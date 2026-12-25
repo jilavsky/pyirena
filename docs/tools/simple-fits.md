@@ -188,6 +188,8 @@ and the AI agents' `export_fit_report`, so all three agree to the digit.
 (simple-fits-store)=
 ### Store in File (HDF5 only)
 
+Store refuses after any change to the fit setup since the last fit (parameter fields, cursors, model) and names what changed; fit again first.
+
 Click **"Store in File"** to write results into `entry/simple_fit_results` in the
 NXcanSAS HDF5 file, with the full panel setup embedded so **Load Setup from File…** can restore
 every control (see {ref}`hdf5-results-groups`).  The group contains:

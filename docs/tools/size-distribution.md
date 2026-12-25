@@ -145,7 +145,7 @@ The steps use `validationData/sizes/sizes_sphere_flat_background.h5`: log-normal
 |---|---|
 | **χ², Vf, Rg, Peak r** | Fit result: χ² and its target, volume fraction, radius of gyration, peak radius |
 | **Results to graph** | Annotate the I(Q) plot with Rg, peak r, volume fraction and χ², near Q ≈ 2π/Rg |
-| **Store in File** | Save parameters and model curves into the source NXcanSAS file |
+| **Store in File** | Save parameters and model curves into the source NXcanSAS file. Store writes the last fit only while the controls still hold the setup it was computed with; after any change (a typed value, *Revert*, cursors, model) it refuses and names what changed — fit again first. |
 | **Load Setup from File…** | Restore every Sizes control (shape, r-range, method, bounds, …) from a stored file |
 | **Save params to JSON / Load params from JSON** | Save the current parameters to a pyIrena JSON file, and restore them |
 | **Copy results / Save report…** | The fit summary as Markdown, on the clipboard or in a `.md` file |

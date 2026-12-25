@@ -822,6 +822,153 @@ CONTRAST_FREE_FORM_FACTORS: frozenset = frozenset(FORM_FACTOR_PARAMS) - {
 }
 
 
+# ──────────────────────────────────────────────────────────────────────────────
+# Particle geometry — volume, Rg², S/V per radius bin
+# ──────────────────────────────────────────────────────────────────────────────
+#
+# The single definition of each shape's geometry, kept beside the G builders so
+# the volume the G matrix is normalised by and the volume Modeling uses to turn
+# a volume distribution into a number distribution cannot drift apart again
+# (they had: core-shell-shell fell back to the core sphere, spheroids lost their
+# aspect ratio).  ``test_form_factor_geometry.py`` checks every registered shape
+# against its own G matrix at Q → 0.
+#
+# VOLUME CONVENTION (unchanged): the volume of the ENTIRE particle, core plus
+# all shells, so ``scale`` is the whole-particle volume fraction.
+
+#: Core-shell shapes: polydispersity axis → concentric interfaces.
+_CORE_SHELL_SHAPES = frozenset({
+    'cs_sphere_by_core', 'cs_sphere_by_shell', 'cs_sphere_by_total',
+    'css_sphere_by_core', 'cs_spheroid_by_core', 'cs_spheroid_by_total',
+})
+
+
+def _param(params: dict, name: str) -> float:
+    """Shape parameter *name*, falling back to the same default the builders use."""
+    value = params.get(name)
+    if value is None:
+        value = FORM_FACTOR_PARAM_DEFAULTS[name][0]
+    return float(value)
+
+
+def spheroid_sv_factor(aspect_ratio: float) -> float:
+    """Surface-to-volume factor C of a spheroid: ``S/V = C / r``.
+
+    Semi-axes ``r, r, r·AR``.  C = 1.5·g(AR)/AR with g the surface shape factor
+    (g = 2, C = 3 for a sphere).  Same formula as Size Distribution uses.
+    """
+    AR = float(aspect_ratio)
+    if AR <= 0.0 or abs(AR - 1.0) < 1e-6:
+        return 3.0
+    if AR > 1.0:                       # prolate
+        e = math.sqrt(1.0 - 1.0 / AR ** 2)
+        g = 1.0 + (AR / e) * math.asin(e)
+    else:                              # oblate
+        e = math.sqrt(1.0 - AR ** 2)
+        g = 1.0 + (AR ** 2 / e) * math.atanh(e)
+    return 1.5 * g / AR
+
+
+def core_shell_interfaces(
+    shape: str, r_grid: np.ndarray, **shape_params,
+) -> tuple[list[tuple[np.ndarray, float]], float]:
+    """Concentric interfaces of a core-shell shape.
+
+    Returns ``(interfaces, aspect_ratio)`` where ``interfaces`` lists
+    ``(R_k, Δρ_k)`` from the innermost interface outward: ``R_k`` is the radius
+    array of that interface per bin [Å] and ``Δρ_k`` the SLD step crossed going
+    outward through it [10⁻⁶ Å⁻²].  The amplitude is ``Σ Δρ_k V_k f(q R_k)``,
+    exactly as in the G builders.  Spheres return ``aspect_ratio = 1``.
+
+    Raises:
+        ValueError: *shape* is not a core-shell shape.
+    """
+    r = np.asarray(r_grid, dtype=float)
+    p = shape_params
+    if shape == 'css_sphere_by_core':
+        r_m = r + _param(p, 't_shell1')
+        r_t = r_m + _param(p, 't_shell2')
+        s_c, s_1, s_2, s_0 = (_param(p, 'sld_core'), _param(p, 'sld_shell1'),
+                              _param(p, 'sld_shell2'), _param(p, 'sld_solvent'))
+        return [(r, s_c - s_1), (r_m, s_1 - s_2), (r_t, s_2 - s_0)], 1.0
+    if shape in ('cs_sphere_by_core', 'cs_spheroid_by_core'):
+        r_c, r_t = r, r + _param(p, 't_shell')
+    elif shape == 'cs_sphere_by_shell':
+        r_c = np.full_like(r, _param(p, 'r_core_fixed'))
+        r_t = r_c + r
+    elif shape in ('cs_sphere_by_total', 'cs_spheroid_by_total'):
+        r_c, r_t = np.maximum(r - _param(p, 't_shell'), 0.0), r
+    else:
+        raise ValueError(f"'{shape}' is not a core-shell shape")
+    s_c, s_s, s_0 = _param(p, 'sld_core'), _param(p, 'sld_shell'), _param(p, 'sld_solvent')
+    AR = _param(p, 'aspect_ratio') if 'spheroid' in shape else 1.0
+    return [(r_c, s_c - s_s), (r_t, s_s - s_0)], AR
+
+
+def particle_geometry(shape: str, r_grid: np.ndarray, **shape_params) -> dict:
+    """Per-bin geometry of one particle of *shape* at each radius in *r_grid*.
+
+    Returns a dict of arrays matching ``r_grid``:
+
+    * ``volume``  — whole-particle volume [Å³] (the G-matrix normalisation).
+    * ``rg2``     — squared radius of gyration [Å²] of the particle's own
+      scattering, i.e. what the Guinier slope of its form factor gives.  For
+      core-shell shapes this is contrast weighted:
+      ``Σ Δρ_k V_k g R_k² / Σ Δρ_k V_k`` with ``g = (2 + AR²)/5``; where the
+      particle is contrast matched (denominator ≈ 0) the geometric value of the
+      outer surface is used.
+    * ``sv``      — surface-to-volume ratio S/V [Å⁻¹]; outer surface only for
+      core-shell shapes.
+    * ``r_outer`` — outer equatorial radius [Å].
+
+    Raises:
+        ValueError: unknown *shape*.
+    """
+    r = np.asarray(r_grid, dtype=float)
+    p = shape_params
+    with np.errstate(divide='ignore', invalid='ignore'):
+        safe_r = np.maximum(r, 1e-30)
+        if shape == 'sphere':
+            return {'volume': (4.0 / 3.0) * np.pi * r ** 3, 'rg2': 0.6 * r ** 2,
+                    'sv': 3.0 / safe_r, 'r_outer': r}
+        if shape == 'spheroid':
+            AR = _param(p, 'aspect_ratio')
+            return {'volume': (4.0 / 3.0) * np.pi * r ** 3 * AR,
+                    'rg2': (2.0 + AR ** 2) / 5.0 * r ** 2,
+                    'sv': spheroid_sv_factor(AR) / safe_r, 'r_outer': r}
+        if shape in ('cylinder_ar', 'cylinder_length'):
+            # Total height H: 2·AR·r (half-length AR·r) or the fixed length.
+            if shape == 'cylinder_ar':
+                H = 2.0 * _param(p, 'aspect_ratio') * r
+            else:
+                H = np.full_like(r, _param(p, 'length'))
+            safe_H = np.maximum(H, 1e-30)
+            return {'volume': np.pi * r ** 2 * H,
+                    'rg2': r ** 2 / 2.0 + H ** 2 / 12.0,
+                    'sv': 2.0 / safe_r + 2.0 / safe_H,      # side + two end caps
+                    'r_outer': r}
+        if shape in _CORE_SHELL_SHAPES:
+            interfaces, AR = core_shell_interfaces(shape, r, **p)
+            r_out = interfaces[-1][0]
+            g = (2.0 + AR ** 2) / 5.0
+            weights = [d_rho * (4.0 / 3.0) * np.pi * R ** 3 for R, d_rho in interfaces]
+            den = sum(weights)
+            num = sum(w * g * R ** 2 for w, (R, _) in zip(weights, interfaces))
+            scale = sum(np.abs(w) for w in weights)
+            matched = np.abs(den) <= 1e-12 * np.maximum(scale, 1e-300)
+            rg2 = np.where(matched, g * r_out ** 2, num / np.where(matched, 1.0, den))
+            return {'volume': (4.0 / 3.0) * np.pi * r_out ** 3 * AR,
+                    'rg2': rg2,
+                    'sv': spheroid_sv_factor(AR) / np.maximum(r_out, 1e-30),
+                    'r_outer': r_out}
+    raise ValueError(f"Unknown shape '{shape}'. Supported: {sorted(_G_BUILDERS)}")
+
+
+def form_factor_volume(shape: str, r_grid: np.ndarray, **shape_params) -> np.ndarray:
+    """Whole-particle volume [Å³] per bin — the volume the G matrix is normalised by."""
+    return particle_geometry(shape, r_grid, **shape_params)['volume']
+
+
 def list_form_factors() -> list[str]:
     """Names of every supported form factor, in declaration order."""
     return list(FORM_FACTOR_PARAMS)

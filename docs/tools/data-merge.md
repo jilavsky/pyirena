@@ -440,8 +440,14 @@ for the full reference.
 (data-merge-batch)=
 ## Batch run
 
-Enable **Match files** to automatically pair DS1 and DS2 files that share the same prefix (text
-before the first `_`) and the same trailing number. Dataset **Filter** fields are applied first —
+Enable **Match files** to automatically pair DS1 and DS2 files that have the same name apart from
+their order number. The order number is the last `_`- or `-`-separated part of the name made only
+of digits, and it is compared as a number, so `S1_0001` pairs with `S1_001`. Everything else in
+the name must be the same, so `Al_alloyA_0007` does not pair with `Al_alloyB_0007`, except
+instrument words (`usaxs`, `saxs`, `waxs`, `swaxs`, `maxs`, `smr`, `dsm`), which are ignored:
+`sampleA_usaxs_007` pairs with `sampleA_saxs_007`. A part that mixes letters and digits, such as
+`v2` or `84min`, belongs to the name. Before a batch run starts, the list of pairs is shown for
+confirmation. Dataset **Filter** fields are applied first —
 matching only considers files that pass their respective filter. Changing a filter while Match mode
 is active re-runs the matching automatically. Then click **Batch Run** to process all pairs
 sequentially.
@@ -454,7 +460,9 @@ applied once to the start of each filename, e.g. `^S` for DS1 and `^W` for DS2; 
 Like **Filter**, changing **Strip** while Match mode is active re-runs the matching automatically.
 
 Alternatively, select specific files in both lists using Ctrl+click or Shift+click. The batch run
-then uses the selected pairs in list order (first selected DS1 with first selected DS2, etc.).
+then uses the selected pairs in list order (first selected DS1 with first selected DS2, etc.). Select
+the same number of files in both lists; unequal selections are refused rather than truncated. A pair
+whose optimisation fails is reported as failed and not saved.
 
 (data-merge-config)=
 ## Config file format

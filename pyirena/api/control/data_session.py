@@ -210,9 +210,15 @@ def open_dataset_from_data(
     intensity : list of float
         Intensity, cm⁻¹ where the data is on an absolute scale.
     error : list of float, optional
-        Intensity uncertainty. Omit it to fit unweighted, exactly as for a
-        file with no uncertainty column — uncertainties are *not* synthesized
-        when the argument is absent, only repaired when it is present.
+        Intensity uncertainty. Omitted, the session holds no uncertainties —
+        none are stored, saved or reported — and each fitting tool then
+        weights the fit exactly as it does for a file with no uncertainty
+        column, which is **not** the same for every tool: Size Distribution,
+        Simple Fits and Modeling use ``error_fraction × |I|`` (5 % unless set);
+        Unified Fit and WAXS fit unweighted; the Carbon model uses relative
+        weighting. Present, non-positive values are repaired with
+        ``error_fraction × |I|``. (Year-end review #51: this said "unweighted"
+        for every tool.)
     dq : list of float, optional
         Q resolution. Stored on the session for provenance; no fitting tool
         reads it yet.
@@ -222,7 +228,9 @@ def open_dataset_from_data(
         Mark the data as slit-smeared; ``slit_length`` (Å⁻¹) is then applied
         to the model when one is created for this session.
     error_fraction : float
-        Fraction of I used to repair non-positive uncertainties (default 0.05).
+        Fraction of |I| used to repair non-positive uncertainties, and the
+        weighting of Size Distribution, Simple Fits and Modeling fits when
+        ``error`` is omitted (default 0.05).
 
     Returns
     -------
@@ -299,14 +307,16 @@ def open_dataset_from_data(
     from pyirena.core.fit_data import prepare_fit_arrays
     prep = prepare_fit_arrays(q_arr, I_arr, err_arr, error_fraction)
     q_c, I_c, e_c = prep.q, prep.intensity, prep.error
-    dq_c = dq_arr[prep.mask] if dq_arr is not None and len(dq_arr) == len(q_arr) else None
+    dq_c = dq_arr[prep.index] if dq_arr is not None and len(dq_arr) == len(q_arr) else None
     n_q_removed = int(np.sum(~np.isfinite(q_arr) | (q_arr <= 0)))
     report = {
         "n_original": int(len(q_arr)),
         "n_kept": int(len(q_c)),
         "n_q_removed": n_q_removed,
-        "n_i_removed": int(len(q_arr) - len(q_c) - n_q_removed),
+        "n_i_removed": int(len(q_arr) - len(q_c) - n_q_removed
+                           - prep.n_duplicates_merged),
         "n_e_synthesized": int(prep.n_sigma_repaired),
+        "n_duplicates_merged": int(prep.n_duplicates_merged),
     }
 
     if len(q_c) < _MIN_INPUT_POINTS:
@@ -319,8 +329,9 @@ def open_dataset_from_data(
         )
 
     # Uncertainties are repaired, never invented: a caller who sent no error
-    # array gets an unweighted session, the same as a file with no error
-    # column, rather than a silent 5%-of-I weighting they did not ask for.
+    # array gets a session without uncertainties, the same as a file with no
+    # error column. How a fit is weighted then is each tool's own rule (see
+    # the docstring); nothing invented is stored, saved or reported as σ.
     session_error = e_c if err_arr is not None else None
 
     session = create_session(
@@ -479,6 +490,16 @@ def set_fit_q_range(
     if s is None:
         return no_session(session_id)
 
+    # NaN slips through max()/min() depending on argument order and leaves a
+    # range that selects no points without saying so (year-end review #51).
+    for name, value in (("q_min", q_min), ("q_max", q_max)):
+        if value is not None and not np.isfinite(float(value)):
+            return make_error(
+                f"{name} must be a finite number, got {value!r}.",
+                suggestion="Pass a Q value in Å⁻¹, or None to leave that end unchanged.",
+                code="BAD_VALUE",
+            )
+
     valid = np.isfinite(s.q)
     data_qmin = float(np.nanmin(s.q[valid]))
     data_qmax = float(np.nanmax(s.q[valid]))
@@ -494,12 +515,21 @@ def set_fit_q_range(
     if lo >= hi:
         s.fit_q_min = None
         s.fit_q_max = None
+        _sync_model_range(s)
         return make_error(
             f"Resulting Q range [{lo}, {hi}] is empty — range reset to full data range.",
             code="EMPTY_RANGE",
         )
 
+    _sync_model_range(s)
     return get_fit_q_range(session_id)
+
+
+def _sync_model_range(s) -> None:
+    """Keep a model that carries its own Q range (Modeling) on this range (#47)."""
+    from pyirena.api.control.modeling import sync_model_q_range  # noqa: PLC0415
+
+    sync_model_q_range(s)
 
 
 def reset_fit_q_range(session_id: str) -> dict:
@@ -509,6 +539,7 @@ def reset_fit_q_range(session_id: str) -> dict:
         return no_session(session_id)
     s.fit_q_min = None
     s.fit_q_max = None
+    _sync_model_range(s)
     return get_fit_q_range(session_id)
 
 

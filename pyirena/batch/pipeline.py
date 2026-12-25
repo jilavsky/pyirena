@@ -143,6 +143,14 @@ def fit_pyirena(
         return None
 
     tools_to_run = [key for key in _TOOL_REGISTRY if key in config]
+    if not tools_to_run:
+        # A single-tool wrapper without a named section — an export_results()
+        # reply, or the _pyirena_config attribute of a result file. The
+        # shared reader decides which tool it is for (AGENTS.md invariant 6).
+        from pyirena.core.tool_config import detect_tool
+        detected = detect_tool(config)
+        if detected in _TOOL_REGISTRY:
+            tools_to_run = [detected]
     if tools is not None:
         tools_to_run = [t for t in tools_to_run if t in tools]
 

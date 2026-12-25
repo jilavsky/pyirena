@@ -123,9 +123,55 @@ class SlitSmearingMixin:
             "load_slit_smeared": bool(checked and getattr(self, "_has_smr_sibling", False)),
         }
 
+    # ── a slit setting the user entered for data that carry none ────────────
+    def _remember_manual_slit(self) -> None:
+        """Record the checkbox + length as the user's own setting (review #31).
+
+        A file without slit metadata (text files, most pinhole-looking
+        HDF5) keeps this setting when it loads, instead of resetting the
+        panel to pinhole — a Series run over such files used to fit every
+        file after the first without smearing.
+        """
+        if not hasattr(self, "slit_smear_check"):
+            return
+        length = float(self.current_slit_length() or 0.0)
+        if self.slit_smear_check.isChecked() and length > 0:
+            self._manual_slit = length
+        else:
+            self._manual_slit = None
+
+    def _apply_slit_state(self, state) -> None:
+        """Restore ``use_slit_smearing`` / ``slit_length`` from a saved setup.
+
+        Shared by every panel's Load Setup / state restore, so the slit keys
+        each panel saves are also read back (Sizes, Simple Fits and Modeling
+        did not). A restored smeared setting counts as the user's own, so
+        files without slit metadata keep it.
+        """
+        if not hasattr(self, "slit_smear_check") or not state:
+            return
+        if "use_slit_smearing" not in state and "slit_length" not in state:
+            return
+        self._updating_slit_ui = True
+        try:
+            self._slit_length = float(state.get("slit_length", 0.0) or 0.0)
+            self.slit_length_edit.setText(f"{self._slit_length:.5g}")
+            checked = bool(state.get("use_slit_smearing", False))
+            self.slit_smear_check.setChecked(checked)
+            self.slit_length_edit.setEnabled(checked)
+        finally:
+            self._updating_slit_ui = False
+        self._remember_manual_slit()
+        self._sync_smearing_hook()
+
     # ── sync from freshly-loaded data ───────────────────────────────────────
     def _refresh_slit_ui_from_data(self, slit_length, is_slit_smeared, filepath) -> None:
-        """Sync the controls to freshly loaded data (call from ``set_data``)."""
+        """Sync the controls to freshly loaded data (call from ``set_data``).
+
+        Data with slit metadata set the controls. Data without any keep a
+        slit setting the user entered (see :meth:`_remember_manual_slit`),
+        and the status label says so.
+        """
         if not hasattr(self, "slit_row_widget"):
             return
         self._slit_length = float(slit_length or 0.0)
@@ -138,12 +184,29 @@ class SlitSmearingMixin:
             except Exception:
                 self._has_smr_sibling = False
 
+        manual = getattr(self, "_manual_slit", None)
+        file_has_slit_info = bool(is_slit_smeared) or self._slit_length > 0 \
+            or self._has_smr_sibling
+        keep_manual = manual is not None and not file_has_slit_info
+
         self._updating_slit_ui = True
         try:
             self.slit_row_widget.setVisible(True)
-            self.slit_smear_check.setChecked(bool(is_slit_smeared))
-            self.slit_length_edit.setText(f"{self._slit_length:.5g}")
-            if self._has_smr_sibling:
+            if keep_manual:
+                self._slit_length = float(manual)
+                self.slit_smear_check.setChecked(True)
+                self.slit_length_edit.setEnabled(True)
+                self.slit_length_edit.setText(f"{self._slit_length:.5g}")
+                self.slit_status_label.setText("no slit info in file — your slit length kept")
+                self.slit_status_label.setToolTip(
+                    "This file carries no slit-smearing information, so the slit "
+                    "length you entered is kept. Untick the box for pinhole data.")
+            else:
+                self.slit_smear_check.setChecked(bool(is_slit_smeared))
+                self.slit_length_edit.setText(f"{self._slit_length:.5g}")
+            if keep_manual:
+                pass
+            elif self._has_smr_sibling:
                 self.slit_status_label.setText("desmeared + smeared in file")
                 self.slit_status_label.setToolTip(
                     "File has both a desmeared and a slit-smeared copy; the "
@@ -177,6 +240,7 @@ class SlitSmearingMixin:
                     self._updating_slit_ui = False
             return
         self.slit_length_edit.setEnabled(checked)
+        self._remember_manual_slit()
         self._sync_smearing_hook()
         self._replot_after_slit_change()
 
@@ -187,6 +251,7 @@ class SlitSmearingMixin:
             self._slit_length = float(self.slit_length_edit.text())
         except (ValueError, TypeError):
             pass
+        self._remember_manual_slit()
         self._sync_smearing_hook()
         if self.slit_active():
             self._replot_after_slit_change()

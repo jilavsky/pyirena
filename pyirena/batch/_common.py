@@ -22,7 +22,15 @@ log = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 def _load_config(config_file: Union[str, Path]) -> Optional[Dict]:
-    """Load and validate a pyIrena JSON config file.  Returns None on failure."""
+    """Read a pyIrena JSON config file.  Returns None if it cannot be read.
+
+    Only checks that the file holds a JSON object. Deciding whether that
+    object is a configuration — and for which tool — is the shared reader's
+    job (:func:`pyirena.core.tool_config.unwrap_config`, AGENTS.md invariant
+    6), which accepts every wrapper pyIrena writes. A ``_pyirena_config``
+    header check used to stand here as a second gatekeeper, and it refused an
+    ``export_results()`` reply saved as JSON — the wrapper ``analyze()`` takes.
+    """
     config_file = Path(config_file)
     try:
         with open(config_file, 'r', encoding='utf-8') as f:
@@ -31,9 +39,9 @@ def _load_config(config_file: Union[str, Path]) -> Optional[Dict]:
         log.error(f"[pyirena.batch] Cannot read config file '{config_file}': {e}")
         return None
 
-    if '_pyirena_config' not in config:
+    if not isinstance(config, dict):
         log.error(f"[pyirena.batch] '{config_file}' is not a pyIrena configuration file "
-              f"(missing '_pyirena_config' header).")
+                  f"(expected a JSON object, got {type(config).__name__}).")
         return None
 
     return config
@@ -42,7 +50,7 @@ def _load_config(config_file: Union[str, Path]) -> Optional[Dict]:
 def _load_data(
     data_file: Union[str, Path], load_slit_smeared: bool = False
 ) -> Optional[Dict]:
-    """Load SAS data from a text (.dat/.txt) or HDF5 (.h5/.hdf5) file.
+    """Load SAS data from a text (.dat/.txt/.csv) or HDF5 file.
 
     Text files are converted to a cleaned NXcanSAS HDF5 sibling via
     ``ensure_nxcansas_sibling`` before loading, so all callers always
@@ -70,10 +78,10 @@ def _load_data(
         log.error(f"[pyirena.batch] Data file not found: '{data_file}'")
         return None
 
-    ext = data_file.suffix.lower()
+    from pyirena.core.file_types import is_text_data_file
 
     try:
-        if ext in ('.txt', '.dat'):
+        if is_text_data_file(data_file):
             from pyirena.io.text_import import ensure_nxcansas_sibling
             from pyirena.state.state_manager import text_import_settings
             h5_file = ensure_nxcansas_sibling(data_file, **text_import_settings())
@@ -114,3 +122,37 @@ def _load_data(
         return None
 
     return data
+
+
+def _result_file(data: Dict) -> Path:
+    """The HDF5 file results for *data* are written to.
+
+    Always the file the data were read from — the converted NXcanSAS sibling
+    for text input — never the path the caller passed. Gating the save on the
+    caller's extension is how Simple Fits, WAXS and Modeling reported success
+    on a ``.dat`` file and wrote nothing.
+    """
+    return Path(data['filepath'])
+
+
+def _error_or_generated(data: Dict):
+    """The dataset's uncertainty, or I × the generated-uncertainty fraction.
+
+    A valid HDF5 file without ``Idev`` loads with ``Error`` present and
+    ``None`` — a ``dict.get`` default only covers a missing key, which is how
+    scaling such a file used to fail. Data without uncertainties get the
+    user's "Generated uncertainty fraction" (Configure → Text File Options),
+    the same σ the GUI panels use.
+
+    Returns:
+        ``(error_array, generated_fraction)`` — the fraction is ``None`` when
+        the data carried their own uncertainties; record it otherwise.
+    """
+    import numpy as np
+
+    err = data.get('Error')
+    if err is not None:
+        return np.asarray(err, dtype=float), None
+    from pyirena.state.state_manager import text_import_settings
+    frac = float(text_import_settings()['error_fraction'])
+    return np.abs(np.asarray(data['Intensity'], dtype=float)) * frac, frac

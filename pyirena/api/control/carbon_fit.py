@@ -122,13 +122,14 @@ def _peak_summary(model) -> list:
     """One row per peak, with its live d-spacing."""
     out = []
     for index, peak in enumerate(model.peaks):
-        d = 2.0 * np.pi / peak.Q0 if peak.Q0 > 0 else float("nan")
+        # null, not NaN, for a peak at Q0 <= 0: NaN is not valid JSON.
+        d = 2.0 * np.pi / peak.Q0 if peak.Q0 > 0 else None
         out.append({
             "index": index,
             "label": peak.label,
             "enabled": bool(peak.enabled),
             "Q0": float(peak.Q0),
-            "d_spacing": float(d),
+            "d_spacing": _finite(d),
             "K": float(peak.K),
             "FWHM_G": float(peak.FWHM_G),
             "FWHM_L": float(peak.FWHM_L),
@@ -556,7 +557,8 @@ def run_carbon_fit(session_id: str, weighting: Optional[str] = None,
                          q_min=s.fit_q_min, q_max=s.fit_q_max,
                          error_fraction=getattr(s, "error_fraction", 0.05),
                          weighting=weighting, n_mc_runs=int(n_mc_runs or 0),
-                         no_limits=bool(no_limits))
+                         no_limits=bool(no_limits),
+                         mc_noise_fraction=getattr(s, "error_fraction", 0.05))
         result = run.result
     except ValueError as exc:
         return make_error(str(exc),
@@ -569,9 +571,6 @@ def run_carbon_fit(session_id: str, weighting: Optional[str] = None,
                           code="FIT_EXCEPTION")
 
     s.last_fit_result = result
-    # The runner restores the model's own n_mc_runs, so remember what this
-    # fit used — get_parameter_uncertainties reports the method from it.
-    s.carbon_mc_runs = int(n_mc_runs or 0)
     return get_carbon_results(session_id)
 
 

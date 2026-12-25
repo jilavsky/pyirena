@@ -26,7 +26,7 @@ from typing import Dict, Optional, Union
 
 import numpy as np
 
-from pyirena.batch._common import _load_config
+from pyirena.batch._common import _load_config, _load_data, _result_file
 from pyirena.logging_setup import ensure_console_output as _ensure_console
 
 log = logging.getLogger(__name__)
@@ -42,7 +42,7 @@ def fit_carbon_from_config(
     """Fit the Carbon model using the ``carbon_fit`` section of a config file.
 
     Args:
-        data_file: SAS data file — text (.dat/.txt) or NXcanSAS HDF5.
+        data_file: SAS data file — text (.dat/.txt/.csv) or NXcanSAS HDF5.
         config_file: pyIrena JSON config with a ``carbon_fit`` section, written
             by the panel's "Save params to JSON" button or by hand.
         save_to_nexus: Write results into ``entry/carbon_fit_results`` in the
@@ -54,7 +54,9 @@ def fit_carbon_from_config(
         Result dict, always with ``success`` and ``message``.  On success it
         also carries ``params``, ``errors``, ``derived``, ``chi_squared``,
         ``reduced_chi_squared``, ``n_points``, ``n_params`` and the arrays
-        ``q``, ``I_data``, ``I_model``, ``I_porod``, ``I_mp``, ``I_waxs``.
+        ``q``, ``I_data``, ``I_model``, ``I_porod``, ``I_mp``, ``I_waxs``,
+        and ``output_file`` — the HDF5 file written (the NXcanSAS sibling for
+        text input), or None when nothing was written.
     """
     _ensure_console()
     config_file = Path(config_file)
@@ -65,7 +67,18 @@ def fit_carbon_from_config(
     # The one envelope reader (AGENTS.md invariant 6).
     from pyirena.core.tool_config import ConfigError, unwrap_config
     try:
-        _, section, _ = unwrap_config(config, 'carbon_fit')
+        _, section, _ = unwrap_config(config, 'carbon_fit', allow_bare=False)
+    except ConfigError as exc:
+        msg = f"'{config_file.name}': {exc}"
+        log.info("[pyirena.batch.fit_carbon] %s", msg)
+        return {'success': False, 'message': msg}
+
+    # Build the setup from the whole wrapper, not the bare section: an
+    # export_results() reply states the fitted Q range beside the model, and
+    # only the envelope reader sees it.
+    from pyirena.core.tool_config import build_setup
+    try:
+        setup = build_setup(config, 'carbon_fit')
     except ConfigError as exc:
         msg = f"'{config_file.name}': {exc}"
         log.info("[pyirena.batch.fit_carbon] %s", msg)
@@ -78,6 +91,7 @@ def fit_carbon_from_config(
         with_uncertainty=with_uncertainty,
         n_mc_runs=n_mc_runs,
         setup_state=section,
+        setup=setup,
     )
 
 
@@ -93,6 +107,7 @@ def fit_carbon_model(
     n_mc_runs: int = 10,
     verbose: bool = True,
     setup_state: Optional[Dict] = None,
+    setup=None,
 ) -> Dict:
     """Fit one data file with a Carbon model config dict.
 
@@ -108,6 +123,9 @@ def fit_carbon_model(
         verbose: Log progress.
         setup_state: State embedded as ``_pyirena_config`` for setup restore;
             defaults to the model's own dict.
+        setup: A :class:`~pyirena.core.tool_config.ToolSetup` already built
+            from the whole config wrapper (so the envelope's fit Q range is
+            kept); built from *config* when None.
 
     Returns:
         Result dict — see :func:`fit_carbon_from_config`.
@@ -132,24 +150,34 @@ def fit_carbon_model(
     from pyirena.core.tool_config import build_setup
     from pyirena.state.state_manager import text_import_settings
     try:
-        setup = build_setup(config, 'carbon_fit')
+        if setup is None:
+            setup = build_setup(config, 'carbon_fit')
         model = setup.model
+        fraction = text_import_settings()["error_fraction"]
         run = run_carbon(model, q, I, err,
                          q_min=setup.fit_q_min, q_max=setup.fit_q_max,
-                         error_fraction=text_import_settings()["error_fraction"],
+                         error_fraction=fraction,
                          n_mc_runs=(int(n_mc_runs) if with_uncertainty else 0),
-                         no_limits=bool(config.get('no_limits', False)))
+                         no_limits=bool(config.get('no_limits', False)),
+                         mc_noise_fraction=fraction)
         result = run.result
     except Exception as exc:
         log.error("[pyirena.batch.fit_carbon] fit failed: %s", exc)
         return {'success': False, 'message': f"Fit failed: {exc}"}
 
-    if save_to_nexus and h5_path is not None:
+    saved_to = None
+    if save_to_nexus and h5_path is not None and not result.success:
+        # Keep the file's last accepted result; the failed attempt is still
+        # returned below for inspection.
+        log.warning("[pyirena.batch.fit_carbon] fit did not converge (%s); "
+                    "nothing written to %s", result.message, h5_path.name)
+    elif save_to_nexus and h5_path is not None:
         try:
             from pyirena.io.nxcansas_carbon_fit import save_carbon_fit_results
             save_carbon_fit_results(
                 h5_path, result, model,
                 setup_state=setup_state if setup_state is not None else model.to_dict())
+            saved_to = h5_path
             if verbose:
                 log.info("[pyirena.batch.fit_carbon] saved to %s:entry/carbon_fit_results",
                          h5_path.name)
@@ -157,6 +185,7 @@ def fit_carbon_model(
             log.error("[pyirena.batch.fit_carbon] could not save results: %s", exc)
 
     out = result.to_dict()
+    out['output_file'] = saved_to
     out.update({
         'q': result.q, 'I_data': result.I_data, 'I_model': result.I_model,
         'I_porod': result.I_porod, 'I_mp': result.I_mp, 'I_waxs': result.I_waxs,
@@ -169,26 +198,20 @@ def fit_carbon_model(
 def _read_data(data_file: Path, verbose: bool = True):
     """Load (q, I, error, hdf5_path) from a text or NXcanSAS file.
 
-    Text files go through ``ensure_nxcansas_sibling`` first, exactly as every
-    other batch module does, so results always have somewhere NXcanSAS-shaped
-    to be written back to.  Returns ``None`` if the file cannot be read.
+    The shared batch loader (one text-extension list, ``.csv`` included):
+    text files go through ``ensure_nxcansas_sibling`` first, so results
+    always have somewhere NXcanSAS-shaped to be written back to.  Returns
+    ``None`` if the file cannot be read.
     """
-    from pyirena.io.hdf5 import readGenericNXcanSAS
-
     try:
-        if data_file.suffix.lower() in ('.txt', '.dat'):
-            from pyirena.io.text_import import ensure_nxcansas_sibling
-            from pyirena.state.state_manager import text_import_settings
-            h5_file = ensure_nxcansas_sibling(data_file, **text_import_settings())
-        else:
-            h5_file = data_file
-        data = readGenericNXcanSAS(str(h5_file.parent), h5_file.name)
+        data = _load_data(data_file)
     except Exception as exc:
         if verbose:
             log.error("[pyirena.batch.fit_carbon] load error: %s", exc)
         return None
     if data is None:
         return None
+    h5_file = _result_file(data)
 
     q = np.asarray(data['Q'], dtype=float)
     I = np.asarray(data['Intensity'], dtype=float)

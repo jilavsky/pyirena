@@ -21,7 +21,7 @@ numpy/scipy only (through the core models).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, List, Optional
 
 import numpy as np
 
@@ -193,8 +193,8 @@ def run_modeling(config, q, intensity, error=None, *, q_min=None, q_max=None,
     session's (API). *no_limits*, when given, applies to this fit only.
     *seed* seeds the global (DE) search and the Monte-Carlo perturbations.
     Monte-Carlo starts from the fitted config; data without uncertainties
-    are refused unless *mc_noise_fraction* is given. The core reports σ but
-    not how many refits succeeded, so ``mc['n_ok']`` is None.
+    are refused unless *mc_noise_fraction* is given. ``mc['n_ok']`` counts the
+    refits that succeeded and were used, ``mc['n_done']`` those attempted.
     """
     from pyirena.core import mc_uncertainty as mcu
     from pyirena.core.modeling import ModelingEngine
@@ -223,7 +223,6 @@ def run_modeling(config, q, intensity, error=None, *, q_min=None, q_max=None,
     if n_mc_runs:
         if data.error is None and mc_noise_fraction is None:
             run.mc = mcu.not_available(mcu.check_sigma(None, len(data.q)), n_mc_runs, 0, seed)
-            run.mc["n_ok"] = None
         else:
             dI_mc = dI if data.error is not None else \
                 np.abs(data.intensity) * float(mc_noise_fraction)
@@ -237,13 +236,15 @@ def run_modeling(config, q, intensity, error=None, *, q_min=None, q_max=None,
                     workers=mc_workers, progress_cb=progress_cb, cancel_cb=cancel_cb)
             finally:
                 cfg.no_limits = prev
+            counts = getattr(engine, "last_mc_counts", None) or {}
+            n_ok = int(counts.get("n_ok", 0))
             if stds:
-                run.mc = mcu.base_result(n_mc_runs, 0, seed)
+                run.mc = mcu.base_result(n_mc_runs, n_ok, seed)
                 run.mc["stds"] = stds
             else:
                 run.mc = mcu.not_available("fewer than 2 refits succeeded",
-                                           n_mc_runs, 0, seed)
-            run.mc["n_ok"] = None
+                                           n_mc_runs, n_ok, seed)
+            run.mc["n_done"] = int(counts.get("n_done", 0))
             run.mc["sigma_source"] = "measured" if data.error is not None else "generated"
     return run
 
@@ -251,6 +252,51 @@ def run_modeling(config, q, intensity, error=None, *, q_min=None, q_max=None,
 # ---------------------------------------------------------------------------
 # WAXS Peak Fit
 # ---------------------------------------------------------------------------
+
+def prepare_waxs_peaks(model, q_fit, intensity_fit,
+                       peak_find: Optional[dict] = None) -> List[str]:
+    """Steps 2 and 3 of :func:`run_waxs`: prune out-of-range peaks, then auto-find.
+
+    Peaks whose Q0 lies outside ``[min(q_fit), max(q_fit)]`` are removed;
+    when no peaks remain and *peak_find* is given, peaks are found in the
+    fitted range. Shared so the API's ``analyze`` replays a config's
+    ``peak_find`` block exactly as batch does (it used to ignore it and stop
+    with "No peaks to fit").
+
+    Args:
+        model: :class:`~pyirena.core.waxs_peakfit.WAXSPeakFitModel`, updated
+            in place.
+        q_fit, intensity_fit: The fitted-range points after the shared point
+            rule (``prepare_fit_arrays``).
+        peak_find: The config's ``peak_find`` block, or None.
+
+    Returns:
+        Notes describing what was removed or found.
+    """
+    notes: List[str] = []
+    if len(q_fit):
+        lo, hi = float(np.min(q_fit)), float(np.max(q_fit))
+        kept, dropped = [], []
+        for pk in model.peaks or []:
+            v = pk.get("Q0", {})
+            q0 = float(v.get("value", 0.0) if isinstance(v, dict) else v)
+            (kept if lo <= q0 <= hi else dropped).append(pk)
+        if dropped:
+            model.peaks = kept
+            notes.append(f"Removed {len(dropped)} peak(s) with Q0 outside the fitted "
+                         f"range [{lo:.4g}, {hi:.4g}] 1/A.")
+    if not model.peaks and peak_find:
+        from pyirena.core.waxs_peakfit import find_peaks_in_data
+        model.peaks = find_peaks_in_data(
+            q_fit, intensity_fit,
+            prominence_frac=peak_find.get('prominence', 0.05),
+            min_fwhm=peak_find.get('min_fwhm', 0.001),
+            max_fwhm=peak_find.get('max_fwhm', 0.5),
+            min_distance=peak_find.get('min_distance', 0.005),
+            sg_window_frac=peak_find.get('sg_window_frac', 0.15))
+        notes.append(f"Auto-found {len(model.peaks)} peak(s).")
+    return notes
+
 
 def run_waxs(model, q, intensity, error=None, *, q_min=None, q_max=None,
              error_fraction: float = 0.05, weight_mode: str = "standard",
@@ -275,27 +321,7 @@ def run_waxs(model, q, intensity, error=None, *, q_min=None, q_max=None,
     data = prepare_fit_arrays(q, intensity, error, error_fraction,
                               base_mask=q_range_mask(q, q_min, q_max))
     notes = data.notes()
-    if len(data.q):
-        lo, hi = float(data.q.min()), float(data.q.max())
-        kept, dropped = [], []
-        for pk in model.peaks or []:
-            v = pk.get("Q0", {})
-            q0 = float(v.get("value", 0.0) if isinstance(v, dict) else v)
-            (kept if lo <= q0 <= hi else dropped).append(pk)
-        if dropped:
-            model.peaks = kept
-            notes.append(f"Removed {len(dropped)} peak(s) with Q0 outside the fitted "
-                         f"range [{lo:.4g}, {hi:.4g}] 1/A.")
-    if not model.peaks and peak_find:
-        from pyirena.core.waxs_peakfit import find_peaks_in_data
-        model.peaks = find_peaks_in_data(
-            data.q, data.intensity,
-            prominence_frac=peak_find.get('prominence', 0.05),
-            min_fwhm=peak_find.get('min_fwhm', 0.001),
-            max_fwhm=peak_find.get('max_fwhm', 0.5),
-            min_distance=peak_find.get('min_distance', 0.005),
-            sg_window_frac=peak_find.get('sg_window_frac', 0.15))
-        notes.append(f"Auto-found {len(model.peaks)} peak(s).")
+    notes.extend(prepare_waxs_peaks(model, data.q, data.intensity, peak_find))
     if presearch:
         notes.extend(apply_waxs_presearch(model, {"presearch": presearch},
                                           data.q, data.intensity))
@@ -321,6 +347,7 @@ def run_waxs(model, q, intensity, error=None, *, q_min=None, q_max=None,
 def run_carbon(model, q, intensity, error=None, *, q_min=None, q_max=None,
                error_fraction: float = 0.05, weighting: Optional[str] = None,
                n_mc_runs: int = 0, no_limits: bool = False,
+               mc_noise_fraction: Optional[float] = None,
                progress=None) -> FitRun:
     """Fit a :class:`~pyirena.core.carbon_fit.CarbonFitModel` (updated in place).
 
@@ -329,7 +356,10 @@ def run_carbon(model, q, intensity, error=None, *, q_min=None, q_max=None,
     ``'auto'``). *n_mc_runs* applies to this fit only and is restored
     afterwards, as the GUI does — so a config's stored count no longer turns
     MC on by itself in batch. Uncertainties (covariance, or MC) come back in
-    ``result.errors``; ``FitRun.mc`` stays None. *progress* is the core's
+    ``result.errors`` and the MC bookkeeping in ``result.mc``; ``FitRun.mc``
+    stays None. *mc_noise_fraction*: when the data have no uncertainties, MC
+    perturbs with ``|I| ×`` this (the user's generated fraction); None =
+    MC refused, covariance kept. *progress* is the core's
     ``progress(iteration, chi2)`` callback (raise ``CarbonFitAborted`` from
     it to stop).
     """
@@ -344,7 +374,8 @@ def run_carbon(model, q, intensity, error=None, *, q_min=None, q_max=None,
     model.n_mc_runs = int(n_mc_runs or 0)
     try:
         result = model.fit(data.q, data.intensity, data.error,
-                           progress=progress, no_limits=bool(no_limits))
+                           progress=progress, no_limits=bool(no_limits),
+                           mc_noise_sigma=_mc_noise(data, mc_noise_fraction))
     finally:
         model.n_mc_runs = previous_mc
     return FitRun("carbon_fit", model, result, data, notes=data.notes())

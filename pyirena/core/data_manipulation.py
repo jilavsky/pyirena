@@ -257,6 +257,7 @@ class DataManipulation:
     def average(
         datasets: list,
         reference_index: int = 0,
+        slit: Optional[list] = None,
     ) -> ManipResult:
         """Average multiple datasets on a common Q grid.
 
@@ -267,6 +268,13 @@ class DataManipulation:
             np.ndarray | None)``.
         reference_index : int
             Index of the dataset whose Q grid is used as the common grid.
+        slit : list of (is_slit_smeared, slit_length), optional
+            Slit-smearing status of each dataset, parallel to *datasets*.
+            When given, every dataset must match the reference (see
+            :meth:`check_slit_compatible`) or ``ValueError`` is raised, and
+            the result records the common status in ``metadata`` so the
+            saver writes the right ``dQl``. Averaging a pinhole curve with a
+            smeared one, or two slit lengths, has no physical meaning.
 
         Returns
         -------
@@ -276,6 +284,21 @@ class DataManipulation:
         if not datasets:
             raise ValueError("At least one dataset is required")
 
+        slit_meta: dict = {}
+        if slit is not None:
+            if len(slit) != len(datasets):
+                raise ValueError("slit must have one (is_smeared, slit_length) per dataset")
+            ref_sm, ref_sl = slit[reference_index]
+            for k, (sm, sl) in enumerate(slit):
+                ok, msg = DataManipulation.check_slit_compatible(
+                    ref_sm, ref_sl, sm, sl, op='average')
+                if not ok:
+                    raise ValueError(f"{msg} (dataset {k + 1} vs the reference)")
+            slit_meta = {
+                'is_slit_smeared': bool(ref_sm),
+                'slit_length': float(ref_sl or 0.0) if ref_sm else 0.0,
+            }
+
         n = len(datasets)
         if n == 1:
             q, I, dI, dQ = datasets[0]
@@ -284,7 +307,7 @@ class DataManipulation:
                 q=q.copy(), I=I.copy(), dI=dI.copy(),
                 dQ=dQ.copy() if dQ is not None else None,
                 operation='avg',
-                metadata={'n_datasets': 1},
+                metadata={'n_datasets': 1, **slit_meta},
             )
 
         q_ref = datasets[reference_index][0]
@@ -329,7 +352,7 @@ class DataManipulation:
             dI=dI_avg,
             dQ=dQ_out,
             operation='avg',
-            metadata={'n_datasets': n},
+            metadata={'n_datasets': n, **slit_meta},
         )
 
     # ------------------------------------------------------------------
@@ -459,11 +482,12 @@ class DataManipulation:
         dI_out = np.full_like(I_n, np.nan)
 
         I_out[nonzero] = I_n[nonzero] / I_d[nonzero]
-        # Relative error propagation: σ(A/B) = |A/B| * sqrt((σA/A)² + (σB/B)²)
-        with np.errstate(divide='ignore', invalid='ignore'):
-            rel_n = np.where(I_n[nonzero] != 0, dI_n[nonzero] / np.abs(I_n[nonzero]), 0.0)
-            rel_d = np.where(I_d[nonzero] != 0, dI_d[nonzero] / np.abs(I_d[nonzero]), 0.0)
-        dI_out[nonzero] = np.abs(I_out[nonzero]) * np.sqrt(rel_n ** 2 + rel_d ** 2)
+        # Independent errors: σ(A/B) = hypot(σA/B, A·σB/B²). Same value as
+        # the relative form |A/B|·sqrt((σA/A)² + (σB/B)²) wherever A ≠ 0,
+        # but that form zeroed the numerator term at A = 0 and reported no
+        # uncertainty there.
+        A, B = I_n[nonzero], I_d[nonzero]
+        dI_out[nonzero] = np.hypot(dI_n[nonzero] / B, A * dI_d[nonzero] / B ** 2)
 
         dQ_num = _conforming_dq(dQ_num, q_num)
         dQ_out = dQ_num[valid].copy() if dQ_num is not None else None
@@ -526,29 +550,70 @@ class DataManipulation:
     # ------------------------------------------------------------------
 
     @staticmethod
+    def _interp_brackets(q_target: np.ndarray, q_known: np.ndarray, I_known: np.ndarray):
+        """Shared validity rule for every interpolation in this module.
+
+        Returns ``(order, exact, j, ok)`` for a target grid against a known
+        curve (sorted internally by Q):
+
+        * ``exact[k]`` — target *k* coincides with a known Q (relative 1e-12);
+          ``j[k]`` is that known point. Its own value is used as measured,
+          including a zero or negative intensity: on a shared grid nothing is
+          interpolated (averaging two identical curves returns that curve).
+        * otherwise ``j[k]`` is the upper bracketing point, and ``ok[k]`` says
+          both bracketing points are positive and finite, so log-log
+          interpolation between them is defined. A target bracketed by a
+          non-positive or non-finite point gets NaN — values are not invented
+          across an invalid interval.
+        * targets outside the known range are never ``ok`` (no extrapolation).
+        """
+        q_target = np.asarray(q_target, dtype=float)
+        order = np.argsort(q_known, kind="stable")
+        qk = np.asarray(q_known, dtype=float)[order]
+        Ik = np.asarray(I_known, dtype=float)[order]
+        n = qk.size
+        j = np.searchsorted(qk, q_target)            # qk[j-1] < q <= qk[j]
+        jc = np.clip(j, 0, n - 1)
+        tol = 1e-12 * np.maximum(np.abs(q_target), 1e-300)
+        exact = (j < n) & (np.abs(qk[jc] - q_target) <= tol)
+        jm = np.clip(j - 1, 0, n - 1)
+        exact_lo = (~exact) & (j > 0) & (np.abs(qk[jm] - q_target) <= tol)
+        j = np.where(exact_lo, jm, jc)
+        exact = exact | exact_lo
+        good = (qk > 0) & (Ik > 0) & np.isfinite(qk) & np.isfinite(Ik)
+        inside = (j > 0) & (j < n) & (q_target > qk[0]) & (q_target < qk[-1])
+        jl = np.clip(j - 1, 0, n - 1)
+        ok = (~exact) & inside & good[j] & good[jl]
+        return order, exact, j, ok
+
+    @staticmethod
     def _interp_loglog(
         q_target: np.ndarray,
         q_known: np.ndarray,
         I_known: np.ndarray,
     ) -> np.ndarray:
-        """Interpolate I at *q_target* using log-log linear interpolation.
+        """Intensity at *q_target* from a known curve (see :meth:`_interp_brackets`).
 
-        *q_known* and *I_known* must be positive and finite.
-        Out-of-range *q_target* values return NaN (no extrapolation).
-        Returns I values in linear units.
+        Coinciding Q values return the measured intensity unchanged; between
+        two positive points the value is log-log linear; anything else
+        (outside the range, or bracketed by I ≤ 0 or non-finite points) is
+        NaN. Returns I in linear units.
         """
-        # Mask out non-positive values for log safety
-        pos = (q_known > 0) & (I_known > 0) & np.isfinite(q_known) & np.isfinite(I_known)
-        if pos.sum() < 2:
-            return np.full_like(q_target, np.nan, dtype=float)
-        log_I = np.interp(
-            np.log10(q_target),
-            np.log10(q_known[pos]),
-            np.log10(I_known[pos]),
-            left=float('nan'),
-            right=float('nan'),
-        )
-        return 10.0 ** log_I
+        q_target = np.asarray(q_target, dtype=float)
+        out = np.full(q_target.shape, np.nan, dtype=float)
+        if np.asarray(q_known).size < 2:
+            return out
+        order, exact, j, ok = DataManipulation._interp_brackets(q_target, q_known, I_known)
+        qk = np.asarray(q_known, dtype=float)[order]
+        Ik = np.asarray(I_known, dtype=float)[order]
+        out[exact] = Ik[j[exact]]
+        if np.any(ok):
+            jj = j[ok]
+            x0, x1 = np.log10(qk[jj - 1]), np.log10(qk[jj])
+            y0, y1 = np.log10(Ik[jj - 1]), np.log10(Ik[jj])
+            t = (np.log10(q_target[ok]) - x0) / (x1 - x0)
+            out[ok] = 10.0 ** (y0 + t * (y1 - y0))
+        return out
 
     @staticmethod
     def _interp_uncertainty_loglog(
@@ -559,21 +624,27 @@ class DataManipulation:
     ) -> np.ndarray:
         """Propagate uncertainty through log-log interpolation.
 
-        Interpolates the *relative* uncertainty (dI/I) linearly in log10(Q),
-        then multiplies by the interpolated I.  This preserves the
-        signal-to-noise character of counting-statistics data.
+        Same validity rule as :meth:`_interp_loglog`. Coinciding Q values keep
+        their measured σ. Between two positive points the *relative*
+        uncertainty (dI/I) is interpolated linearly in log10(Q) and multiplied
+        by the interpolated I, which preserves the signal-to-noise character
+        of counting-statistics data.
         """
-        pos = (q_known > 0) & (I_known > 0) & np.isfinite(q_known) & np.isfinite(I_known)
-        if pos.sum() < 2:
-            return np.full_like(q_target, np.nan, dtype=float)
-
-        rel_unc = np.where(I_known[pos] > 0, dI_known[pos] / I_known[pos], 0.0)
-        rel_target = np.interp(
-            np.log10(q_target),
-            np.log10(q_known[pos]),
-            rel_unc,
-            left=float('nan'),
-            right=float('nan'),
-        )
-        I_target = DataManipulation._interp_loglog(q_target, q_known, I_known)
-        return np.abs(rel_target * I_target)
+        q_target = np.asarray(q_target, dtype=float)
+        out = np.full(q_target.shape, np.nan, dtype=float)
+        if np.asarray(q_known).size < 2:
+            return out
+        order, exact, j, ok = DataManipulation._interp_brackets(q_target, q_known, I_known)
+        qk = np.asarray(q_known, dtype=float)[order]
+        Ik = np.asarray(I_known, dtype=float)[order]
+        dIk = np.asarray(dI_known, dtype=float)[order]
+        out[exact] = np.abs(dIk[j[exact]])
+        if np.any(ok):
+            jj = j[ok]
+            x0, x1 = np.log10(qk[jj - 1]), np.log10(qk[jj])
+            r0, r1 = dIk[jj - 1] / Ik[jj - 1], dIk[jj] / Ik[jj]
+            t = (np.log10(q_target[ok]) - x0) / (x1 - x0)
+            rel = r0 + t * (r1 - r0)
+            I_t = DataManipulation._interp_loglog(q_target[ok], q_known, I_known)
+            out[ok] = np.abs(rel * I_t)
+        return out

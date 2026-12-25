@@ -63,6 +63,7 @@ from pyirena.gui._qt import (
     Signal,
 )
 from pyirena.gui.data_loading import DataFileLoaderRow
+from pyirena.gui.fit_stamp import FitStampMixin
 from pyirena.gui.fit_worker import FitJobRunner
 from pyirena.gui.plot_export import (
     attach_plot_export,
@@ -845,21 +846,14 @@ class UnifiedFitGraphWindow(QWidget):
         if len(q) > 0:
             q_min, q_max = q.min(), q.max()
 
-            if self.cursor_left is None:
-                self.cursor_left = q_min * (q_max / q_min) ** 0.1
-                self.cursor_right = q_min * (q_max / q_min) ** 0.9
-            else:
-                # Clamp each cursor to the data boundary it overshot — preserving
-                # the user's intent (e.g. "include all low-Q data") rather than
-                # resetting both cursors to a central default.
-                if self.cursor_left < q_min:
-                    self.cursor_left = q_min
-                if self.cursor_right > q_max:
-                    self.cursor_right = q_max
-                # Degenerate: both cursors ended up on the same side of the data
-                if self.cursor_left >= self.cursor_right:
-                    self.cursor_left = q_min
-                    self.cursor_right = q_max
+            # The shared rule (review #32): clamp each saved cursor to the data
+            # boundary it overshot, preserving "include all low-Q data"; with
+            # nothing saved, the 10 %–90 % log-range default.
+            from pyirena.gui.q_range_ui import clamp_q_range
+            default = (q_min * (q_max / q_min) ** 0.1, q_min * (q_max / q_min) ** 0.9)
+            rng = clamp_q_range(self.cursor_left, self.cursor_right, q, default=default)
+            if rng is not None:
+                self.cursor_left, self.cursor_right = rng
 
         if self.cursor_left is not None and self.cursor_right is not None:
             self.add_cursors()
@@ -1757,8 +1751,7 @@ class LevelParametersWidget(QWidget):
 
         except Exception as e:
             log.warning("Error calculating Sv and Invariant: %s", e)
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
             self.sv_value.setText("Error")
             self.invariant_value.setText("Error")
 
@@ -2010,7 +2003,7 @@ def _level_state_to_panel_params(level_state: dict) -> dict:
     return params
 
 
-class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
+class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
     """
     Main Unified Fit panel for pyIrena with state management.
 
@@ -2026,6 +2019,9 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
 
     _series_tool_key = "unified_fit"
     _series_fit_method = "run_fit"
+    # Display-only switches: changing them does not change the fit (#27).
+    _FIT_STAMP_IGNORE = ("display_local", "update_auto", "schema_version",
+                         "load_slit_smeared")
     _series_store_method = "store_results_to_file"
     _series_result_attr = "fit_result"
 
@@ -2071,6 +2067,9 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
 
         self.init_ui()
         self._jobs = FitJobRunner(self, lock=self._job_locked_widgets())
+        # Open / drag-and-drop stay off while a job runs, and a job that
+        # finishes after new data arrived is dropped (review #26).
+        self._jobs.add_lock(self.data_loader)
         self.load_state()
 
     def _job_locked_widgets(self) -> list:
@@ -2650,6 +2649,12 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         smearing is enabled automatically (SasView-style); the user can override
         via the "Slit smeared data" checkbox and the slit-length field.
         """
+        # New data: a fit or MC still running on the previous data must not
+        # land here (review #26).
+        jobs = getattr(self, '_jobs', None)
+        if jobs is not None:
+            jobs.invalidate()
+        self._fit_stamp = None   # no fit belongs to the new data (#27)
         self.data = {
             'Q': q,
             'Intensity': intensity,
@@ -2866,8 +2871,7 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
 
         except Exception as e:
             self.graph_window.show_error_message(f"Error calculating unified fit: {str(e)}")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     def run_fit(self):
         """Run the unified fit."""
@@ -2995,20 +2999,17 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         except Exception as e:
             self.graph_window.show_error_message(f"Error during fitting: {str(e)}")
             self.status_label.setText("Fit failed")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     def _residual_sigma(self):
         """The data's σ for residual display, σ <= 0 repaired as for the fit
         (core/fit_data.py, issue #38) so one zero-σ point cannot make the
         residual axis infinite. Call only when the data have an Error array."""
+        from pyirena.core.fit_data import residual_sigma
         from pyirena.state.state_manager import text_import_settings
-        I = np.asarray(self.data['Intensity'], dtype=float)
-        sig = np.array(self.data['Error'], dtype=float)
-        bad = ~np.isfinite(sig) | (sig <= 0)
-        sig[bad] = np.abs(I[bad]) * text_import_settings(self.state_manager)["error_fraction"]
-        sig[sig <= 0] = np.nan              # I = 0 and no σ: show no residual
-        return sig
+        return residual_sigma(
+            self.data['Intensity'], self.data['Error'],
+            text_import_settings(self.state_manager)["error_fraction"])
 
     def _fit_failed(self, message: str):
         """A background fit raised."""
@@ -3078,22 +3079,10 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
 
             self.graph_window.plot_residuals(self.data['Q'], residuals)
 
-            # Compute robust fit-quality metrics
-            # n_params: count free parameters from the model's internal fit state
-            from pyirena.core.fit_metrics import fit_quality_metrics
-            try:
-                # The model tracks p0 (free parameters) after fitting
-                n_free_params = len(self.model.fit_result.x) if hasattr(self.model, 'fit_result') and self.model.fit_result else len(self.data['Q'])
-            except (AttributeError, TypeError):
-                n_free_params = len(self.data['Q'])
-
-            metrics = fit_quality_metrics(
-                q=self.data['Q'],
-                intensity=self.data['Intensity'],
-                model=intensity_calc,
-                sigma=self.data.get('Error'),
-                n_params=max(1, n_free_params),
-            )
+            # Fit-quality metrics as the fit scored them: fitted points, the
+            # σ the fit used, the optimiser's parameter count — the same
+            # numbers Store writes (review #7).
+            metrics = self.model.fit_quality() or {}
             # Kept so the text report can quote the same numbers the status
             # line shows (same attribute name as sizes_panel).
             self._last_quality_metrics = metrics
@@ -3142,11 +3131,14 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             for i in range(num_levels):
                 self.level_widgets[i].update_porod_surface_and_invariant(self.data['Q'])
 
+            # Remember the setup this fit belongs to; Store refuses after
+            # any change to it (review #27).
+            self._stamp_fit()
+
         except Exception as e:
             self.graph_window.show_error_message(f"Error during fitting: {str(e)}")
             self.status_label.setText("Fit failed")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     def fit_local_guinier(self, level):
         """
@@ -3256,8 +3248,7 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         except Exception as e:
             self.graph_window.show_error_message(f"Error during local Guinier fit: {str(e)}")
             self.status_label.setText("Fit failed")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     def fit_local_porod(self, level):
         """
@@ -3374,8 +3365,7 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         except Exception as e:
             self.graph_window.show_error_message(f"Error during local Porod fit: {str(e)}")
             self.status_label.setText("Fit failed")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     # Per-level overlay colours, matching the level tab colours
     # (Level 1 red, 2 green, 3 blue, 4 orange, 5 purple).
@@ -3558,20 +3548,33 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         # Slit smearing: restore length + on/off (guard against reentrant
         # reload — apply_state must not trigger a file reload).
         if hasattr(self, 'slit_smear_check'):
-            self._updating_slit_ui = True
-            try:
-                self._slit_length = float(state.get('slit_length', 0.0) or 0.0)
-                self.slit_length_edit.setText(f"{self._slit_length:.5g}")
-                self.slit_smear_check.setChecked(bool(state.get('use_slit_smearing', False)))
-            finally:
-                self._updating_slit_ui = False
+            self._apply_slit_state(state)
             self._sync_smearing_to_model()
 
-        # Set cursor positions
+        # Set cursor positions. With data loaded, move the drawn cursors too:
+        # the fit uses this range, and it must be the one on screen (#32).
         if state.get('cursor_left') is not None:
             self.graph_window.cursor_left = state['cursor_left']
         if state.get('cursor_right') is not None:
             self.graph_window.cursor_right = state['cursor_right']
+        g = self.graph_window
+        if (getattr(self, 'data', None) is not None
+                and g.cursor_left_line is not None and g.cursor_right_line is not None
+                and g.cursor_left is not None and g.cursor_right is not None):
+            # Only the drawn lines move (clamped to this data); the saved
+            # values stay as they are, so a setup restored before the next
+            # file loads is applied to that file unchanged.
+            from pyirena.gui.q_range_ui import clamp_q_range
+            rng = clamp_q_range(g.cursor_left, g.cursor_right, self.data['Q'])
+            if rng is not None:
+                g._cursor_updating = True
+                try:
+                    g.cursor_left_line.setValue(np.log10(rng[0]))
+                    g.cursor_right_line.setValue(np.log10(rng[1]))
+                finally:
+                    g._cursor_updating = False
+                if hasattr(self, 'q_range_fields'):
+                    self.q_range_fields.refresh()
 
         # Set level parameters
         for i, level_state in enumerate(state.get('levels', [])[:5]):
@@ -3819,8 +3822,7 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
 
         except Exception as e:
             QMessageBox.critical(self, "Revert Error", f"Error reverting to backup:\n{str(e)}")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
 
     def reset_to_defaults(self):
         """Reset all parameters to defaults."""
@@ -4016,9 +4018,14 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             )
 
         except Exception as e:
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
             self.graph_window.show_error_message(f"Error displaying results: {str(e)}")
+
+    def _fit_is_current(self) -> bool:
+        """A fit result exists and no fit setting changed since (#27)."""
+        return (getattr(self, 'fit_result', None) is not None
+                and getattr(self, '_fit_stamp', None) is not None
+                and not self._fit_edits_since_fit())
 
     def _collect_level_dicts(self) -> list:
         """Per-level parameter dicts in the shape saved to (and loaded from) HDF5.
@@ -4028,6 +4035,7 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         from the display fields, which is where they are computed; they are
         omitted rather than guessed when unavailable.
         """
+        current = self._fit_is_current()
         levels = []
         for i in range(self.num_levels_spin.value()):
             params = self.level_widgets[i].get_parameters()
@@ -4054,6 +4062,14 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             inv_val = _display_value(self.level_widgets[i].invariant_value.text())
             if inv_val is not None:
                 level_dict['Invariant'] = inv_val
+            if current and i < len(self.model.levels):
+                # The fitted values at full precision rather than the
+                # 3-digit text of the fields; Sv and Invariant recomputed from
+                # them (review #27). Same mapping batch and the API use.
+                from pyirena.io.nxcansas_unified import unified_level_result_fields
+                level_dict.pop('Sv', None)
+                level_dict.pop('Invariant', None)
+                level_dict.update(unified_level_result_fields(self.model.levels[i]))
 
             # Monte-Carlo 1σ uncertainties, when a run has produced them.
             level_errs = ((self.fit_uncertainties or {}).get('levels') or [])
@@ -4144,6 +4160,8 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
                 self.graph_unified()  # Calculate model
             else:
                 return False
+        elif self._store_blocked_by_edits():
+            return False
 
         try:
             # Get source filepath
@@ -4167,6 +4185,9 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             levels = self._collect_level_dicts()
 
             background = float(self.background_value.text() or 0)
+            if self._fit_is_current():
+                # Full precision, not the 3 digits the field shows (#27).
+                background = float(self.model.background)
 
             # Get chi-squared
             if hasattr(self, 'fit_result') and self.fit_result:
@@ -4186,11 +4207,19 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             else:
                 intensity_model = self.model.calculate_intensity(self.data['Q'])
 
-            # Calculate residuals
-            if self.data.get('Error') is not None:
-                residuals = (self.data['Intensity'] - intensity_model) / self.data['Error']
-            else:
-                residuals = (self.data['Intensity'] - intensity_model) / self.data['Intensity']
+            # Residuals with the fit's weighting (σ ≤ 0 repaired as for the
+            # fit; unscaled without errors, which is what unit weights mean).
+            from pyirena.core.fit_data import fit_residuals
+            from pyirena.state.state_manager import text_import_settings
+            residuals = fit_residuals(
+                self.data['Intensity'], intensity_model, self.data.get('Error'),
+                text_import_settings(self.state_manager)["error_fraction"])
+            # Fit quality as the fit scored it: fitted points only, the
+            # optimiser's parameter count.
+            have_fit = bool(self.fit_result) and self.model.q_data is not None
+            fit_quality = self.model.fit_quality() if have_fit else None
+            fit_q_range = ((float(np.min(self.model.q_data)), float(np.max(self.model.q_data)))
+                           if have_fit else None)
 
             # If creating new file, create basic NXcanSAS structure first
             if not is_nxcansas and not output_path.exists():
@@ -4228,6 +4257,8 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
                 setup_state=setup_state,
                 slit_length=slit_length,
                 intensity_model_ideal=intensity_model_ideal,
+                fit_quality=fit_quality,
+                fit_q_range=fit_q_range,
             )
 
             self.status_label.setText(f"Saved results to {output_path.name}")
@@ -4245,12 +4276,10 @@ class UnifiedFitPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
                 )
             else:
                 self.graph_window.show_error_message(f"Error saving results: {str(e)}")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
         except Exception as e:
             self.graph_window.show_error_message(f"Error saving results: {str(e)}")
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
         return False
 
     def _get_data_folder(self) -> str:

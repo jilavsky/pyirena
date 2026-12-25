@@ -198,10 +198,16 @@ def voigt_fwhm(FWHM: float, FWHM_L: float) -> float:
 
 
 def lognormal_peak(q: np.ndarray, A: float, Q0: float, FWHM: float) -> np.ndarray:
-    """Log-normal peak with mode at Q0 and approximate FWHM.
+    """Log-normal peak with mode at Q0, height A at the mode, approximate FWHM.
 
     The log-normal is defined for q > 0.  For Q0 ≤ 0 or non-positive q
     values the function returns zero to avoid numerical issues.
+
+    The height is fixed analytically: the log-normal density at its mode is
+    ``exp(-σ²/2) / (Q0·σ·√(2π))``, so the curve is the density divided by
+    that value times A.  It used to be divided by the largest value on the
+    supplied q grid, which scaled a tail up to full height whenever the mode
+    lay outside the evaluated window and disagreed with :func:`peak_area`.
     """
     q = np.asarray(q, dtype=float)
     out = np.zeros_like(q)
@@ -221,11 +227,9 @@ def lognormal_peak(q: np.ndarray, A: float, Q0: float, FWHM: float) -> np.ndarra
     # Log-normal mode = exp(mu - sigma_ln^2), so mu = ln(Q0) + sigma_ln^2
     mu = np.log(Q0) + sigma_ln ** 2
     pos = q > 0
-    out[pos] = (1.0 / (q[pos] * sigma_ln * np.sqrt(2.0 * np.pi))
-                * np.exp(-0.5 * ((np.log(q[pos]) - mu) / sigma_ln) ** 2))
-    # Normalise so peak height = A (value at Q0)
-    peak_max = float(np.max(out)) if out.max() > 0 else 1.0
-    out *= A / peak_max
+    # density(q) / density(Q0) = (Q0/q) · exp(−½((ln q − μ)/σ)² + σ²/2)
+    out[pos] = A * (Q0 / q[pos]) * np.exp(
+        -0.5 * ((np.log(q[pos]) - mu) / sigma_ln) ** 2 + 0.5 * sigma_ln ** 2)
     return out
 
 
@@ -252,10 +256,9 @@ def eval_peak(q: np.ndarray, shape: str, params: Dict) -> np.ndarray:
 # Gauss, Lorentz and Pseudo-Voigt are elementary closed forms, so their partial
 # derivatives w.r.t. each parameter are exact and cheap.  Supplying them to
 # curve_fit removes the N_params+1 model evaluations scipy spends per iteration
-# estimating the Jacobian by finite differences.  LogNormal is
-# deliberately absent: it normalises by the sampled grid maximum, so ∂/∂Q0 and
-# ∂/∂FWHM are only piecewise-smooth — those peaks stay on the finite-difference
-# path (see PEAK_SHAPES_WITH_JAC).
+# estimating the Jacobian by finite differences.  LogNormal and Voigt have no
+# analytic derivative here; those peaks stay on the finite-difference path
+# (see PEAK_SHAPES_WITH_JAC).
 
 #: Peak shapes with an analytic derivative available.  A fit whose peaks are all
 #: in this set uses an analytic Jacobian; any LogNormal peak drops the whole fit
@@ -293,8 +296,8 @@ def eval_peak_derivs(q: np.ndarray, shape: str, params: Dict) -> Dict[str, np.nd
     """Analytic partial derivatives of one peak, keyed by parameter name.
 
     Only defined for the shapes in :data:`PEAK_SHAPES_WITH_JAC`; raises
-    ``KeyError`` for LogNormal (whose grid-max normalisation is not cleanly
-    differentiable), signalling the caller to fall back to finite differences.
+    ``KeyError`` for LogNormal and Voigt (no analytic derivative coded),
+    signalling the caller to fall back to finite differences.
     """
     A, Q0, FWHM = float(params["A"]), float(params["Q0"]), float(params["FWHM"])
     if shape == "Gauss":
@@ -653,6 +656,33 @@ def compute_adaptive_background(
     raise ValueError(f"Not an adaptive background: {bg_shape!r}")
 
 
+def _adaptive_background_on_finite(
+    q: np.ndarray,
+    I: np.ndarray,
+    bg_shape: str,
+    bg_params: Dict,
+) -> np.ndarray:
+    """:func:`compute_adaptive_background` over the finite points only.
+
+    The adaptive algorithms (SNIP, rolling ball, rolling-quantile spline)
+    propagate a single NaN across a window, or raise from the spline fit, so
+    one bad point used to abort the whole fit with "Residuals are not
+    finite".  The background is computed on the points with finite q > 0 and
+    finite I, and is NaN elsewhere — for clean data this is the same call as
+    before.
+    """
+    q = np.asarray(q, float)
+    I = np.asarray(I, float)
+    ok = np.isfinite(q) & np.isfinite(I) & (q > 0)
+    out = np.full_like(I, np.nan)
+    if np.count_nonzero(ok) < 3:
+        return out
+    if np.all(ok):
+        return np.asarray(compute_adaptive_background(q, I, bg_shape, bg_params), float)
+    out[ok] = compute_adaptive_background(q[ok], I[ok], bg_shape, bg_params)
+    return out
+
+
 # ===========================================================================
 # Default state helpers
 # ===========================================================================
@@ -819,7 +849,7 @@ def eval_model(
                 f"eval_model: I (intensity) must be provided for adaptive "
                 f"background '{bg_shape}'."
             )
-        result = compute_adaptive_background(q, np.asarray(I, float), bg_shape, bg_params)
+        result = _adaptive_background_on_finite(q, np.asarray(I, float), bg_shape, bg_params)
     else:
         coeffs = [float(bg_params[n]["value"]) for n in bg_param_names(bg_shape)]
         result = eval_background(q, bg_shape, coeffs)
@@ -831,6 +861,56 @@ def eval_model(
         result += eval_peak(q, shape, p)
     return result
 
+
+
+def eval_model_components(
+    q: np.ndarray,
+    bg_shape: str,
+    bg_params: Dict,
+    peaks: List[Dict],
+    I: Optional[np.ndarray] = None,
+    fit_range: Optional[Tuple[float, float]] = None,
+) -> Tuple[Optional[np.ndarray], Optional[np.ndarray], List[np.ndarray]]:
+    """Background, total model and each peak on *q*, as the WAXS panel draws them.
+
+    Returns ``(I_model, I_bg, peak_curves)``; ``(None, None, [])`` when an
+    adaptive background is requested without the intensity *I*.
+
+    An adaptive background depends on the window it is computed from (up to
+    ~6 % at its edges). The fit computes it from the data inside the fit range
+    only, so with *fit_range* given the background inside the range is
+    computed the same way, and outside it from the whole curve. Moved out of
+    the WAXS panel in December 2026 (review section F).
+    """
+    q = np.asarray(q, dtype=float)
+    if bg_shape in BG_ADAPTIVE:
+        if I is None:
+            return None, None, []
+        I = np.asarray(I, dtype=float)
+        I_bg = compute_adaptive_background(q, I, bg_shape, bg_params)
+        if fit_range is not None and fit_range[0] is not None:
+            qmin, qmax = fit_range
+            inside = ((q >= qmin) & (q <= qmax) & np.isfinite(I)
+                      & np.isfinite(q) & (q > 0))
+            if inside.sum() >= 3:
+                I_bg = np.asarray(I_bg, float).copy()
+                I_bg[inside] = compute_adaptive_background(
+                    q[inside], I[inside], bg_shape, bg_params)
+    else:
+        names = bg_param_names(bg_shape)
+        coeffs = [float(bg_params[n]["value"]) for n in names if n in bg_params]
+        I_bg = eval_background(q, bg_shape, coeffs)
+
+    I_model = np.array(I_bg, dtype=float, copy=True)
+    peak_curves = []
+    for peak in peaks:
+        shape = peak["shape"]
+        pnames = _PEAK_PARAM_NAMES.get(shape, [])
+        pvals = {pn: float(peak[pn]["value"]) for pn in pnames if pn in peak}
+        I_pk = eval_peak(q, shape, pvals)
+        I_model += I_pk
+        peak_curves.append(I_pk)
+    return I_model, I_bg, peak_curves
 
 # ===========================================================================
 # Q0 pre-search helpers
@@ -986,6 +1066,25 @@ def presearch_q0_per_peak(
 # Fit engine
 # ===========================================================================
 
+#: What ``chi2`` / ``reduced_chi2`` measure for each ``weight_mode``.
+_CHI2_WEIGHTING = {
+    "standard": "chi-squared: residuals divided by the measured uncertainty dI",
+    "equal": "unweighted: sum of squared differences (I - model)^2, intensity^2 units",
+    "relative": "relative: residuals divided by dI/I (or 1/I without dI)",
+}
+
+
+def _chi2_weighting(weight_mode: str, has_dI: bool) -> str:
+    """Plain-language statement of what the fit's χ² is for *weight_mode*."""
+    if weight_mode == "standard" and not has_dI:
+        return "unweighted: no uncertainties, sum of squared differences (I - model)^2"
+    return _CHI2_WEIGHTING[weight_mode]
+
+
+#: Public name: savers record this next to a stored χ² (``chi2_weighting``).
+describe_chi2_weighting = _chi2_weighting
+
+
 class WAXSPeakFitModel:
     """Fit engine for WAXS peak fitting.
 
@@ -1122,8 +1221,8 @@ class WAXSPeakFitModel:
         """True when an analytic Jacobian is available for this fit.
 
         Requires the flag on and every peak shape to have an analytic
-        derivative.  A single LogNormal peak (grid-max normalised, not cleanly
-        differentiable) sends the whole fit back to finite differences.
+        derivative.  A single LogNormal or Voigt peak (no analytic derivative
+        coded) sends the whole fit back to finite differences.
         """
         if not getattr(self, "use_analytic_jacobian", True):
             return False
@@ -1247,7 +1346,7 @@ class WAXSPeakFitModel:
                 raise ValueError(
                     f"predict(): I (intensity) required for adaptive background '{self.bg_shape}'."
                 )
-            adaptive_bg = compute_adaptive_background(
+            adaptive_bg = _adaptive_background_on_finite(
                 np.asarray(q, float), np.asarray(I, float), self.bg_shape, bg_params
             )
 
@@ -1282,9 +1381,20 @@ class WAXSPeakFitModel:
         -------
         dict with keys:
             success, message, chi2, reduced_chi2, dof,
+            weight_mode, chi2_weighting,
             bg_params (updated), peaks (updated),
             bg_params_std, peaks_std,
             I_model, I_bg, residuals
+
+        ``chi2`` and ``reduced_chi2`` are the objective the fit minimised,
+        so their meaning follows *weight_mode*: a true χ² only for
+        ``"standard"`` with measured uncertainties; a plain sum of squared
+        differences (intensity² units) for ``"equal"``; for ``"relative"``,
+        residuals divided by ``dI/I``.  The same fit gives very different
+        numbers in the three modes — compare them only between fits with the
+        same mode.  ``chi2_weighting`` states which one it is.  The
+        ``residuals`` array is always (I − model)/dI (or I − model without
+        dI), whatever the mode, so it is comparable across modes.
         """
         self.set_state(bg_params, peaks)
         q  = np.asarray(q, float)
@@ -1300,6 +1410,9 @@ class WAXSPeakFitModel:
 
         if len(q_) < 3:
             return {"success": False, "message": "Too few valid data points."}
+        if weight_mode not in _CHI2_WEIGHTING:
+            raise ValueError(f"Unknown weight_mode {weight_mode!r}; "
+                             f"expected one of {sorted(_CHI2_WEIGHTING)}.")
 
         # ── Weight selection ─────────────────────────────────────────────
         # absolute_sigma_for_cov controls how covariance is computed:
@@ -1326,7 +1439,7 @@ class WAXSPeakFitModel:
         adaptive_bg_fit = None   # subset for curve_fit
         adaptive_bg_full = None  # full-array version for _package_result
         if self.bg_shape in BG_ADAPTIVE:
-            adaptive_bg_full_arr = compute_adaptive_background(
+            adaptive_bg_full_arr = _adaptive_background_on_finite(
                 q, I, self.bg_shape, bg_params
             )
             adaptive_bg_fit  = adaptive_bg_full_arr[mask]
@@ -1339,12 +1452,29 @@ class WAXSPeakFitModel:
             I_model = f(q_)
             resid   = (I_ - I_model) / sigma_
             chi2    = float(np.sum(resid ** 2))
-            return self._package_result(
+            out = self._package_result(
                 q, I, dI, mask, free_tags, fixed_vals, p0,
                 np.zeros((0, 0)), chi2, len(q_), True,
                 "All parameters fixed — no fitting performed.",
                 adaptive_bg_full=adaptive_bg_full,
             )
+            out["weight_mode"] = weight_mode
+            out["chi2_weighting"] = _chi2_weighting(weight_mode, dI_ is not None)
+            return out
+
+        if self.bg_shape in BG_ADAPTIVE:
+            # A point the adaptive background could not cover (non-finite
+            # neighbours) cannot be fitted.
+            ok_bg = np.isfinite(adaptive_bg_fit)
+            if not np.all(ok_bg):
+                mask[np.flatnonzero(mask)[~ok_bg]] = False
+                q_, I_, sigma_ = q_[ok_bg], I_[ok_bg], sigma_[ok_bg]
+                dI_ = dI_[ok_bg] if dI_ is not None else None
+                adaptive_bg_fit = adaptive_bg_fit[ok_bg]
+        if len(q_) <= len(p0):
+            return {"success": False,
+                    "message": (f"Fit range holds {len(q_)} valid points but the "
+                                f"model has {len(p0)} free parameters.")}
 
         f = self._make_model_func(free_tags, fixed_vals, adaptive_bg=adaptive_bg_fit)
 
@@ -1413,11 +1543,14 @@ class WAXSPeakFitModel:
         chi2    = float(np.sum(resid ** 2))
         dof     = max(1, len(q_) - len(popt))
 
-        return self._package_result(
+        out = self._package_result(
             q, I, dI, mask, free_tags, fixed_vals, popt, pcov,
             chi2, dof, success, message,
             adaptive_bg_full=adaptive_bg_full,
         )
+        out["weight_mode"] = weight_mode
+        out["chi2_weighting"] = _chi2_weighting(weight_mode, dI_ is not None)
+        return out
 
     def _package_result(
         self, q, I, dI, mask, free_tags, fixed_vals, popt, pcov,

@@ -132,15 +132,21 @@ reply is strict JSON: no `NaN`, no `Infinity`, so `JSON.parse` and Go's
 | `UNKNOWN_OP` | No such `op` |
 | `MESSAGE_TOO_LARGE` | Over `max_message_mb` |
 | `BAD_OPTION` | An unknown per-call option, or one trying to widen server policy |
-| `BAD_ARGUMENTS` | The op or tool was called without an argument it needs |
+| `BAD_ARGUMENTS` | The op or tool was called without an argument it needs, with one it does not take, or with NaN for a number |
+| `TOOL_EXCEPTION` | The tool raised; the message names the tool and the exception, the traceback is in the server log |
 | `NOT_AVAILABLE_OVER_ZMQ` | The tool needs a shared filesystem or returns an image |
 | `SESSION_STALE` | A previous call on this session hit the time budget |
 | `TIMEOUT` | This call exceeded the server's budget (see below) |
+| `BUSY` | Earlier work that hit the budget is still finishing; this request was **not run** (see below) |
 | `INTERNAL_ERROR` | A bug; the traceback is in the server log |
 
 Anything else is a pyIrena tool error passed through — `NO_SESSION`,
-`NO_MODEL`, `NO_FIT`, `BAD_PARAM`, `SHAPE_MISMATCH`, `TOO_MANY_POINTS`,
-`NO_VALID_POINTS`, … Each carries a `suggestion` saying what to do instead.
+`NO_MODEL`, `WRONG_MODEL`, `NO_FIT`, `FIT_STALE`, `TARGET_DATA_MISMATCH`, `BAD_PARAM`,
+`SHAPE_MISMATCH`, `TOO_MANY_POINTS`, `NO_VALID_POINTS`, … Each carries a
+`suggestion` saying what to do instead. `FIT_STALE` means a parameter, bound,
+fixed flag, option or the fit Q range changed after the last fit: run the
+fit again. `TARGET_DATA_MISMATCH` means a `save_*` `output_path` names an
+existing file holding a different curve; nothing was written.
 
 ---
 
@@ -156,7 +162,24 @@ so the service is:
 * Set your client's timeout **above** that. 60 s is the intended pairing.
 * On `TIMEOUT` the session is marked **stale**: the abandoned fit may still be
   mutating its model, so every later call on it is refused with
-  `SESSION_STALE`. Close it and start again.
+  `SESSION_STALE`. Close it and start again. Only the session whose call
+  actually started is marked.
+* While that abandoned work is still running, **every other request is
+  answered `BUSY` at once and is not run** — not queued to run later. Nothing
+  changed on the server, so retrying is always safe. The reply is:
+
+  ```json
+  {"protocol": "pyirena-zmq/1", "id": "c7f3", "ok": false,
+   "error": {"code": "BUSY",
+             "message": "The server is still finishing an earlier request (run_fit on session a1b2c3d4) that exceeded its budget 3 s ago. This request was not run and nothing was changed.",
+             "suggestion": "Retry in a few seconds; ping reports busy: false when the worker is free.",
+             "retry_after_s": 5.0}}
+  ```
+
+  Wait `retry_after_s` and send the request again. `ping` is still answered
+  while busy, with `"busy": true`, `"busy_with"` and `"busy_for_s"` in its
+  result, so a health check does not mistake a long fit for a dead service.
+  A `TIMEOUT` or `BUSY` reply is never followed by a change of server state.
 
 ### A REQ socket that times out is dead
 
@@ -265,7 +288,7 @@ Without the helper client, each of those is one `send_string` of
 |---|---|
 | `q` | **required** — Q in Å⁻¹. Need not be sorted; the session sorts it |
 | `intensity` | **required** — I, cm⁻¹ where the data is on an absolute scale |
-| `error` | uncertainty on I. **Omit it for an unweighted fit** — uncertainties are repaired when you send them, never invented when you do not |
+| `error` | uncertainty on I. Omitted, none are stored or reported, and each tool weights as for a file without them: Size Distribution, Simple Fits and Modeling use 5 % of \|I\| (`error_fraction`), Unified Fit and WAXS fit unweighted, Carbon uses relative weighting. Values ≤ 0 you send are repaired with `error_fraction` × \|I\| |
 | `dq` | Q resolution; stored for provenance, not yet used in fitting |
 | `label` | name for the curve, used in reports |
 | `is_slit_smeared`, `slit_length` | slit-smeared data; `slit_length` in Å⁻¹ |
@@ -363,7 +386,7 @@ Three layers; each overrides the one above.
 | Option | Default | Per-call | |
 |---|---|:-:|---|
 | `bind` / `--port` | `tcp://0.0.0.0:9865` | | ZMQ endpoint |
-| `max_message_mb` | 16 | | Larger requests are refused |
+| `max_message_mb` | 16 | | Larger requests are refused with `MESSAGE_TOO_LARGE` (requests over 4× this are dropped by ZMQ itself, with no reply) |
 | `request_budget_s` | 55 | ✓ | Reply `TIMEOUT` rather than exceed this |
 | `max_input_points` | 100000 | | Largest curve accepted |
 | `session_ttl_min` | 60 | | Evict sessions idle this long |
@@ -372,7 +395,7 @@ Three layers; each overrides the one above.
 | `max_points` | 2000 | ✓ | Cap on each returned array; `null` = no cap |
 | `allow_images` | false | ✓ | Expose image tools as base64 PNG (no paths) |
 | `allow_files` | false | | Expose file tools; **requires** `data_root` |
-| `data_root` | — | | Confines all file access to this directory |
+| `data_root` | — | | Confines all file access to this directory. Replaces any `PYIRENA_DATA_ROOT` in the environment; without it, an inherited `PYIRENA_DATA_ROOT` is used and reported |
 | `log_file`, `log_level`, `log_stderr` | rotating, INFO, off | | |
 
 A per-call option may only **narrow** what the operator allowed: a request can
@@ -398,6 +421,10 @@ reads and writes files on the server. A hidden tool called anyway returns
 `NOT_AVAILABLE_OVER_ZMQ` rather than pretending to work and handing back a
 path you cannot open.
 
+In `json_only` and `json_images` no reply carries a server path: keys named
+`path`, `paths` or ending in `_path` (`image_path`, `library_path`, …) are
+removed. Image tools return `image_base64` only.
+
 ---
 
 ## For an agent driving the service
@@ -418,7 +445,8 @@ path you cannot open.
    forgotten one holds memory until then.
 
 One session per curve. Two callers can use the service at once, but requests
-are served one at a time, so a long fit delays everyone — including `ping`.
+are served one at a time, so a long fit delays everyone. Work that overran the
+budget does not: until it finishes, everyone else gets `BUSY` immediately.
 
 ---
 
@@ -429,11 +457,10 @@ are served one at a time, so a long fit delays everyone — including `ping`.
   seconds; the one setting that reliably outruns the budget is Monte-Carlo
   uncertainties, which is why they are never run unless asked for.
 * **One request at a time.** Fits are CPU-bound and the session registry is
-  not thread-safe, so the service serialises deliberately. Two consequences
-  worth knowing, both measured: a client that gives up mid-fit does not stop
-  the fit, so the *next* caller waits out the rest of it; and a client that
-  times out and immediately retries puts the retry behind the original, where
-  it can time out in turn. If the orchestrator retries, have it back off.
+  not thread-safe, so the service serialises deliberately. A call that hits
+  the budget is abandoned, not stopped; until it finishes, other requests are
+  answered `BUSY` without being run, and session eviction waits. If the
+  orchestrator retries, have it honour `retry_after_s`.
 * **JSON arrays only.** No binary framing — it would break the one-frame
   string contract. A 2000-point curve is ~100 KB of JSON, comfortably inside
   the 16 MB cap.

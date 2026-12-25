@@ -217,7 +217,7 @@ the model is recalculated.
 
 | Control | What it does |
 |---|---|
-| **Store in File** | Write fit result to the HDF5 source file |
+| **Store in File** | Write fit result to the HDF5 source file. Store writes the last fit only while the controls still hold the setup it was computed with; after any change (a typed value, *Revert*, cursors, model) it refuses and names what changed — fit again first. Values are stored at full precision. |
 | **Export ASCII** | Write Q, I(Q), fit, and residuals as a text file |
 | **Copy results** | Put the current fit on the clipboard as Markdown text (levels with uncertainties, fit quality, background, data summary), ready to paste into an e-mail, logbook or manuscript. No file round-trip needed. |
 | **Save report…** | The same text as a `.md` file. **Ctrl-click** (⌘-click on macOS) also saves the graph as a PNG beside it and embeds it in the report, so the figure and the numbers travel together |

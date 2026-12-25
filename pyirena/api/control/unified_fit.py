@@ -29,6 +29,7 @@ from typing import Optional
 import numpy as np
 
 from pyirena.api._json import decimate_for_json as _decimated  # shared helper (#38)
+from pyirena.api._json import json_float as _json_float
 from pyirena.api.control._images import render_png
 from pyirena.api.control._save import resolve_save_target
 
@@ -66,11 +67,56 @@ from pyirena.api.control.session import (
 # re-exported here, where it used to be defined, so existing imports work.
 from pyirena.api.control.uncertainty import get_parameter_uncertainties  # noqa: F401
 from pyirena.core.fit_metrics import fit_quality_metrics
-from pyirena.core.unified import UNIFIED_STATE_SCHEMA_VERSION
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+#: The tools to use instead, per model, when a Unified-only tool is called on
+#: a session holding another model (year-end review #48).
+_OTHER_MODEL_TOOLS = {
+    "sizes": ("Size Distribution", "get_sizes_config, get_sizes_results, "
+              "get_sizes_fit_image, save_sizes_fit"),
+    "simple_fits": ("Simple Fits", "get_simple_parameters, set_simple_parameter, "
+                    "fix_simple_parameter, get_simple_results, save_simple_fit"),
+    "modeling": ("Modeling", "get_population_parameters, set_population_parameter, "
+                 "get_modeling_results, save_modeling_fit"),
+    "waxs_peakfit": ("WAXS peak fit", "get_waxs_peak_parameters, "
+                     "set_waxs_peak_parameter, get_waxs_results, save_waxs_fit"),
+    "carbon_fit": ("Carbon model", "list_carbon_parameters, set_carbon_parameter, "
+                   "get_carbon_results, save_carbon_fit"),
+}
+
+
+def _require_unified(session_id: str, need_fit: bool = False):
+    """Return (session, None) for a session holding a Unified model, else (None, error).
+
+    The other five tool modules each have this guard; without it a Unified-only
+    tool called after a Sizes, Simple Fits, Modeling, WAXS or Carbon fit raised
+    AttributeError (no ``levels``, no ``fit_intensity``) instead of saying which
+    tool to use. ``export_results``, ``get_fit_q_range`` and
+    ``get_parameter_uncertainties`` are the tools shared by every model.
+    """
+    s = get_session(session_id)
+    if s is None:
+        return None, no_session(session_id)
+    if s.model is None:
+        return None, no_model(session_id)
+    if s.model_name != "unified_fit":
+        label, tools = _OTHER_MODEL_TOOLS.get(
+            s.model_name, (str(s.model_name), "that model's own tools"))
+        return None, make_error(
+            f"Session '{session_id}' holds a {label} model; this tool works on "
+            "Unified Fit only.",
+            suggestion=(
+                f"Use {tools} — or export_results, which works for every model. "
+                "Call select_model() to start a Unified Fit on this session instead."
+            ),
+            code="WRONG_MODEL",
+        )
+    if need_fit and s.last_fit_result is None:
+        return None, no_fit(session_id)
+    return s, None
 
 # Parameters that belong to each UnifiedLevel and their metadata.
 # Order matters — it determines the parameter table order.
@@ -334,11 +380,9 @@ def get_model_parameters(session_id: str) -> dict:
     `level_options`.  Use set_level_option() to toggle the booleans —
     set_parameter_value() only works on numeric parameters.
     """
-    s = get_session(session_id)
-    if s is None:
-        return no_session(session_id)
-    if s.model is None:
-        return no_model(session_id)
+    s, err = _require_unified(session_id)
+    if err:
+        return err
 
     return {
         "model":         s.model_name,
@@ -354,11 +398,9 @@ def get_model_description(session_id: str) -> dict:
     Useful as context for a system prompt or to understand what each parameter
     physically means before setting values.
     """
-    s = get_session(session_id)
-    if s is None:
-        return no_session(session_id)
-    if s.model is None:
-        return no_model(session_id)
+    s, err = _require_unified(session_id)
+    if err:
+        return err
 
     return {
         "model": "unified_fit",
@@ -431,11 +473,9 @@ def set_parameter_value(session_id: str, param_name: str, value: float) -> dict:
     so that a fixed parameter whose value is set to an extreme sentinel (e.g.
     G=0 to "remove" a level) does not cause scipy to reject the initial guess.
     """
-    s = get_session(session_id)
-    if s is None:
-        return no_session(session_id)
-    if s.model is None:
-        return no_model(session_id)
+    s, err = _require_unified(session_id)
+    if err:
+        return err
 
     found = _find_param(s.model, param_name)
     if found is None:
@@ -462,11 +502,9 @@ def set_parameter_bounds(
     session_id: str, param_name: str, lo: float, hi: float
 ) -> dict:
     """Set the lower and upper bounds for a parameter during fitting."""
-    s = get_session(session_id)
-    if s is None:
-        return no_session(session_id)
-    if s.model is None:
-        return no_model(session_id)
+    s, err = _require_unified(session_id)
+    if err:
+        return err
 
     found = _find_param(s.model, param_name)
     if found is None:
@@ -491,11 +529,9 @@ def set_parameter_bounds(
 
 def fix_parameter(session_id: str, param_name: str) -> dict:
     """Hold a parameter fixed at its current value during fitting."""
-    s = get_session(session_id)
-    if s is None:
-        return no_session(session_id)
-    if s.model is None:
-        return no_model(session_id)
+    s, err = _require_unified(session_id)
+    if err:
+        return err
 
     found = _find_param(s.model, param_name)
     if found is None:
@@ -513,11 +549,9 @@ def fix_parameter(session_id: str, param_name: str) -> dict:
 
 def free_parameter(session_id: str, param_name: str) -> dict:
     """Allow a parameter to vary during fitting."""
-    s = get_session(session_id)
-    if s is None:
-        return no_session(session_id)
-    if s.model is None:
-        return no_model(session_id)
+    s, err = _require_unified(session_id)
+    if err:
+        return err
 
     found = _find_param(s.model, param_name)
     if found is None:
@@ -539,11 +573,9 @@ def fix_all_except(session_id: str, free_list: list[str]) -> dict:
     Useful for staged fitting: fix everything, then release parameters one
     group at a time.
     """
-    s = get_session(session_id)
-    if s is None:
-        return no_session(session_id)
-    if s.model is None:
-        return no_model(session_id)
+    s, err = _require_unified(session_id)
+    if err:
+        return err
 
     # Validate free_list first
     for name in free_list:
@@ -585,11 +617,9 @@ def reset_parameters_to_defaults(session_id: str) -> dict:
 
     Equivalent to calling select_model() again with the same nlevels.
     """
-    s = get_session(session_id)
-    if s is None:
-        return no_session(session_id)
-    if s.model is None:
-        return no_model(session_id)
+    s, err = _require_unified(session_id)
+    if err:
+        return err
 
     nlevels = s.model.num_levels
     return select_model(session_id, model_name=s.model_name, nlevels=nlevels)
@@ -934,6 +964,7 @@ def run_fit(
         )
 
     result["random_seed"] = random_seed  # None if not supplied; stored for audit trail
+    result["no_limits"] = bool(no_limits)  # what the fit ran with, for the saved setup
     s.last_fit_result = result
     s.last_uncertainty = None
 
@@ -992,6 +1023,7 @@ def run_fit(
     return {
         "no_limits":           bool(no_limits),
         "success":             bool(result.get("success", False)),
+        "converged":           bool(result.get("converged", True)),
         "chi_squared":         float(result.get("chi_squared", float("nan"))),
         "reduced_chi_squared": float(result.get("reduced_chi_squared", float("nan"))),
         "iterations":          int(result.get("n_iterations", 0)),
@@ -1016,24 +1048,21 @@ def run_fit(
 
 def get_chi_squared(session_id: str) -> dict:
     """Return χ² and reduced χ² from the last fit."""
-    s = get_session(session_id)
-    if s is None:
-        return no_session(session_id)
-    if s.last_fit_result is None:
-        return no_fit(session_id)
+    s, err = _require_unified(session_id, need_fit=True)
+    if err:
+        return err
+    # json_float: a missing value is null, never NaN (not valid JSON).
     return {
-        "chi_squared":         float(s.last_fit_result.get("chi_squared", float("nan"))),
-        "reduced_chi_squared": float(s.last_fit_result.get("reduced_chi_squared", float("nan"))),
+        "chi_squared":         _json_float(s.last_fit_result.get("chi_squared")),
+        "reduced_chi_squared": _json_float(s.last_fit_result.get("reduced_chi_squared")),
     }
 
 
 def get_residuals(session_id: str) -> dict:
     """Return residuals array and summary statistics from the last fit."""
-    s = get_session(session_id)
-    if s is None:
-        return no_session(session_id)
-    if s.last_fit_result is None:
-        return no_fit(session_id)
+    s, err = _require_unified(session_id, need_fit=True)
+    if err:
+        return err
 
     model = s.model
     if model.fit_intensity is None:
@@ -1075,7 +1104,15 @@ def get_residuals(session_id: str) -> dict:
 
 
 def _n_free_params(model) -> int:
-    """Number of free (non-fixed) fit parameters — used for degrees of freedom."""
+    """Number of parameters the last fit varied — used for degrees of freedom.
+
+    The optimiser's own count when a fit has run (linked and fixed parameters
+    excluded), so the live report, the saved ``fit_quality`` and the core's
+    reduced χ² agree; before any fit, the non-fixed rows of the table.
+    """
+    n = int(getattr(model, "n_fit_params", 0) or 0)
+    if n > 0:
+        return n
     return sum(1 for row in _param_table(model) if not row.get("fixed", False))
 
 
@@ -1205,10 +1242,10 @@ def get_fit_quality(session_id: str, n_bands: int = 4) -> dict:
         The serialised metrics (see fields above), or an error dict if there is
         no session or no fit yet.
     """
-    s = get_session(session_id)
-    if s is None:
-        return no_session(session_id)
-    if s.last_fit_result is None or s.model is None or s.model.fit_intensity is None:
+    s, err = _require_unified(session_id, need_fit=True)
+    if err:
+        return err
+    if s.model.fit_intensity is None:
         return no_fit(session_id)
 
     max_pts = int(os.environ.get("PYIRENA_MAX_ARRAY_POINTS", 500))
@@ -1240,11 +1277,9 @@ def get_fit_image(
     dict with ``image_base64`` (for inline display) and ``image_path`` (the
     same PNG on disk, for clients that cannot render images inline).
     """
-    s = get_session(session_id)
-    if s is None:
-        return no_session(session_id)
-    if s.model is None:
-        return no_model(session_id)
+    s, err = _require_unified(session_id)
+    if err:
+        return err
 
     try:
         b64, image_path = _render_fit_image(s, width=width, height=height)
@@ -1271,11 +1306,9 @@ def get_residuals_image(
     Returns an error if no fit has been run yet (there are no residuals to show).
     The image is identical to get_fit_image() but requires a completed fit.
     """
-    s = get_session(session_id)
-    if s is None:
-        return no_session(session_id)
-    if s.last_fit_result is None:
-        return no_fit(session_id)
+    s, err = _require_unified(session_id, need_fit=True)
+    if err:
+        return err
     return get_fit_image(session_id, width=width, height=height)
 
 
@@ -1294,30 +1327,16 @@ def _mc_levels(session: Session) -> Optional[dict]:
 def _session_to_gui_state(session: Session) -> dict:
     """Snapshot the session's UnifiedFitModel as the panel's setup state.
 
-    The panel reads both dialects, and what is written is the core one —
-    ``to_dict()``, the same shape the other five tools embed, which also
-    carries ``K``, ``mass_fractal`` and ``RgCO``'s fit flag and bounds that
-    the panel vocabulary has no room for. See ``planning/config-dialects/``
-    §4: the panel dialect is read forever and written no longer.
+    The core dialect (``to_dict()``) with the fit range and the options the
+    last fit ran with, built by :func:`pyirena.core.unified.unified_setup_state`
+    — the same builder batch uses. See ``planning/config-dialects/`` §4: the
+    panel dialect is read forever and written no longer.
     """
-    model = session.model
-    return {
-        "schema_version":    UNIFIED_STATE_SCHEMA_VERSION,
-        "num_levels":        int(model.num_levels),
-        "levels":            [lv.to_dict() for lv in model.levels],
-        "background":        float(model.background),
-        "fit_background":    bool(model.fit_background),
-        "background_limits": [float(v) for v in model.background_limits],
-        "use_slit_smearing": bool(getattr(model, "use_slit_smearing", False)),
-        "slit_length":       float(getattr(model, "slit_length", 0.0) or 0.0),
-        "cursor_left":       session.fit_q_min,
-        "cursor_right":      session.fit_q_max,
-        "update_auto":       False,
-        "display_local":     False,
-        "no_limits":         False,
-        "skip_fit_check":    False,
-        "store_local":       False,
-    }
+    from pyirena.core.unified import unified_setup_state
+    last = session.last_fit_result or {}
+    return unified_setup_state(
+        session.model, session.fit_q_min, session.fit_q_max,
+        no_limits=bool(last.get("no_limits", False)))
 
 
 def save_fit(session_id: str, output_path: Optional[str] = None) -> dict:
@@ -1329,13 +1348,9 @@ def save_fit(session_id: str, output_path: Optional[str] = None) -> dict:
         Where to save.  Defaults to overwriting the original file.
         Saving to a different path preserves the original.
     """
-    s = get_session(session_id)
-    if s is None:
-        return no_session(session_id)
-    if s.model is None:
-        return no_model(session_id)
-    if s.last_fit_result is None:
-        return no_fit(session_id)
+    s, err = _require_unified(session_id, need_fit=True)
+    if err:
+        return err
 
     from pyirena.io.nxcansas_unified import save_unified_fit_results
 
@@ -1346,16 +1361,11 @@ def save_fit(session_id: str, output_path: Optional[str] = None) -> dict:
         return save_error
 
     # Convert UnifiedLevel objects to the dict format expected by nxcansas_unified
-    levels_dicts = [
-        {
-            "Rg": lv.Rg, "G": lv.G, "P": lv.P, "B": lv.B,
-            "ETA": lv.ETA, "PACK": lv.PACK,
-            # Saved results use the frozen name RgCutoff (GUI and batch
-            # write it too); RgCO is the settings/model name.
-            "RgCutoff": lv.RgCO,
-        }
-        for lv in model.levels
-    ]
+    # The frozen result fields (RgCutoff, correlated, Invariant, Sv), the
+    # same mapping batch uses.
+    from pyirena.io.nxcansas_unified import unified_level_result_fields
+    levels_dicts = [unified_level_result_fields(lv)
+                    for lv in model.levels[:model.num_levels]]
 
     # Under slit smearing the curve that matches the data is the SMEARED model;
     # the ideal (pinhole) model is saved alongside it (parity with batch/GUI).
@@ -1385,6 +1395,8 @@ def save_fit(session_id: str, output_path: Optional[str] = None) -> dict:
             error=model.error_data,
             slit_length=slit_length,
             intensity_model_ideal=intensity_model_ideal,
+            fit_quality=model.fit_quality(),
+            fit_q_range=(float(np.min(model.q_data)), float(np.max(model.q_data))),
             # Monte-Carlo uncertainties from run_fit(n_mc_runs=…), stored the
             # way the GUI's Store in File stores "Analyze Results".
             uncertainties=_mc_levels(s),
@@ -1463,13 +1475,9 @@ def export_fit_report(session_id: str, format: str = "json") -> dict:
     ----------
     format : "json" | "markdown"
     """
-    s = get_session(session_id)
-    if s is None:
-        return no_session(session_id)
-    if s.model is None:
-        return no_model(session_id)
-    if s.last_fit_result is None:
-        return no_fit(session_id)
+    s, err = _require_unified(session_id, need_fit=True)
+    if err:
+        return err
 
     params = _param_table(s.model)
     chi_sq = s.last_fit_result.get("reduced_chi_squared")

@@ -54,10 +54,32 @@ __all__ = [
 ]
 
 # Default number of trapezoid points across the slit length [0, SL] used to
-# discretise the l-integral.  200 is ample for the accuracy validated against
-# the DSM->SMR test-file pair (median |rel. dev.| ~0.1% mid-range); confirmed
-# adequate by Jan (2026-07-20).
+# discretise the l-integral.  The points are packed towards l = 0 (see
+# _slit_nodes); with 200 of them the smeared Q⁻⁴, Q⁻³ and Q⁻² laws and a
+# Guinier knee at Rg = 30 000 Å agree with exact quadrature within 0.13 % at
+# every Q from 1e-4 to 0.3 1/Å for SL = 0.03 (year-end review finding 14).
 DEFAULT_N_L = 200
+
+
+def _slit_nodes(slit_length: float, n_l: int) -> Tuple[np.ndarray, np.ndarray]:
+    """Nodes and trapezoid weights for ``∫_0^SL f(l) dl`` (no 1/SL factor).
+
+    ``l = SL · u³`` for ``u`` evenly spaced on [0, 1]: dense near l = 0, where
+    the integrand of a steep model at Q ≪ SL changes on a scale of Q. Evenly
+    spaced points (pyIrena up to 2026-12) under-resolved that region and
+    overestimated the smeared model below Q ≈ SL/130, by +16 % at Q = SL/300
+    for Q⁻⁴. Igor's ``IR1B_SmearData`` packs its l points the same way, by
+    copying the (logarithmic) spacing of the data; on 39 measured USAXS files
+    this grid agrees with a transcription of it within about 1 % in the
+    lowest 15 points, where the even grid differed by up to 60 %.
+    """
+    u = np.linspace(0.0, 1.0, int(n_l))
+    l = float(slit_length) * u ** 3
+    d = np.diff(l)
+    w = np.zeros_like(l)
+    w[:-1] += 0.5 * d
+    w[1:] += 0.5 * d
+    return l, w
 
 # Default geometric refinement of each interior q segment when building the
 # extended grid used for W.  The l-integral samples I at sqrt(q² + l²), which
@@ -237,13 +259,9 @@ def build_smearing_matrix(
                 "q_ext must be a finite, strictly increasing 1-D grid."
             )
 
-    # Trapezoid weights over l in [0, SL], normalised by 1/SL.
-    l = np.linspace(0.0, slit_length, n_l)
-    dl = l[1] - l[0]
-    w_l = np.full(n_l, dl, dtype=float)
-    w_l[0] *= 0.5
-    w_l[-1] *= 0.5
-    w_l /= slit_length  # the (1/SL) prefactor
+    # Trapezoid nodes/weights over l in [0, SL], normalised by 1/SL.
+    l, w_l = _slit_nodes(slit_length, n_l)
+    w_l = w_l / slit_length  # the (1/SL) prefactor
 
     # Eval points r[i, j] = sqrt(q_i² + l_j²).  Shape (n, n_l).
     r = np.sqrt(q[:, None] ** 2 + l[None, :] ** 2)
@@ -339,11 +357,7 @@ def smear_curve(
     _validate_smearing_inputs(q, n_l, intensity=intensity)
 
     qmax = float(q[-1])
-    l = np.linspace(0.0, slit_length, n_l)
-    dl = l[1] - l[0]
-    w_l = np.full(n_l, dl, dtype=float)
-    w_l[0] *= 0.5
-    w_l[-1] *= 0.5
+    l, w_l = _slit_nodes(slit_length, n_l)
 
     r = np.sqrt(q[:, None] ** 2 + l[None, :] ** 2)  # (n, n_l)
     r_max = float(r.max())

@@ -307,6 +307,11 @@ def calc_compound(
             anom = compute_anomalous(comp, float(energy_keV), float(thickness_mm))
         except ImportError as exc:
             return _missing_dependency(exc)
+        except ValueError as exc:
+            return _error(str(exc),
+                          suggestion="Use an energy inside the X-ray tables and "
+                                     "elements with Z = 1–92.",
+                          code="ANOMALOUS_UNAVAILABLE")
         out["anomalous"] = {
             "energy_keV": float(anom.energy_keV),
             "xray_sld_anom": float(anom.xray_sld_anom),
@@ -401,6 +406,11 @@ def calc_contrast(
             )
     except ImportError as exc:
         return _missing_dependency(exc)
+    except ValueError as exc:
+        return _error(str(exc),
+                      suggestion="Use an energy inside the X-ray tables and "
+                                 "elements with Z = 1–92.",
+                      code="ANOMALOUS_UNAVAILABLE")
 
     out = _contrast_to_dict(res, anomalous=energy_keV is not None)
     out["compound_1"] = _compound_to_dict(comp1, mode)
@@ -506,6 +516,11 @@ def calc_contrast_energy_scan(
         )
     except ImportError as exc:
         return _missing_dependency(exc)
+    except ValueError as exc:
+        return _error(str(exc),
+                      suggestion="Use an energy range inside the X-ray tables and "
+                                 "elements with Z = 1–92.",
+                      code="ANOMALOUS_UNAVAILABLE")
 
     out: dict[str, Any] = {
         "compound_1": _compound_to_dict(comp1, mode),
@@ -626,6 +641,7 @@ def list_compound_library() -> dict:
     -------
     dict
         "compounds" (a list of names, possibly empty) and "library_path".
+        The ZMQ service drops "library_path" in its path-free profiles.
     """
     from pyirena.io.contrast_io import DEFAULT_LIBRARY_PATH, list_compounds_in_library
 
@@ -663,15 +679,20 @@ def load_compound(name: str) -> dict:
     try:
         stored = load_compound_from_library(name)
     except FileNotFoundError:
-        return _error(
-            f"No compound library found at {DEFAULT_LIBRARY_PATH}.",
-            suggestion=(
-                "Save a compound from the Scattering Contrast GUI panel "
-                "first, or pass the formula and density directly to "
-                "calc_contrast."
+        # The path goes in its own field, not the message, so a path-free
+        # transport (the ZMQ service) can drop it.
+        return {
+            **_error(
+                "No compound library found on the server.",
+                suggestion=(
+                    "Save a compound from the Scattering Contrast GUI panel "
+                    "first, or pass the formula and density directly to "
+                    "calc_contrast."
+                ),
+                code="NO_LIBRARY",
             ),
-            code="NO_LIBRARY",
-        )
+            "library_path": str(DEFAULT_LIBRARY_PATH),
+        }
     except KeyError:
         available = list_compounds_in_library()
         return _error(

@@ -40,17 +40,18 @@ fits. Plan and the one GUI bug waiting on it are in
 `planning/fit-runner/README.md` ("Remaining").
 
 **One NXcanSAS reader, not two generations** (review §3.8). `io/hdf5.py`
-(camelCase `readGenericNXcanSAS` / `readMyNXcanSAS` / `saveNXcanSAS`, no type
-hints) sits beside the documented `io/scattering.py` stable API. Make the old
-functions thin shims over the new ones so there is one reader to fix. Saved
-files must not change.
+(camelCase `readGenericNXcanSAS`, no type hints) sits beside the documented
+`io/scattering.py` stable API. Make the old function a thin shim over the new
+one so there is one reader to fix. Saved files must not change. (Matilda's
+`saveNXcanSAS` / `readMyNXcanSAS` copies were removed in December 2026, and
+every reader now picks its curve with `hdf5.primary_sasdata_path`.)
 
 **Very long functions that hold logic** (review §3.7), split when next
 touched: `core/reporting.py:_build_report` (~690 lines, one branch per tool —
 a per-tool builder table would match the rest of the design);
 `gui/data_selector/panel.py:tabulate_results` (~480 lines — check whether it
 duplicates `api/aggregate.py`; if so the panel should call that);
-`io/hdf5.py:saveNXcanSAS` / `readMyNXcanSAS` (with the item above). Pure
+Pure
 widget-assembly giants (`sizes_panel._create_control_panel`,
 `data_selector.init_ui`) only along group boxes, when touched.
 

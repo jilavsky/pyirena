@@ -198,21 +198,6 @@ class TestUnifiedFitModel:
         assert res['success']
         assert abs(m.levels[0].Rg - 55.0) / 55.0 < 0.2
 
-    def test_calculate_invariant(self):
-        """Test invariant calculation."""
-        model = UnifiedFitModel(num_levels=1)
-        model.levels[0].Rg = 50.0
-        model.levels[0].G = 1000.0
-        model.levels[0].P = 4.0
-        model.levels[0].B = 1e-3
-
-        inv_results = model.calculate_invariant(0, q_min=0.0, q_max=1.0)
-
-        assert 'invariant' in inv_results
-        assert 'invariant_cm4' in inv_results
-        assert inv_results['invariant'] > 0
-        assert np.isfinite(inv_results['invariant'])
-
     def test_parameter_packing_unpacking(self):
         """Test parameter packing and unpacking for fitting."""
         model = UnifiedFitModel(num_levels=2)
@@ -347,20 +332,12 @@ class TestComputeInvariantSv:
         args = (100.0, 50.0, 1e-4, 4.0, 0.0, 0.0, 0.0, False)
         assert _compute_invariant_sv(*args) == compute_invariant_sv(*args)
 
-    def test_calculate_invariant_sv_units_match(self):
-        """calculate_invariant()'s Sv now carries the 1e4 A^-1 -> m^2/cm^3
-        conversion; over the same integration range it must equal
-        1e4*pi*B/invariant."""
-        model = UnifiedFitModel(num_levels=1)
-        model.levels[0].Rg = 50.0
-        model.levels[0].G = 100.0
-        model.levels[0].P = 4.0
-        model.levels[0].B = 1e-4
-        res = model.calculate_invariant(0, q_min=0.0, q_max=1.0)
-        assert res['surface_to_volume'] == pytest.approx(
-            1e4 * np.pi * model.levels[0].B / res['invariant'], rel=1e-12
-        )
-
+    def test_sv_units_match_invariant(self):
+        """Sv carries the 1e4 A^-1 -> m^2/cm^3 conversion: it equals
+        1e4*pi*B/invariant with the invariant back in cm^-1 A^-3."""
+        B = 1e-4
+        inv_cm4, sv = compute_invariant_sv(100.0, 50.0, B, 4.0, 0.0, 0.0, 0.0, False)
+        assert sv == pytest.approx(1e4 * np.pi * B / (inv_cm4 * 1e-24), rel=1e-12)
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

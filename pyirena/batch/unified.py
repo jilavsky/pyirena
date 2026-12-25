@@ -31,9 +31,6 @@ from pyirena.batch._common import _load_config, _load_data
 from pyirena.core.tool_config import (  # noqa: E402,F401
     flatten_level_config as _flatten_level_config,
 )
-from pyirena.core.tool_config import (  # noqa: E402
-    is_panel_level,
-)
 from pyirena.core.tool_config import (  # noqa: F401 - re-exported by pyirena.batch
     unified_model_from_config as _state_to_model,
 )
@@ -78,44 +75,24 @@ def _mc_uncertainty_unified(
         noise_sigma=generated_noise_sigma(intensity_fit, error_fit))
 
 
-def _build_setup_state(unified_state: Dict, fit_result: Dict) -> Dict:
-    """Build a GUI-compatible setup_state from the config + fitted parameter values.
+def _build_setup_state(unified_state: Dict, model: UnifiedFitModel,
+                       fit_q_min: Optional[float] = None,
+                       fit_q_max: Optional[float] = None) -> Dict:
+    """The setup to embed with a batch fit: the fitted model, canonical.
 
-    Starts from the original config state (which carries fit flags, bounds, links,
-    cursor positions, etc.) and overwrites the parameter values with the fitted ones
-    so that "Load Setup from File" in the GUI restores the fitted — not initial — values.
+    Built by :func:`pyirena.core.unified.unified_setup_state`, the builder the
+    control API uses too: fitted values with the flags, bounds and links they
+    were fitted with, the fit range, and the ``no_limits`` option the fit ran
+    with. It used to patch the fitted values into the incoming config in
+    whichever dialect it arrived in, which carried over stale fields and
+    could not record what the fit actually did. GUI-only switches in the
+    incoming state are kept.
     """
-    import copy
-    state = copy.deepcopy(unified_state)
-
-    # The values are written back in whichever dialect the config arrived in.
-    # Mixing them — a core-dialect state that grows a 'RgCutoff' key, or a
-    # bare background replaced by a {'value', 'fit'} block — produces a state
-    # that neither reader handles whole, and quietly drops 'fit_background'.
-    for i, lv in enumerate(fit_result.get('levels', [])):
-        if i >= len(state.get('levels', [])):
-            break
-        ls = state['levels'][i]
-        for param, fitted_val in [('G', lv.G), ('Rg', lv.Rg), ('B', lv.B),
-                                   ('P', lv.P), ('ETA', lv.ETA), ('PACK', lv.PACK)]:
-            entry = ls.get(param)
-            if isinstance(entry, dict):
-                entry['value'] = float(fitted_val)
-            else:
-                ls[param] = float(fitted_val)
-        if is_panel_level(ls):
-            ls['RgCutoff'] = float(lv.RgCO)
-        else:
-            ls['RgCO'] = float(lv.RgCO)
-
-    bg_val = fit_result.get('background', 0.0)
-    bg = state.get('background')
-    if isinstance(bg, dict):
-        bg['value'] = float(bg_val)
-    else:
-        state['background'] = float(bg_val)
-
-    return state
+    from pyirena.core.unified import unified_setup_state
+    return unified_setup_state(
+        model, fit_q_min, fit_q_max,
+        no_limits=bool(unified_state.get('no_limits', False)),
+        panel_options=unified_state)
 
 
 def _save_to_nexus(data: Dict, model: UnifiedFitModel,
@@ -133,22 +110,9 @@ def _save_to_nexus(data: Dict, model: UnifiedFitModel,
     is_nxcansas = data.get('is_nxcansas', False)
     output_path = get_output_filepath(source_path, is_nxcansas)
 
-    # Build level dicts expected by save_unified_fit_results
-    levels = []
-    for lv in fit_result['levels']:
-        level_dict = {
-            'G': lv.G, 'Rg': lv.Rg, 'B': lv.B, 'P': lv.P,
-            'RgCutoff': lv.RgCO, 'ETA': lv.ETA, 'PACK': lv.PACK,
-            'correlated': lv.correlations,
-        }
-        invariant, sv = _compute_invariant_sv(
-            lv.G, lv.Rg, lv.B, lv.P, lv.RgCO, lv.ETA, lv.PACK, lv.correlations
-        )
-        if invariant is not None:
-            level_dict['Invariant'] = invariant
-        if sv is not None:
-            level_dict['Sv'] = sv
-        levels.append(level_dict)
+    # The frozen result fields, the same mapping the control API uses.
+    from pyirena.io.nxcansas_unified import unified_level_result_fields
+    levels = [unified_level_result_fields(lv) for lv in fit_result['levels']]
 
     # When slit smearing is active, the curve that matches the data (and is
     # stored as intensity_model) is the SMEARED model; the ideal (pinhole) model
@@ -160,10 +124,11 @@ def _save_to_nexus(data: Dict, model: UnifiedFitModel,
         intensity_model_ideal = model.calculate_intensity(data['Q'])
     else:
         intensity_model = model.calculate_intensity(data['Q'])
-    if data.get('Error') is not None:
-        residuals = (data['Intensity'] - intensity_model) / data['Error']
-    else:
-        residuals = (data['Intensity'] - intensity_model) / data['Intensity']
+    # Same weighting as the fit (σ ≤ 0 repaired; unscaled without errors).
+    from pyirena.core.fit_data import fit_residuals
+    from pyirena.state.state_manager import text_import_settings
+    residuals = fit_residuals(data['Intensity'], intensity_model, data.get('Error'),
+                              text_import_settings()["error_fraction"])
 
     # Create base NXcanSAS file first if needed
     if not is_nxcansas and not output_path.exists():
@@ -188,6 +153,9 @@ def _save_to_nexus(data: Dict, model: UnifiedFitModel,
         setup_state=setup_state,
         slit_length=slit_length,
         intensity_model_ideal=intensity_model_ideal,
+        # Scored on the fitted points with the optimiser's parameter count.
+        fit_quality=model.fit_quality(),
+        fit_q_range=(float(np.min(model.q_data)), float(np.max(model.q_data))),
     )
 
     return output_path
@@ -231,7 +199,10 @@ def fit_unified(
     dict or None
         On success, a dictionary with::
 
-            ``'success'``        bool — True if fit converged.
+            ``'success'``        bool — True if the fit finished with finite
+                                 parameters (an accepted result). Whether the
+                                 optimiser converged or stopped at its budget is
+                                 ``fit_result['converged']`` / ``['message']``.
             ``'model'``          UnifiedFitModel — the fitted model object.
             ``'parameters'``     dict — structured fit summary (levels, chi_squared, …).
             ``'uncertainties'``  dict or None — MC parameter uncertainties (None when
@@ -244,7 +215,9 @@ def fit_unified(
 
         Returns None if loading, configuration, or fitting fails fatally.
         A failed fit (optimizer did not converge) still returns a dict with
-        ``'success': False`` so the caller can inspect the partial result.
+        ``'success': False`` so the caller can inspect the partial result;
+        nothing is written to the file then, so a previously stored result
+        is kept.
 
     Examples
     --------
@@ -271,7 +244,7 @@ def fit_unified(
         config = _load_config(config_file)
         if config is None:
             return None
-        _, unified_state, _ = unwrap_config(config, 'unified_fit')
+        _, unified_state, _ = unwrap_config(config, 'unified_fit', allow_bare=False)
     except ConfigError as exc:
         log.info(f"[pyirena.batch] Config file '{config_file}': {exc}")
         return None
@@ -347,10 +320,8 @@ def fit_unified(
     try:
         # Smeared model matches the (smeared) data when smearing is on.
         intensity_model = model.calculate_intensity_smeared(Q)
-        if Error is not None:
-            residuals = (Intensity - intensity_model) / Error
-        else:
-            residuals = (Intensity - intensity_model) / Intensity
+        from pyirena.core.fit_data import fit_residuals
+        residuals = fit_residuals(Intensity, intensity_model, Error, fraction)
 
         level_summaries = []
         for i, lv in enumerate(fit_result.get('levels', model.levels)):
@@ -400,9 +371,14 @@ def fit_unified(
         return None
 
     # --- Save to NXcanSAS ---
-    if save_to_nexus:
+    # Only an accepted fit is written: a failed one would replace the file's
+    # last accepted result. It is still returned for inspection.
+    if save_to_nexus and not success:
+        log.warning("[pyirena.batch] fit did not succeed; nothing written to the file.")
+    elif save_to_nexus:
         try:
-            setup_state = _build_setup_state(unified_state, fit_result)
+            setup_state = _build_setup_state(unified_state, model,
+                                             setup.fit_q_min, setup.fit_q_max)
             output_path = _save_to_nexus(
                 data, model, fit_result, num_levels,
                 uncertainties=uncertainties, setup_state=setup_state,

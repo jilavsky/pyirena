@@ -33,7 +33,9 @@ from pyirena.core.fractals import (
     FractalAggregate,
     GrowthConfig,
     OptimizerConfig,
+    derive_fractal_targets,
     intensity_unified,
+    invariant_rescale,
     voxelize,
 )
 from pyirena.gui._qt import (
@@ -839,69 +841,8 @@ class FractalsPanel(QWidget):
 
     @staticmethod
     def _derive_targets_from_levels(levels: list[dict]) -> dict:
-        """Find the first consecutive (low, high) level pair where the high
-        level's RgCutoff ≈ the low level's Rg (within ±25 %), then derive
-        the target fractal parameters.
-
-        Igor (IR3A_*) formulas:
-          df    = P2
-          dmin  = B2 · Rg2^P2 / ( Γ(P2/2) · G2 )
-          c     = P2 / dmin
-          Z     = G2 / G1 + 1            (degree of aggregation)
-          fBr   = 1 − (G2/G1)^(1/(c-1))  (branched fraction, informational)
-          fM    = 1 − (G2/G1)^(1/(dmin-1))  (mass fraction, informational)
-
-        Returns a dict with keys:
-          level_low, level_high, rg_primary, rg_aggregate,
-          df, z_target, dmin_target, c_target, fBr, fM
-        Empty dict if no qualifying pair.
-        """
-        if not levels or len(levels) < 2:
-            return {}
-        for i in range(len(levels) - 1):
-            lo = levels[i]
-            hi = levels[i + 1]
-            rg_lo = float(lo.get("Rg", 0.0))
-            rg_hi = float(hi.get("Rg", 0.0))
-            cutoff_hi = float(hi.get("RgCutoff", 0.0))
-            if rg_lo <= 0 or rg_hi <= 0 or cutoff_hi <= 0:
-                continue
-            if abs(cutoff_hi - rg_lo) / rg_lo > 0.25:
-                continue
-            G1 = float(lo.get("G", 0.0))
-            G2 = float(hi.get("G", 0.0))
-            B2 = float(hi.get("B", 0.0))
-            P2 = float(hi.get("P", 0.0))
-            if not (G1 > 0 and G2 > 0 and B2 > 0 and P2 > 0):
-                continue
-            try:
-                gamma_term = math.exp(math.lgamma(P2 / 2.0))
-                dmin = (B2 * (rg_hi ** P2)) / (gamma_term * G2)
-                if not math.isfinite(dmin) or dmin <= 0:
-                    continue
-                c = P2 / dmin
-                z_target = G2 / G1 + 1.0
-                df = P2
-                # Auxiliary fractions (informational; NaN-safe if exponent invalid)
-                ratio = G2 / G1
-                try:
-                    fBr = 1.0 - ratio ** (1.0 / (c - 1.0)) if c != 1.0 else float("nan")
-                except (OverflowError, ValueError):
-                    fBr = float("nan")
-                try:
-                    fM = 1.0 - ratio ** (1.0 / (dmin - 1.0)) if dmin != 1.0 else float("nan")
-                except (OverflowError, ValueError):
-                    fM = float("nan")
-                return {
-                    "level_low": i + 1, "level_high": i + 2,
-                    "rg_primary": rg_lo, "rg_aggregate": rg_hi,
-                    "df": df, "z_target": z_target,
-                    "dmin_target": dmin, "c_target": c,
-                    "fBr": fBr, "fM": fM,
-                }
-            except (OverflowError, ValueError, ZeroDivisionError):
-                continue
-        return {}
+        """Target fractal parameters from a Unified level pair (see core)."""
+        return derive_fractal_targets(levels)
 
     def _update_targets_label(self):
         if not self._targets:
@@ -1412,59 +1353,15 @@ class FractalsPanel(QWidget):
             a.i_unified = intensity_unified(a.params, q_target)
 
     def _invariant_rescale(self, q: np.ndarray, I: np.ndarray) -> np.ndarray:
-        """Scale a model curve to the data using the *fractal-regime* invariant.
-
-        Matches Igor's `IR3A_Calculate1DIntensity`: integrate over
-        Q ∈ [0.5π/Rg_aggregate, 1.5π/Rg_primary].  This window covers the
-        Q range where the aggregate's mass-fractal scattering dominates,
-        and deliberately EXCLUDES:
-          * very low Q where a sample-level power-law from larger structures
-            inflates the data integral
-          * very high Q where flat instrumental background dominates the data
-        Without this window the model would always sit too high relative to
-        the data when either contamination is present.
-
-        Falls back to the visible-Q overlap when no usable Rg pair exists.
-        Returns I unchanged when no data is loaded.
-        """
+        """Scale a model curve to the loaded data (see core ``invariant_rescale``)."""
         if self._loaded_q is None or self._loaded_I is None:
             return I
-        try:
-            q_d = self._loaded_q
-            I_d = self._loaded_I
-            # Choose the integration window
-            qlo, qhi = None, None
-            if self._active is not None:
-                rg_p = self._active.params.rg_primary
-                rg_a = self._active.params.rg_aggregate
-                if (math.isfinite(rg_p) and math.isfinite(rg_a)
-                        and rg_p > 0 and rg_a > rg_p):
-                    qlo = 0.5 * math.pi / rg_a
-                    qhi = 1.5 * math.pi / rg_p
-            if qlo is None or qhi is None:
-                # Fall back to visible-Q overlap
-                qlo = max(float(np.min(q_d[q_d > 0])),
-                          float(np.min(q[q > 0])))
-                qhi = min(float(np.max(q_d[q_d > 0])),
-                          float(np.max(q[q > 0])))
-            # Always clamp to the union of both Q ranges
-            qlo = max(qlo, float(np.min(q_d[q_d > 0])),
-                      float(np.min(q[q > 0])))
-            qhi = min(qhi, float(np.max(q_d[q_d > 0])),
-                      float(np.max(q[q > 0])))
-            if qhi <= qlo:
-                return I
-            mask_d = (q_d >= qlo) & (q_d <= qhi) & (I_d > 0)
-            mask_m = (q >= qlo) & (q <= qhi) & (I > 0)
-            if not (np.any(mask_d) and np.any(mask_m)):
-                return I
-            int_d = float(np.trapezoid(I_d[mask_d], q_d[mask_d]))
-            int_m = float(np.trapezoid(I[mask_m], q[mask_m]))
-            if int_m <= 0:
-                return I
-            return I * (int_d / int_m)
-        except Exception:
-            return I
+        rg_p = rg_a = None
+        if self._active is not None:
+            rg_p = self._active.params.rg_primary
+            rg_a = self._active.params.rg_aggregate
+        return invariant_rescale(q, I, self._loaded_q, self._loaded_I,
+                                 rg_primary=rg_p, rg_aggregate=rg_a)
 
     # ── Save / Load aggregates ───────────────────────────────────────────
 

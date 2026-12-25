@@ -106,7 +106,9 @@ def _load(path: str) -> tuple[Optional[dict], Optional[dict]]:
 
     actual = file_p
     try:
-        if file_p.suffix.lower() in (".txt", ".dat"):
+        from pyirena.core.file_types import is_text_data_file
+
+        if is_text_data_file(file_p):
             # Same conversion the GUI and batch use, including the
             # configured Q-unit and generated-uncertainty choices.
             from pyirena.io.text_import import ensure_nxcansas_sibling
@@ -148,10 +150,18 @@ def _load(path: str) -> tuple[Optional[dict], Optional[dict]]:
     error = data.get("Error")
     data["Q"] = q
     data["Intensity"] = intensity
-    data["Error"] = (
-        np.asarray(error, dtype=float) if error is not None else intensity * 0.05
-    )
-    data["_source_path"] = file_p
+    data["_generated_error_fraction"] = None
+    if error is not None:
+        data["Error"] = np.asarray(error, dtype=float)
+    else:
+        # The user's "Generated uncertainty fraction", as the GUI and batch
+        # use (it was a fixed 5 % here); recorded in the output provenance.
+        from pyirena.state.state_manager import text_import_settings
+        frac = float(text_import_settings()["error_fraction"])
+        data["Error"] = np.abs(intensity) * frac
+        data["_generated_error_fraction"] = frac
+    data["_source_path"] = file_p      # the file the caller named (labels)
+    data["_h5_path"] = actual          # the HDF5 file read (copied on save)
     data.setdefault("is_nxcansas", True)
     data.setdefault("slit_length", 0.0)
     data.setdefault("is_slit_smeared", False)
@@ -188,6 +198,87 @@ def _resolve_output_folder(
         return resolve_safe(raw, must_exist=False), None
     except PathSecurityError as exc:
         return None, _path_error(exc)
+
+
+def _precheck_output(file, output_folder: Optional[str], suffix: str) -> Optional[dict]:
+    """Refuse an unusable output folder before any input is read.
+
+    Reading a text input writes its NXcanSAS sibling, so an operation whose
+    output folder was refused only afterwards had already written a file
+    while reporting failure (year-end review #51). Returns the error dict,
+    or None to go ahead; an unreadable *input* is left for ``_load`` to report.
+    """
+    if output_folder:
+        return _resolve_output_folder(output_folder, Path("."), suffix)[1]
+    try:
+        source = resolve_safe_file(file)
+    except (PathSecurityError, FileNotFoundError, IsADirectoryError, TypeError):
+        return None
+    return _resolve_output_folder(None, source, suffix)[1]
+
+
+def _merge_output_folder(source1: Path, output_folder: Optional[str]):
+    """(folder, None) or (None, error): ``<parent>/<source folder>_merged`` by default."""
+    if output_folder:
+        raw = output_folder
+    else:
+        parent = source1.parent.parent if source1.parent.parent != source1.parent \
+            else source1.parent
+        raw = str(parent / f"{source1.parent.name}_merged")
+    try:
+        return resolve_safe(raw, must_exist=False), None
+    except PathSecurityError as exc:
+        return None, _path_error(exc)
+
+
+def _recorded_source(out_path: Path) -> Optional[str]:
+    """The input an existing pyIrena output records, or None if it records none."""
+    from pyirena.io.h5open import open_h5
+
+    try:
+        with open_h5(out_path, "r") as f:
+            for key in ("entry/data_manipulation_results/source_file",
+                        "entry/data_merge_results/ds1_file"):
+                if key in f:
+                    value = f[key][()]
+                    return value.decode("utf-8", "replace") if isinstance(value, bytes) \
+                        else str(value)
+    except Exception:
+        return None
+    return None
+
+
+def _same_file(a, b) -> bool:
+    import os
+    return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
+
+
+def _collision_error(out_path: Path, source: Path) -> Optional[dict]:
+    """Refuse to overwrite an output made from a different input.
+
+    Outputs are named after the input's stem, so ``A/s1.h5`` and ``B/s1.h5``
+    sent to one output folder used to overwrite each other, both reporting
+    success (year-end review #51). Repeating an operation on the *same*
+    input still overwrites its previous result, as documented. Refusing,
+    rather than inventing a new name, keeps the output names the GUI and
+    batch use and tells the caller the file it would have lost.
+    """
+    if not out_path.exists():
+        return None
+    recorded = _recorded_source(out_path)
+    if recorded is not None and _same_file(recorded, source):
+        return None
+    made_from = (f"was made from '{recorded}'" if recorded is not None
+                 else "is not a result pyIrena recorded for this input")
+    return _error(
+        f"'{out_path.name}' already exists in '{out_path.parent}' and {made_from}; "
+        f"writing the result for '{source}' would overwrite it.",
+        suggestion=(
+            "Pass a different output_folder for this input (two inputs with "
+            "the same file name cannot share one), or remove the existing file."
+        ),
+        code="OUTPUT_EXISTS",
+    )
 
 
 def _base_result(operation: str, out_path: Path, sources: list[Path]) -> dict:
@@ -262,8 +353,30 @@ def _save_manip(
     source: dict,
     result: Any,
     slit_length: Optional[float] = None,
+    operands: tuple = (),
 ) -> tuple[Optional[Path], Optional[dict]]:
-    from pyirena.io.nxcansas_data_manipulation import save_manipulated_data
+    """Write *result* next to *source*; *operands* are the other inputs.
+
+    Copies the HDF5 file actually read (a text input's sibling) and names the
+    output after the file the caller gave. When any input's uncertainty was
+    generated, the fraction is recorded in the provenance.
+    """
+    from pyirena.io.nxcansas_data_manipulation import (
+        manipulated_output_path,
+        save_manipulated_data,
+    )
+
+    target = manipulated_output_path(
+        out_folder, source.get("_h5_path", source["_source_path"]),
+        bool(source.get("is_nxcansas", True)), result.operation,
+        source_label=source["_source_path"])
+    collision = _collision_error(target, source["_source_path"])
+    if collision:
+        return None, collision
+
+    for d in (source, *operands):
+        if d.get("_generated_error_fraction") is not None:
+            result.metadata["generated_uncertainty_fraction"] = d["_generated_error_fraction"]
 
     if slit_length is None:
         slit_length = float(
@@ -272,7 +385,8 @@ def _save_manip(
     try:
         out_path = save_manipulated_data(
             output_folder=out_folder,
-            source_path=source["_source_path"],
+            source_path=source.get("_h5_path", source["_source_path"]),
+            source_label=source["_source_path"],
             source_is_nxcansas=bool(source.get("is_nxcansas", True)),
             q=result.q, I=result.I, dI=result.dI, dQ=result.dQ,
             operation=result.operation,
@@ -331,6 +445,9 @@ def scale_data(
     """
     from pyirena.core.data_manipulation import DataManipulation, ScaleConfig
 
+    bad_output = _precheck_output(file, output_folder, "_manip")
+    if bad_output:
+        return bad_output
     data, err = _load(file)
     if err:
         return err
@@ -384,6 +501,9 @@ def trim_data(
     """
     from pyirena.core.data_manipulation import DataManipulation, TrimConfig
 
+    bad_output = _precheck_output(file, output_folder, "_manip")
+    if bad_output:
+        return bad_output
     data, err = _load(file)
     if err:
         return err
@@ -461,6 +581,9 @@ def rebin_data(
             suggestion=f"Use one of: {', '.join(REBIN_MODES)}.",
             code="BAD_MODE",
         )
+    bad_output = _precheck_output(file, output_folder, "_manip")
+    if bad_output:
+        return bad_output
     data, err = _load(file)
     if err:
         return err
@@ -585,6 +708,9 @@ def subtract_data(
             code="MISSING_AUTO_RANGE",
         )
 
+    bad_output = _precheck_output(sample_file, output_folder, "_manip")
+    if bad_output:
+        return bad_output
     sample, err = _load(sample_file)
     if err:
         return err
@@ -621,7 +747,7 @@ def subtract_data(
             code="SLIT_MISMATCH",
         )
 
-    out_path, err = _save_manip(out_folder, sample, result)
+    out_path, err = _save_manip(out_folder, sample, result, operands=(buf,))
     if err:
         return err
     out = _base_result("subtract", out_path, [sample["_source_path"], buf["_source_path"]])
@@ -666,6 +792,9 @@ def divide_data(
     """
     from pyirena.core.data_manipulation import DataManipulation, DivideConfig
 
+    bad_output = _precheck_output(numerator_file, output_folder, "_manip")
+    if bad_output:
+        return bad_output
     num, err = _load(numerator_file)
     if err:
         return err
@@ -700,7 +829,7 @@ def divide_data(
             code="SLIT_MISMATCH",
         )
 
-    out_path, err = _save_manip(out_folder, num, result)
+    out_path, err = _save_manip(out_folder, num, result, operands=(den,))
     if err:
         return err
     out = _base_result("divide", out_path, [num["_source_path"], den["_source_path"]])
@@ -768,6 +897,9 @@ def average_data(
             code="BAD_REFERENCE",
         )
 
+    bad_output = _precheck_output(files[0], output_folder, "_manip")
+    if bad_output:
+        return bad_output
     loaded: list[dict] = []
     for f in files:
         data, err = _load(f)
@@ -829,14 +961,15 @@ def average_data(
         datasets = [datasets[i] for i in accepted]
         loaded = [loaded[i] for i in accepted]
 
-    result = DataManipulation.average(datasets, reference_index=0)
+    result = DataManipulation.average(
+        datasets, reference_index=0, slit=[_smear(d) for d in loaded])
 
     out_folder, err = _resolve_output_folder(output_folder, loaded[0]["_source_path"], "_manip")
     if err:
         return err
-    # batch.average_data omits slit_length here, which loses dQl on a
-    # smeared average; pass it explicitly.
-    out_path, err = _save_manip(out_folder, loaded[0], result, slit_length=ref_slit)
+    # The slit length the core average checked and recorded (0 for pinhole).
+    out_path, err = _save_manip(out_folder, loaded[0], result, operands=tuple(loaded[1:]),
+                                slit_length=result.metadata.get("slit_length", 0.0))
     if err:
         return err
 
@@ -925,6 +1058,14 @@ def merge_datasets(
     """
     from pyirena.core.data_merge import DataMerge, MergeConfig
 
+    try:
+        pre_source = resolve_safe_file(file1)
+    except (PathSecurityError, FileNotFoundError, IsADirectoryError, TypeError):
+        pre_source = None          # _load reports it
+    if output_folder or pre_source is not None:
+        _, bad_output = _merge_output_folder(pre_source or Path("."), output_folder)
+        if bad_output:
+            return bad_output
     data1, err = _load(file1)
     if err:
         return err
@@ -1060,22 +1201,18 @@ def merge_datasets(
         )
 
     source1 = data1["_source_path"]
-    if output_folder:
-        try:
-            out_folder = resolve_safe(output_folder, must_exist=False)
-        except PathSecurityError as exc:
-            return _path_error(exc)
-    else:
-        parent = source1.parent.parent if source1.parent.parent != source1.parent \
-            else source1.parent
-        try:
-            out_folder = resolve_safe(
-                str(parent / f"{source1.parent.name}_merged"), must_exist=False
-            )
-        except PathSecurityError as exc:
-            return _path_error(exc)
+    out_folder, err = _merge_output_folder(source1, output_folder)
+    if err:
+        return err
 
-    from pyirena.io.nxcansas_data_merge import save_merged_data
+    from pyirena.io.nxcansas_data_merge import merged_output_path, save_merged_data
+
+    collision = _collision_error(
+        merged_output_path(out_folder, data1.get("_h5_path", source1),
+                           bool(data1.get("is_nxcansas", True)), ds1_label=source1),
+        source1)
+    if collision:
+        return collision
 
     merge_result_dict = {
         "scale": result.scale,
@@ -1095,14 +1232,19 @@ def merge_datasets(
         "slit_length_merged": result.slit_length_merged,
         "is_slit_smeared_merged": result.is_slit_smeared_merged,
     }
+    for d in (data1, data2):
+        if d.get("_generated_error_fraction") is not None:
+            merge_result_dict["generated_uncertainty_fraction"] = d["_generated_error_fraction"]
     try:
         out_path = save_merged_data(
             output_folder=out_folder,
-            ds1_path=source1,
+            ds1_path=data1.get("_h5_path", source1),
             ds1_is_nxcansas=bool(data1.get("is_nxcansas", True)),
             q=q_m, I=i_m, dI=di_m, dQ=dq_m,
             merge_result_dict=merge_result_dict,
-            ds2_path=data2["_source_path"],
+            ds2_path=data2.get("_h5_path", data2["_source_path"]),
+            ds1_label=source1,
+            ds2_label=data2["_source_path"],
         )
     except ValueError as exc:
         return _error(
@@ -1153,10 +1295,13 @@ def match_merge_files(
 ) -> dict:
     """Pair up files from two folders for batch merging. Reads only.
 
-    Matches on a key of (text before the first underscore, last integer in
-    the filename stem), so ``sampleA_usaxs_007.h5`` pairs with
-    ``sampleA_saxs_007.h5``. Files with no partner are reported separately
-    rather than silently dropped.
+    Matches on a key of (the filename stem without its order number and
+    without instrument tokens such as ``usaxs``/``saxs``/``waxs``, the order
+    number as an integer), so ``sampleA_usaxs_007.h5`` pairs with
+    ``sampleA_saxs_007.h5`` and ``S1_0001`` with ``S1_001``, but
+    ``Al_alloyA_0007`` does not pair with ``Al_alloyB_0007``. The rule is
+    :meth:`pyirena.core.data_merge.DataMerge.match_files`. Files with no
+    partner are reported separately rather than silently dropped.
 
     Some facilities glue an instrument code onto the sample name instead of
     keeping the base name identical, e.g. ``SmySample_0001.dat`` (folder1)
@@ -1193,7 +1338,9 @@ def match_merge_files(
             str(exc), suggestion="Check both folder paths.", code="FILE_NOT_FOUND"
         )
 
-    exts = {".h5", ".hdf5", ".hdf", ".nx", ".nxs", ".dat", ".txt"}
+    from pyirena.core.file_types import TEXT_EXTENSIONS
+
+    exts = {".h5", ".hdf5", ".hdf", ".nx", ".nxs", *TEXT_EXTENSIONS}
 
     def _listing(d: Path) -> list[str]:
         names = [p.name for p in d.iterdir() if p.is_file() and p.suffix.lower() in exts]

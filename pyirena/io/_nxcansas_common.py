@@ -7,7 +7,8 @@ processed 1-D data back to an NXcanSAS file:
 
 - stripping non-positive / non-finite data points,
 - copying an input file while removing existing pyirena result groups,
-- replacing the Q/I/Idev/Qdev arrays in-place,
+- replacing the Q/I/Idev/Qdev arrays of the default curve in place, under
+  the field names that curve declares (``primary_sasdata_path``),
 - appending a Qdev dataset to a freshly created file.
 """
 from __future__ import annotations
@@ -94,13 +95,91 @@ def strip_nonpositive_intensities(
     return q, I, dI, dQ, n_removed
 
 
+#: Root attributes by which text import recognises its own conversion of a
+#: text file (``pyirena.io.text_import``: ``_PROVENANCE_ATTR`` and the three
+#: written beside it). A copy is not that conversion: left in place, the
+#: marker tells readers the merged or manipulated file was converted from the
+#: text file, and lets text import treat the copy as its own.
+TEXT_CONVERSION_ATTRS = (
+    'pyirena_converted_from',
+    'pyirena_q_unit',
+    'pyirena_error_fraction',
+    'pyirena_n_errors_synthesized',
+)
+
+
 def copy_and_strip_results(src: Path, dst: Path) -> None:
-    """Copy *src* to *dst* then delete known pyirena result groups."""
+    """Copy *src* to *dst*, then delete known pyirena result groups and the
+    text-conversion ownership attributes (:data:`TEXT_CONVERSION_ATTRS`).
+
+    The data's own history (the ``Converted from`` note under the entry) is
+    kept; only the markers that claim *dst* is the conversion are removed.
+    """
     shutil.copy2(src, dst)
     with open_h5(dst, 'a') as f:
         for grp_path in PYIRENA_RESULT_GROUPS:
             if grp_path in f:
                 del f[grp_path]
+        for attr in TEXT_CONVERSION_ATTRS:
+            if attr in f.attrs:
+                del f.attrs[attr]
+
+
+def primary_sasdata_path(f: h5py.File) -> Optional[str]:
+    """HDF5 path of the curve pyIrena reads from *f* by default.
+
+    The same rule as :func:`pyirena.io.hdf5.readGenericNXcanSAS` without a
+    ``data_path``: follow the ``@default`` chain, skip slit-smeared ``_SMR``
+    twins, else the first SASdata group in file order. Writers that replace
+    "the data" in a copied file must use this, so that what is written is
+    what is read back. Falls back to the first ``NXdata`` group for loose
+    files the reader would not list.
+    """
+    from pyirena.io.hdf5 import _ordered_sasdata
+    datasets = _ordered_sasdata(f)
+    if datasets:
+        return datasets[0]['path']
+    loose = find_matching_groups(f, required_attributes={'NX_class': 'NXdata'},
+                                 required_items={})
+    return loose[0] if loose else None
+
+
+def sasdata_field_names(grp: h5py.Group) -> dict:
+    """Dataset names a SASdata group declares for I, Q, dI and dQ.
+
+    Follows the NXcanSAS pointers the reader follows: ``@signal`` for I,
+    ``@I_axes`` (or ``@axes``) for Q, ``I@uncertainties`` for dI and the first
+    non-``dQl`` token of ``Q@resolutions`` for dQ, with the conventional
+    names ``I``, ``Q``, ``Idev``, ``Qdev`` when a pointer is absent.
+    """
+    from pyirena.io.hdf5 import _attr_all_str, _attr_first_str
+    signal = _attr_first_str(grp.attrs.get('signal')) or 'I'
+    if signal not in grp and 'I' in grp:
+        signal = 'I'
+    q_name = (_attr_first_str(grp.attrs.get('I_axes'))
+              or _attr_first_str(grp.attrs.get('axes')) or 'Q')
+    if q_name not in grp and 'Q' in grp:
+        q_name = 'Q'
+    idev = 'Idev'
+    if signal in grp:
+        idev = _attr_first_str(grp[signal].attrs.get('uncertainties')) or 'Idev'
+    qdev = 'Qdev'
+    if q_name in grp:
+        tokens = [t for t in _attr_all_str(grp[q_name].attrs.get('resolutions'))
+                  if t != 'dQl']
+        if tokens:
+            qdev = tokens[0]
+    return {'I': signal, 'Q': q_name, 'Idev': idev, 'Qdev': qdev}
+
+
+def _locate_sasdata(f: h5py.File, filepath: Path, context: str) -> h5py.Group:
+    path = primary_sasdata_path(f)
+    if path is None:
+        raise RuntimeError(
+            f"Could not locate a sasdata/NXdata group in {filepath}. "
+            f"Cannot replace {context}."
+        )
+    return f[path]
 
 
 def replace_nxcansas_data(
@@ -110,49 +189,56 @@ def replace_nxcansas_data(
     dI: np.ndarray,
     dQ: Optional[np.ndarray],
     context: str = "data",
-) -> None:
-    """Overwrite Q/I/Idev/Qdev arrays in the first NXcanSAS sasdata group.
+) -> str:
+    """Overwrite the Q/I/dI/dQ arrays of the file's default curve in place.
+
+    The curve is the one :func:`primary_sasdata_path` selects, i.e. the one
+    ``readGenericNXcanSAS`` returns by default, and the arrays are written
+    under the names that group declares (``@signal``, ``@I_axes``,
+    ``I@uncertainties``, ``Q@resolutions``), so the reader returns exactly
+    what was written. Other curves in the file are left untouched.
+
+    *q* and *dQ* must be in 1/Å (the reader converts other units on load)
+    and are labelled so. The intensity keeps the units attribute it had in
+    the source; it is not relabelled as absolute ``1/cm`` if it was not.
 
     *context* is used only in the error message (e.g. "merged data",
     "manipulated data") so callers can identify which tool failed.
+
+    Returns:
+        str: HDF5 path of the group that was rewritten.
     """
     with open_h5(filepath, 'a') as f:
-        # Locate the sasdata group dynamically (same approach as the reader)
-        sasdata_paths = find_matching_groups(
-            f,
-            required_attributes={'canSAS_class': 'SASdata'},
-            required_items={},
-        )
-        if not sasdata_paths:
-            # Fallback: look for NXdata group
-            sasdata_paths = find_matching_groups(
-                f,
-                required_attributes={'NX_class': 'NXdata'},
-                required_items={},
-            )
-        if not sasdata_paths:
-            raise RuntimeError(
-                f"Could not locate a sasdata/NXdata group in {filepath}. "
-                f"Cannot replace {context}."
-            )
+        sasdata = _locate_sasdata(f, filepath, context)
+        names = sasdata_field_names(sasdata)
 
-        sasdata = f[sasdata_paths[0]]
+        def _old_attr(name, key):
+            if name in sasdata and key in sasdata[name].attrs:
+                return sasdata[name].attrs[key]
+            return None
+
+        i_units = _old_attr(names['I'], 'units')
+
+        # Every per-point resolution dataset the old Q declared is stale.
+        from pyirena.io.hdf5 import _attr_all_str
+        old_res = []
+        if names['Q'] in sasdata:
+            old_res = [t for t in _attr_all_str(sasdata[names['Q']].attrs.get('resolutions'))
+                       if t != 'dQl']
 
         # Replace each array dataset; delete-then-recreate to allow size change
         for name, data, attrs in [
-            ('Q',    q,  {'units': '1/angstrom', 'long_name': 'Q'}),
-            ('I',    I,  {'units': '1/cm',       'long_name': 'Intensity'}),
-            ('Idev', dI, {'units': '1/cm',       'long_name': 'Uncertainties'}),
+            (names['Q'],    q,  {'units': '1/angstrom', 'long_name': 'Q'}),
+            (names['I'],    I,  {'units': i_units, 'long_name': 'Intensity',
+                                 'uncertainties': names['Idev']}),
+            (names['Idev'], dI, {'units': i_units, 'long_name': 'Uncertainties'}),
         ]:
             if name in sasdata:
                 del sasdata[name]
             ds = sasdata.create_dataset(name, data=data)
             for k, v in attrs.items():
-                ds.attrs[k] = v
-
-        # I.uncertainties attribute
-        if 'I' in sasdata:
-            sasdata['I'].attrs['uncertainties'] = 'Idev'
+                if v is not None:
+                    ds.attrs[k] = v
 
         # A stale scalar slit length (dQl) from the source file no longer
         # matches the rewritten Q/I (point count may have changed).  Drop it
@@ -161,83 +247,78 @@ def replace_nxcansas_data(
         if 'dQl' in sasdata:
             del sasdata['dQl']
 
-        # Qdev (Q resolution) — add only if provided
+        for name in set(old_res) | {names['Qdev']}:
+            if name in sasdata and name not in (names['Q'], names['I'], names['Idev']):
+                del sasdata[name]
         if dQ is not None:
-            if 'Qdev' in sasdata:
-                del sasdata['Qdev']
-            ds_qdev = sasdata.create_dataset('Qdev', data=dQ)
+            ds_qdev = sasdata.create_dataset(names['Qdev'], data=dQ)
             ds_qdev.attrs['units'] = '1/angstrom'
             ds_qdev.attrs['long_name'] = 'Q resolution'
-            sasdata['Q'].attrs['resolutions'] = 'Qdev'
-        else:
-            # Remove stale Qdev if the new data has none
-            if 'Qdev' in sasdata:
-                del sasdata['Qdev']
-            if 'Q' in sasdata and 'resolutions' in sasdata['Q'].attrs:
-                del sasdata['Q'].attrs['resolutions']
+            sasdata[names['Q']].attrs['resolutions'] = names['Qdev']
 
         # Update file timestamp
         f.attrs['file_time'] = datetime.now().isoformat()
+        return sasdata.name.lstrip('/')
 
 
 def append_dq(filepath: Path, dQ: np.ndarray, sample_name: str) -> None:
-    """Add a Qdev dataset to the sasdata group of a freshly-created NXcanSAS file."""
+    """Add a Qdev dataset to the default sasdata group of a fresh NXcanSAS file."""
     with open_h5(filepath, 'a') as f:
-        sasdata_paths = find_matching_groups(
-            f,
-            required_attributes={'canSAS_class': 'SASdata'},
-            required_items={},
-        )
-        if sasdata_paths:
-            sasdata = f[sasdata_paths[0]]
-            if 'Qdev' not in sasdata:
-                ds = sasdata.create_dataset('Qdev', data=dQ)
-                ds.attrs['units'] = '1/angstrom'
-                ds.attrs['long_name'] = 'Q resolution'
-                if 'Q' in sasdata:
-                    sasdata['Q'].attrs['resolutions'] = 'Qdev'
+        path = primary_sasdata_path(f)
+        if path is None:
+            return
+        sasdata = f[path]
+        names = sasdata_field_names(sasdata)
+        if names['Qdev'] not in sasdata:
+            ds = sasdata.create_dataset(names['Qdev'], data=dQ)
+            ds.attrs['units'] = '1/angstrom'
+            ds.attrs['long_name'] = 'Q resolution'
+            if names['Q'] in sasdata:
+                sasdata[names['Q']].attrs['resolutions'] = names['Qdev']
 
 
 def append_dql(filepath: Path, slit_length: float) -> None:
-    """Mark the first sasdata group as slit smeared by writing a scalar ``dQl``.
+    """Mark the default sasdata group as slit smeared by writing a scalar ``dQl``.
 
-    Adds the slit (half-)length as a ``dQl`` dataset and includes ``dQl`` in
-    the ``Q@resolutions`` attribute (SasView / NXcanSAS convention, alongside a
-    per-point ``dQw``/``Qdev`` if present).  This is what downstream pyirena
-    readers use to auto-detect slit smearing (see ``readGenericNXcanSAS``).
+    Adds the slit (half-)length in 1/Å as a ``dQl`` dataset and includes
+    ``dQl`` in the ``Q@resolutions`` attribute (SasView / NXcanSAS convention,
+    alongside a per-point ``dQw``/``Qdev`` if present).  This is what
+    downstream pyirena readers use to auto-detect slit smearing (see
+    ``readGenericNXcanSAS``). The group is the one :func:`primary_sasdata_path`
+    selects, the same one :func:`replace_nxcansas_data` rewrites.
     No-op when ``slit_length <= 0``.
     """
     if not slit_length or slit_length <= 0:
         return
     with open_h5(filepath, 'a') as f:
-        sasdata_paths = find_matching_groups(
-            f, required_attributes={'canSAS_class': 'SASdata'}, required_items={},
-        )
-        if not sasdata_paths:
+        path = primary_sasdata_path(f)
+        if path is None:
             return
-        sasdata = f[sasdata_paths[0]]
+        sasdata = f[path]
+        names = sasdata_field_names(sasdata)
         if 'dQl' in sasdata:
             del sasdata['dQl']
         ds = sasdata.create_dataset('dQl', data=float(slit_length))
         ds.attrs['units'] = '1/angstrom'
         ds.attrs['long_name'] = 'Slit length (half-height)'
-        if 'Q' in sasdata:
-            existing = sasdata['Q'].attrs.get('resolutions', '')
-            tokens = [t.strip() for t in str(existing).split(',') if t.strip()]
+        if names['Q'] in sasdata:
+            from pyirena.io.hdf5 import _attr_all_str
+            tokens = _attr_all_str(sasdata[names['Q']].attrs.get('resolutions'))
             # Per-point width token first (dQw preferred; keep Qdev if that's
             # what is present), then the slit length dQl.
-            if 'Qdev' in sasdata and 'Qdev' not in tokens and 'dQw' not in tokens:
-                tokens = ['Qdev'] + tokens
+            if (names['Qdev'] in sasdata and names['Qdev'] not in tokens
+                    and 'dQw' not in tokens):
+                tokens = [names['Qdev']] + tokens
             if 'dQl' not in tokens:
                 tokens.append('dQl')
-            sasdata['Q'].attrs['resolutions'] = ','.join(tokens)
+            sasdata[names['Q']].attrs['resolutions'] = ','.join(tokens)
 
 
 def append_smr_entry(filepath: Path, sample_name: str, q, intensity, error,
                      slit_length: float, dqw=None) -> None:
     """Add a Matilda-style slit-smeared twin ``entry/<sample_name>_SMR``.
 
-    Same layout Matilda writes (see ``saveNXcanSAS`` in ``hdf5.py``): a
+    Same layout Matilda writes (its ``saveNXcanSAS``): a
     ``sasdata`` group with ``I``, ``Q``, ``Idev``, optional per-point
     ``dQw`` and scalar slit length ``dQl``, ``Q@resolutions = "dQw,dQl"``.
     The desmeared entry stays the ``@default``; readers switch to this

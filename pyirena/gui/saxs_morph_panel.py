@@ -558,8 +558,7 @@ class _CalcWorker(QThread):
             )
             self.finished.emit(result)
         except Exception as exc:
-            import traceback
-            traceback.print_exc()
+            log.exception("Error traceback")
             self.error.emit(str(exc))
 
 
@@ -583,10 +582,15 @@ class SaxsMorphPanel(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
 
         self._data_q: Optional[np.ndarray] = None
+        self._pending_q_range = None   # from Load Setup, for the next file
         self._data_I: Optional[np.ndarray] = None
         self._data_dI: Optional[np.ndarray] = None
         self._file_path: Optional[Path] = None
         self._last_result: Optional[SaxsMorphResult] = None
+        # Bumped by every set_data: a 3D calculation started on the previous
+        # data must not land on the new one.
+        self._data_generation = 0
+        self._calc_generation = 0
 
         self._engine = SaxsMorphEngine()
         self._state = StateManager()
@@ -1075,6 +1079,20 @@ class SaxsMorphPanel(QWidget):
             v = st.get(key)
             edit.setText('' if v is None else _fmt(v))
 
+        # Fit Q range (#32): applied now when data are loaded, else when the
+        # next file loads. It used to be ignored.
+        if st.get('q_min') is not None or st.get('q_max') is not None:
+            if getattr(self, '_data_q', None) is not None:
+                from pyirena.gui.q_range_ui import clamp_q_range
+                q = np.asarray(self._data_q, dtype=float)
+                q = q[q > 0]
+                rng = clamp_q_range(st.get('q_min', q.min()), st.get('q_max', q.max()), q)
+                if rng is not None:
+                    self.graph.set_q_range(*rng)
+                    self._on_cursor_moved()
+            else:
+                self._pending_q_range = (st.get('q_min'), st.get('q_max'))
+
         self._on_mode_changed()
 
     def save_state(self):
@@ -1181,6 +1199,7 @@ class SaxsMorphPanel(QWidget):
         self._data_q = q
         self._data_I = I
         self._data_dI = dI
+        self._invalidate_result()
 
         self.data_loader.set_filename(filename)
         self.graph._itx_sample_label = filename   # route ITX export into this sample's folder
@@ -1199,12 +1218,23 @@ class SaxsMorphPanel(QWidget):
         q_min, q_max = float(q_pos.min()), float(q_pos.max())
         self.graph.add_cursors(np.log10(q_min), np.log10(q_max))
 
-        # Restore saved Q range if it falls within data
-        st = self._state.get('saxs_morph') or {}
-        sq_min = st.get('q_min')
-        sq_max = st.get('q_max')
-        if sq_min and sq_max and q_min <= sq_min < sq_max <= q_max:
-            self.graph.set_q_range(sq_min, sq_max)
+        # Restore the Q range — from a setup just applied (Load Setup), else
+        # the saved session — each bound clamped to this file's data by the
+        # shared rule (#32). It used to fall back to the full range when the
+        # new grid ended slightly earlier than the saved range.
+        pending = getattr(self, '_pending_q_range', None)
+        if pending is not None:
+            sq_min, sq_max = pending
+            self._pending_q_range = None
+        else:
+            st = self._state.get('saxs_morph') or {}
+            sq_min, sq_max = st.get('q_min'), st.get('q_max')
+        if sq_min is not None or sq_max is not None:
+            from pyirena.gui.q_range_ui import clamp_q_range
+            rng = clamp_q_range(sq_min if sq_min is not None else q_min,
+                                sq_max if sq_max is not None else q_max, q_pos)
+            if rng is not None:
+                self.graph.set_q_range(*rng)
 
         self._on_cursor_moved()
         # Show the Q_box marker as soon as data is loaded so the user
@@ -1249,7 +1279,7 @@ class SaxsMorphPanel(QWidget):
                 'Use "Set from cursors" or type the values directly.'
             )
             return
-        from pyirena.core.saxs_morph import fit_power_law_bg
+        from pyirena.core.backgrounds import fit_power_law_bg
         try:
             B, P = fit_power_law_bg(self._data_q, self._data_I, q_lo, q_hi)
         except Exception as e:
@@ -1284,7 +1314,7 @@ class SaxsMorphPanel(QWidget):
         # Use current Power-law values to subtract before taking median.
         B = _parse(self.pl_B_edit.text(), 0.0)
         P = _parse(self.pl_P_edit.text(), 4.0)
-        from pyirena.core.saxs_morph import fit_flat_bg
+        from pyirena.core.backgrounds import fit_flat_bg
         try:
             flat = fit_flat_bg(self._data_q, self._data_I, q_lo, q_hi,
                                power_law_B=B, power_law_P=P)
@@ -1362,6 +1392,7 @@ class SaxsMorphPanel(QWidget):
         # Run the compute in a background QThread so the GUI stays
         # fully responsive (no beach ball on macOS).
         self._calc_start_time = time.perf_counter()
+        self._calc_generation = self._data_generation
         self._calc_worker = _CalcWorker(
             self._engine, cfg, self._data_q, self._data_I, self._data_dI,
             parent=self,
@@ -1372,6 +1403,14 @@ class SaxsMorphPanel(QWidget):
 
     def _on_calc_done(self, result):
         elapsed_s = time.perf_counter() - self._calc_start_time
+        if self._calc_generation != self._data_generation:
+            # New data arrived while this ran: the result belongs to the
+            # previous file and is dropped (review #29).
+            self.btn_calc.setEnabled(True)
+            self._calculating = False
+            self.graph.set_status('Calculation finished for the previous data set '
+                                  'and was discarded; Calculate 3D again.', style='error')
+            return
         self._last_result = result
 
         # Reflect derived value back into the read-only field
@@ -1533,6 +1572,21 @@ class SaxsMorphPanel(QWidget):
             '</small>'
         )
         self.morph_lbl.setText(''.join(html))
+
+    def _invalidate_result(self):
+        """Forget the last result and disable Save Result.
+
+        Called from set_data: Save Result used to write the previous file's
+        voxelgram into the newly loaded file (review #29).
+        """
+        self._data_generation += 1
+        self._last_result = None
+        self.btn_save.setEnabled(False)
+        try:
+            self.result_lbl.setText('No model computed yet.')
+            self.morph_lbl.setText('Morphology: not computed yet.')
+        except AttributeError:
+            pass
 
     # ── Save result ──────────────────────────────────────────────────────
 

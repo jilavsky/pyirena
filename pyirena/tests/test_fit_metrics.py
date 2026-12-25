@@ -277,3 +277,47 @@ def test_rescale_matches_internal_metrics(q, rng):
     _, s = rescale_residuals(norm_res)
     res = fit_quality_metrics(q, I, M, sigma, n_params=3)
     assert s == pytest.approx(res["robust_scale_s"], rel=1e-9)
+
+
+# ---------------------------------------------------------------------------
+#  Weak end of a curve spanning many decades (year-end review 2026)
+# ---------------------------------------------------------------------------
+
+def test_fractional_misfit_sees_weak_high_q_end():
+    """A model 10x too high above Q = 0.05 on a Q^-4 curve must be reported.
+    The old floor (1e-3 of the global median |I|) dropped every point there."""
+    q = np.geomspace(1e-4, 0.3, 300)
+    I = 1e-7 * q ** -4 + 0.01
+    M = I.copy()
+    M[q > 0.05] *= 10
+    for sigma in (0.02 * I, None):
+        res = fit_quality_metrics(q, I, M, sigma, n_params=4)
+        assert res["max_abs_frac_misfit"] == pytest.approx(9.0)
+        assert res["q_at_max_frac_misfit"] > 0.05
+        assert not np.any(np.isnan(res["frac_residual"]))
+
+
+def test_fractional_guard_uses_local_sigma():
+    """With sigma, a point is excluded only when |I| does not exceed its σ."""
+    q = np.geomspace(1e-3, 0.3, 50)
+    I = q ** -3.0
+    sigma = 0.05 * I
+    I[20] = 0.5 * sigma[20]            # cannot be told from zero
+    res = fit_quality_metrics(q, I, I * 1.01, sigma, n_params=2)
+    nan_idx = np.flatnonzero(np.isnan(res["frac_residual"]))
+    assert list(nan_idx) == [20]
+
+
+def test_band_reduced_chi2_shares_degrees_of_freedom():
+    """Global reduced χ² is the point-weighted mean of the band values; a band
+    no larger than n_params still gets a value."""
+    rng = np.random.default_rng(7)
+    q = np.geomspace(1e-3, 0.3, 40)
+    M = q ** -3.0
+    sigma = 0.02 * M
+    I = M + sigma * rng.standard_normal(q.size)
+    res = fit_quality_metrics(q, I, M, sigma, n_params=12, n_bands=4)
+    bands = res["bands"]
+    assert all(b["reduced_chi2"] is not None for b in bands)
+    weighted = sum(b["n"] * b["reduced_chi2"] for b in bands) / res["n_valid"]
+    assert weighted == pytest.approx(res["reduced_chi2"])

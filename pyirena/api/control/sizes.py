@@ -215,21 +215,34 @@ def set_size_grid(
     if err:
         return err
     m = s.model
-    if r_min is not None:
-        m.r_min = float(r_min)
-    if r_max is not None:
-        m.r_max = float(r_max)
+    # Check everything before changing anything: a NaN radius used to be
+    # stored, and a refused range left the model holding it (review #51).
+    for name, value in (("r_min", r_min), ("r_max", r_max)):
+        if value is None:
+            continue
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            v = float("nan")
+        if not np.isfinite(v) or v <= 0:
+            return make_error(
+                f"{name} must be a finite, positive radius in Å, got {value!r}.",
+                code="BAD_VALUE",
+            )
+    new_min = m.r_min if r_min is None else float(r_min)
+    new_max = m.r_max if r_max is None else float(r_max)
+    if new_min >= new_max:
+        return make_error(
+            f"r_min ({new_min}) must be < r_max ({new_max}).",
+            code="BAD_RANGE",
+        )
+    if n_bins is not None and int(n_bins) < 5:
+        return make_error("n_bins must be at least 5.", code="BAD_NBINS")
+    m.r_min, m.r_max = new_min, new_max
     if n_bins is not None:
-        if int(n_bins) < 5:
-            return make_error("n_bins must be at least 5.", code="BAD_NBINS")
         m.n_bins = int(n_bins)
     if log_spacing is not None:
         m.log_spacing = bool(log_spacing)
-    if m.r_min >= m.r_max:
-        return make_error(
-            f"r_min ({m.r_min}) must be < r_max ({m.r_max}).",
-            code="BAD_RANGE",
-        )
     return {"ok": True, "config": _config_dict(m)}
 
 
@@ -611,6 +624,8 @@ def run_sizes_fit(session_id: str, random_seed: Optional[int] = None,
 
     return {
         "success": True,
+        # Whether the method reached its χ² target, and what it reported.
+        "converged": bool(result.get("converged", True)),
         "chi_squared": float(result.get("chi_squared", float("nan"))),
         "volume_fraction": float(result.get("volume_fraction", float("nan"))),
         "rg": float(result.get("rg", float("nan"))),

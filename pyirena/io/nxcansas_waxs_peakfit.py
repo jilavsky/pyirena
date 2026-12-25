@@ -8,7 +8,12 @@ Structure
 ---------
 waxs_peakfit_results/
     (attrs)  n_peaks, bg_shape, chi_squared, reduced_chi_squared, dof,
-             q_min, q_max, timestamp, program, NX_class
+             q_min, q_max, timestamp, program, NX_class,
+             weight_mode    — weighting the fit used: standard / equal / relative
+             chi2_weighting — what the stored chi_squared measures, in words
+                              (the three weightings give very different
+                              numbers for one fit). Both absent in files
+                              written before 2026-12-24.
     Q               — 1-D float64, Å⁻¹
     I_fit           — 1-D float64, total model
     I_bg            — 1-D float64, background-only model
@@ -45,6 +50,7 @@ import numpy as np
 try:
     import h5py
 
+    from pyirena.io._group_swap import replacing_group
     from pyirena.io.h5open import open_h5
 except ImportError:
     h5py = None  # type: ignore
@@ -93,11 +99,19 @@ def save_waxs_peakfit_results(
         ``peaks``, ``peaks_std``, ``chi2``, ``reduced_chi2``, ``dof``,
         ``I_model``, ``I_bg``, ``residuals``.
     q : array
-        Full Q array in Å⁻¹ (same length as ``result['I_model']``).
+        Q in Å⁻¹, same length as ``result['I_model']``. Every interface (GUI
+        Store in File, batch, control API) passes the points the fit used —
+        the fit Q range, invalid points removed — so ``Q``, ``I_fit``,
+        ``I_bg``, ``residuals`` and the data arrays all cover the fitted range
+        only. Nothing is stored outside it: an adaptive background depends on
+        the window it was computed over, so a curve extended beyond the
+        fitted range would not be the fitted model. (GUI files written before
+        2026-12-24 held the whole measured range, with the model and an
+        adaptive background re-evaluated on it.)
     intensity_data : array or None
-        Raw measured intensity.
+        Measured intensity on *q*.
     intensity_error : array or None
-        Measurement uncertainty.
+        The uncertainty the fit used on *q* (σ ≤ 0 repaired as for the fit).
     q_min, q_max : float or None
         Q range used for fitting (written as metadata).
     setup_state : dict or None
@@ -114,139 +128,150 @@ def save_waxs_peakfit_results(
     bg_shape: str      = result.get("bg_shape", "Constant")
     bg_params: Dict    = result.get("bg_params", {})
     bg_params_std: Dict = result.get("bg_params_std", {})
-    peaks_std: List    = result.get("peaks_std", [{} for _ in peaks])
+    # One σ dict per peak.  A fit without uncertainties (no list, or an empty
+    # one) saves every peak with NaN σ; a list of another length means peaks
+    # and σ are out of step, so refuse rather than drop peaks or pair σ with
+    # the wrong peak (zip() used to stop at the shorter list silently).
+    peaks_std: List = list(result.get("peaks_std") or [])
+    if not peaks_std:
+        peaks_std = [{} for _ in peaks]
+    elif len(peaks_std) != len(peaks):
+        raise ValueError(
+            f"WAXS result has {len(peaks)} peaks but {len(peaks_std)} sets of "
+            "peak uncertainties; refusing to save mismatched peaks.")
 
     with open_h5(filepath, "a") as f:
-        # Remove old group if present
-        if _GROUP in f:
-            del f[_GROUP]
+        with replacing_group(f, _GROUP) as grp:
 
-        grp = f.require_group(_GROUP)
+            # ── Group attributes ──────────────────────────────────────────────
+            grp.attrs["NX_class"]          = "NXprocess"
+            grp.attrs["program"]           = _PROGRAM
+            grp.attrs["timestamp"]         = datetime.now().isoformat()
+            grp.attrs["n_peaks"]           = len(peaks)
+            grp.attrs["bg_shape"]          = bg_shape
+            grp.attrs["dof"]               = int(result.get("dof", 0))
+            grp.attrs["q_min"]             = float(q_min) if q_min is not None else np.nan
+            grp.attrs["q_max"]             = float(q_max) if q_max is not None else np.nan
+            # Fit quality stored as scalar datasets (browseable/collectable in HDF5 viewer)
+            grp.create_dataset("chi_squared",         data=float(result.get("chi2", np.nan)))
+            grp.create_dataset("reduced_chi_squared",  data=float(result.get("reduced_chi2", np.nan)))
+            if result.get("weight_mode"):
+                grp.attrs["weight_mode"] = str(result["weight_mode"])
+            if result.get("chi2_weighting"):
+                grp.attrs["chi2_weighting"] = str(result["chi2_weighting"])
 
-        # ── Group attributes ──────────────────────────────────────────────
-        grp.attrs["NX_class"]          = "NXprocess"
-        grp.attrs["program"]           = _PROGRAM
-        grp.attrs["timestamp"]         = datetime.now().isoformat()
-        grp.attrs["n_peaks"]           = len(peaks)
-        grp.attrs["bg_shape"]          = bg_shape
-        grp.attrs["dof"]               = int(result.get("dof", 0))
-        grp.attrs["q_min"]             = float(q_min) if q_min is not None else np.nan
-        grp.attrs["q_max"]             = float(q_max) if q_max is not None else np.nan
-        # Fit quality stored as scalar datasets (browseable/collectable in HDF5 viewer)
-        grp.create_dataset("chi_squared",         data=float(result.get("chi2", np.nan)))
-        grp.create_dataset("reduced_chi_squared",  data=float(result.get("reduced_chi2", np.nan)))
+            # ── Main arrays ───────────────────────────────────────────────────
+            q_arr = np.asarray(q, dtype=float)
+            grp.create_dataset("Q", data=q_arr, dtype="float64")
+            grp["Q"].attrs["units"] = "1/angstrom"
 
-        # ── Main arrays ───────────────────────────────────────────────────
-        q_arr = np.asarray(q, dtype=float)
-        grp.create_dataset("Q", data=q_arr, dtype="float64")
-        grp["Q"].attrs["units"] = "1/angstrom"
+            I_model = result.get("I_model")
+            if I_model is not None:
+                grp.create_dataset("I_fit", data=np.asarray(I_model, float), dtype="float64")
+                grp["I_fit"].attrs["units"] = "arb"
 
-        I_model = result.get("I_model")
-        if I_model is not None:
-            grp.create_dataset("I_fit", data=np.asarray(I_model, float), dtype="float64")
-            grp["I_fit"].attrs["units"] = "arb"
+            I_bg = result.get("I_bg")
+            if I_bg is not None:
+                grp.create_dataset("I_bg", data=np.asarray(I_bg, float), dtype="float64")
+                grp["I_bg"].attrs["units"] = "arb"
 
-        I_bg = result.get("I_bg")
-        if I_bg is not None:
-            grp.create_dataset("I_bg", data=np.asarray(I_bg, float), dtype="float64")
-            grp["I_bg"].attrs["units"] = "arb"
+            resid = result.get("residuals")
+            if resid is not None:
+                grp.create_dataset("residuals", data=np.asarray(resid, float), dtype="float64")
+                grp["residuals"].attrs["units"] = "dimensionless"
 
-        resid = result.get("residuals")
-        if resid is not None:
-            grp.create_dataset("residuals", data=np.asarray(resid, float), dtype="float64")
-            grp["residuals"].attrs["units"] = "dimensionless"
+            if intensity_data is not None:
+                grp.create_dataset("intensity_data",
+                                   data=np.asarray(intensity_data, float), dtype="float64")
+                grp["intensity_data"].attrs["units"] = "arb"
 
-        if intensity_data is not None:
-            grp.create_dataset("intensity_data",
-                               data=np.asarray(intensity_data, float), dtype="float64")
-            grp["intensity_data"].attrs["units"] = "arb"
+            if intensity_error is not None:
+                grp.create_dataset("intensity_error",
+                                   data=np.asarray(intensity_error, float), dtype="float64")
+                grp["intensity_error"].attrs["units"] = "arb"
 
-        if intensity_error is not None:
-            grp.create_dataset("intensity_error",
-                               data=np.asarray(intensity_error, float), dtype="float64")
-            grp["intensity_error"].attrs["units"] = "arb"
-
-        # ── Background parameters ─────────────────────────────────────────
-        bg_grp     = grp.create_group("background")
-        bg_std_grp = grp.create_group("background_std")
-        for name in bg_param_names(bg_shape):
-            pd  = bg_params.get(name, {})
-            val = float(pd.get("value", 0.0))
-            ds  = bg_grp.create_dataset(name, data=val, dtype="float64")
-            lo  = pd.get("lo")
-            hi  = pd.get("hi")
-            ds.attrs["limit_low"]  = float(lo) if lo is not None else np.nan
-            ds.attrs["limit_high"] = float(hi) if hi is not None else np.nan
-            std = float(bg_params_std.get(name, np.nan))
-            bg_std_grp.create_dataset(name, data=std, dtype="float64")
-
-        # ── Per-peak groups ───────────────────────────────────────────────
-        for i, (peak, p_std) in enumerate(zip(peaks, peaks_std)):
-            shape    = peak.get("shape", "Gauss")
-            pnames   = _PEAK_PARAM_NAMES.get(shape, [])
-            pk_grp   = grp.create_group(f"peak_{i+1:02d}")
-            pk_grp.attrs["shape"] = shape
-
-            # Individual peak curve (±5×FWHM around Q0)
-            q0_val   = float(peak.get("Q0", {}).get("value", 0.0))
-            fwhm_val = float(peak.get("FWHM", {}).get("value", 0.01))
-            half_w   = 5.0 * max(fwhm_val, 1e-9)
-            q_lo     = max(float(q_arr.min()), q0_val - half_w)
-            q_hi     = min(float(q_arr.max()), q0_val + half_w)
-            n_pts    = max(200, int((q_hi - q_lo) / max(fwhm_val / 20.0, 1e-10)))
-            q_peak   = np.linspace(q_lo, q_hi, min(n_pts, 2000))
-
-            p_vals   = {pn: float(peak[pn]["value"]) for pn in pnames if pn in peak}
-            I_peak   = eval_peak(q_peak, shape, p_vals)
-
-            pk_grp.create_dataset("Q_peak", data=q_peak, dtype="float64")
-            pk_grp["Q_peak"].attrs["units"] = "1/angstrom"
-            pk_grp.create_dataset("I_peak", data=I_peak, dtype="float64")
-            pk_grp["I_peak"].attrs["units"] = "arb"
-
-            # Derived: integral under the peak curve (closed-form analytic)
-            area_val = peak_area(shape, peak)
-            area_err = peak_area_std(shape, peak, p_std)
-            ds_area = pk_grp.create_dataset("area", data=float(area_val), dtype="float64")
-            ds_area.attrs["units"]       = "arb/angstrom"
-            ds_area.attrs["description"] = "Integral of peak profile, ∫I_peak(q)dq"
-            pk_grp.create_dataset("area_std", data=float(area_err), dtype="float64")
-            pk_grp["area_std"].attrs["units"] = "arb/angstrom"
-
-            # Fitted parameters
-            p_grp   = pk_grp.create_group("params")
-            ps_grp  = pk_grp.create_group("params_std")
-            for pn in pnames:
-                if pn not in peak:
-                    continue
-                pd  = peak[pn]
+            # ── Background parameters ─────────────────────────────────────────
+            bg_grp     = grp.create_group("background")
+            bg_std_grp = grp.create_group("background_std")
+            for name in bg_param_names(bg_shape):
+                pd  = bg_params.get(name, {})
                 val = float(pd.get("value", 0.0))
-                ds  = p_grp.create_dataset(pn, data=val, dtype="float64")
+                ds  = bg_grp.create_dataset(name, data=val, dtype="float64")
                 lo  = pd.get("lo")
                 hi  = pd.get("hi")
                 ds.attrs["limit_low"]  = float(lo) if lo is not None else np.nan
                 ds.attrs["limit_high"] = float(hi) if hi is not None else np.nan
-                std = float(p_std.get(pn, np.nan))
-                ps_grp.create_dataset(pn, data=std, dtype="float64")
+                std = float(bg_params_std.get(name, np.nan))
+                bg_std_grp.create_dataset(name, data=std, dtype="float64")
 
-        # Robust fit-quality metrics under fit_quality/.  Computed from the
-        # consistent (data, model, error) triple if not supplied by the caller.
-        from pyirena.io.nxcansas_fit_quality import write_fit_quality
-        if (fit_quality is None and I_model is not None
-                and intensity_data is not None
-                and len(intensity_data) == len(I_model) == len(q_arr)):
-            from pyirena.core.fit_metrics import fit_quality_metrics
-            n_params = max(1, len(peaks) * 3)
-            fit_quality = fit_quality_metrics(
-                q_arr, np.asarray(intensity_data, float), np.asarray(I_model, float),
-                np.asarray(intensity_error, float) if intensity_error is not None else None,
-                n_params=n_params)
-        write_fit_quality(grp, fit_quality)
+            # ── Per-peak groups ───────────────────────────────────────────────
+            for i, (peak, p_std) in enumerate(zip(peaks, peaks_std, strict=True)):
+                p_std = p_std or {}
+                shape    = peak.get("shape", "Gauss")
+                pnames   = _PEAK_PARAM_NAMES.get(shape, [])
+                pk_grp   = grp.create_group(f"peak_{i+1:02d}")
+                pk_grp.attrs["shape"] = shape
 
-        # Embed the full GUI setup so the panel can round-trip from this file.
-        if setup_state is not None:
-            from pyirena.io.setup_config import write_setup_config
-            write_setup_config(grp, "waxs_peakfit", setup_state)
+                # Individual peak curve (±5×FWHM around Q0)
+                q0_val   = float(peak.get("Q0", {}).get("value", 0.0))
+                fwhm_val = float(peak.get("FWHM", {}).get("value", 0.01))
+                half_w   = 5.0 * max(fwhm_val, 1e-9)
+                q_lo     = max(float(q_arr.min()), q0_val - half_w)
+                q_hi     = min(float(q_arr.max()), q0_val + half_w)
+                n_pts    = max(200, int((q_hi - q_lo) / max(fwhm_val / 20.0, 1e-10)))
+                q_peak   = np.linspace(q_lo, q_hi, min(n_pts, 2000))
+
+                p_vals   = {pn: float(peak[pn]["value"]) for pn in pnames if pn in peak}
+                I_peak   = eval_peak(q_peak, shape, p_vals)
+
+                pk_grp.create_dataset("Q_peak", data=q_peak, dtype="float64")
+                pk_grp["Q_peak"].attrs["units"] = "1/angstrom"
+                pk_grp.create_dataset("I_peak", data=I_peak, dtype="float64")
+                pk_grp["I_peak"].attrs["units"] = "arb"
+
+                # Derived: integral under the peak curve (closed-form analytic)
+                area_val = peak_area(shape, peak)
+                area_err = peak_area_std(shape, peak, p_std)
+                ds_area = pk_grp.create_dataset("area", data=float(area_val), dtype="float64")
+                ds_area.attrs["units"]       = "arb/angstrom"
+                ds_area.attrs["description"] = "Integral of peak profile, ∫I_peak(q)dq"
+                pk_grp.create_dataset("area_std", data=float(area_err), dtype="float64")
+                pk_grp["area_std"].attrs["units"] = "arb/angstrom"
+
+                # Fitted parameters
+                p_grp   = pk_grp.create_group("params")
+                ps_grp  = pk_grp.create_group("params_std")
+                for pn in pnames:
+                    if pn not in peak:
+                        continue
+                    pd  = peak[pn]
+                    val = float(pd.get("value", 0.0))
+                    ds  = p_grp.create_dataset(pn, data=val, dtype="float64")
+                    lo  = pd.get("lo")
+                    hi  = pd.get("hi")
+                    ds.attrs["limit_low"]  = float(lo) if lo is not None else np.nan
+                    ds.attrs["limit_high"] = float(hi) if hi is not None else np.nan
+                    std = float(p_std.get(pn, np.nan))
+                    ps_grp.create_dataset(pn, data=std, dtype="float64")
+
+            # Robust fit-quality metrics under fit_quality/.  Computed from the
+            # consistent (data, model, error) triple if not supplied by the caller.
+            from pyirena.io.nxcansas_fit_quality import write_fit_quality
+            if (fit_quality is None and I_model is not None
+                    and intensity_data is not None
+                    and len(intensity_data) == len(I_model) == len(q_arr)):
+                from pyirena.core.fit_metrics import fit_quality_metrics
+                n_params = max(1, len(peaks) * 3)
+                fit_quality = fit_quality_metrics(
+                    q_arr, np.asarray(intensity_data, float), np.asarray(I_model, float),
+                    np.asarray(intensity_error, float) if intensity_error is not None else None,
+                    n_params=n_params)
+            write_fit_quality(grp, fit_quality)
+
+            # Embed the full GUI setup so the panel can round-trip from this file.
+            if setup_state is not None:
+                from pyirena.io.setup_config import write_setup_config
+                write_setup_config(grp, "waxs_peakfit", setup_state)
 
 
 # ===========================================================================
@@ -288,6 +313,12 @@ def load_waxs_peakfit_results(filepath: Path) -> Dict:
         def _arr(key):
             return np.array(grp[key], dtype=float) if key in grp else None
 
+        def _text_attr(key):
+            v = attrs.get(key)
+            if v is None:
+                return None
+            return v.decode() if isinstance(v, bytes) else str(v)
+
         def _scalar(key, default=np.nan):
             """Try dataset first (new format), fall back to attribute (old format)."""
             if key in grp and isinstance(grp[key], h5py.Dataset):
@@ -307,6 +338,9 @@ def load_waxs_peakfit_results(filepath: Path) -> Dict:
             "q_min":             float(attrs.get("q_min", np.nan)),
             "q_max":             float(attrs.get("q_max", np.nan)),
             "timestamp":         str(attrs.get("timestamp", "")),
+            # None for files written before these were recorded.
+            "weight_mode":       _text_attr("weight_mode"),
+            "chi2_weighting":    _text_attr("chi2_weighting"),
             "Q":                 _arr("Q"),
             "I_fit":             _arr("I_fit"),
             "I_bg":              _arr("I_bg"),

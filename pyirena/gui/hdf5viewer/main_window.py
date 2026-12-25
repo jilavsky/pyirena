@@ -48,22 +48,34 @@ from .multi_collect_window import MultiCollectWindow
 from .plot_controls import PlotControlsPanel
 
 
-def _collect_x_value(h5, filepath: str, i: int, x_spec: dict) -> float:
+def _collect_x_value(h5, filepath: str, i: int, x_spec: dict) -> float | None:
     """X value of the *i*-th selected file for Collect / Multi-Collect.
 
     *h5* is the file opened for the row (or its path, if it could not be
-    opened); the sort key comes from the file name in *filepath*.  Falls back
-    to the 1-based order number whenever the value cannot be read.
+    opened); the sort key comes from the file name in *filepath*. "File
+    order" is the 1-based position *i* + 1. For a sort key (temperature,
+    time, pressure, order number) or a metadata path, a file without that
+    value returns ``None``: its cell stays blank, it is left out of the plot
+    and the caller counts it. Substituting the row number there put the
+    point on a temperature (or time, pressure) axis at a made-up value.
     """
+    kind = x_spec.get("type")
+    if kind not in ("sortkey", "path"):
+        return float(i + 1)
     x_val: float | None = None
     try:
-        if x_spec.get("type") == "sortkey":
+        if kind == "sortkey":
             x_val = _readers.extract_sort_key_value(filepath, x_spec.get("sort_index", 6))
-        elif x_spec.get("type") == "path":
+        else:
             x_val = _readers.read_metadata_value(h5, x_spec.get("path", ""))
     except Exception:
         log.debug("suppressed exception", exc_info=True)
-    return x_val if x_val is not None else float(i + 1)
+    if x_val is None:
+        return None
+    try:
+        return float(x_val)
+    except (TypeError, ValueError):
+        return None
 
 
 class HDF5ViewerWindow(QMainWindow):
@@ -440,7 +452,7 @@ class HDF5ViewerWindow(QMainWindow):
 
             rows.append({
                 "file": stem,
-                "x_value": x_val if x_val is not None else float(i + 1),
+                "x_value": x_val,
                 "y_value": y_val,
                 "y_error": y_err,
             })
@@ -459,8 +471,11 @@ class HDF5ViewerWindow(QMainWindow):
         self._collect_windows.append(cw)
         cw.destroyed.connect(lambda obj=None, w=cw: self._on_collect_closed(w))
         cw.show()
+        n_no_x = sum(r["x_value"] is None for r in rows)
         self._status_bar.showMessage(
             f"Collected {sum(r['y_value'] is not None for r in rows)}/{len(rows)} values."
+            + (f" {n_no_x} file(s) have no {label_spec.get('x_label', 'X')} value and "
+               "are not plotted." if n_no_x else "")
         )
 
     def _on_collect_closed(self, cw: CollectWindow) -> None:
@@ -506,7 +521,7 @@ class HDF5ViewerWindow(QMainWindow):
 
             rows.append({
                 "file":    stem,
-                "x_value": x_val if x_val is not None else float(i + 1),
+                "x_value": x_val,
                 "values":  values,
             })
 
@@ -523,8 +538,11 @@ class HDF5ViewerWindow(QMainWindow):
         )
         mw.show()
         n_ok = sum(any(v is not None for v in r["values"]) for r in rows)
+        n_no_x = sum(r["x_value"] is None for r in rows)
         self._status_bar.showMessage(
             f"Multi-Collect: {n_ok}/{len(rows)} file(s), {len(items_spec)} item(s)."
+            + (f" {n_no_x} file(s) have no {label_spec.get('x_label', 'X')} value "
+               "(left blank)." if n_no_x else "")
         )
 
     def _on_multi_collect_closed(self, mw: MultiCollectWindow) -> None:

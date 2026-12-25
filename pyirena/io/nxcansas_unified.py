@@ -14,6 +14,7 @@ from typing import Dict, List, Optional
 import h5py
 import numpy as np
 
+from pyirena.io._group_swap import replacing_group
 from pyirena.io.h5open import open_h5
 
 log = logging.getLogger(__name__)
@@ -199,6 +200,34 @@ def _write_meta_items(group: 'h5py.Group', items: Dict) -> None:
             group.create_dataset(safe_key, data=str(val))
 
 
+def unified_level_result_fields(level) -> Dict:
+    """The frozen result fields of one fitted level, as every writer stores them.
+
+    Names are the saved-result names users and tables know (``RgCutoff``,
+    not the model's ``RgCO``; ``correlated``, which a results-only reader
+    cannot infer from ETA/PACK being nonzero). ``Invariant`` and ``Sv`` come
+    from :func:`pyirena.core.unified.compute_invariant_sv` and are omitted
+    when not computable. Shared by the control API and batch so the two
+    cannot drift.
+    """
+    from pyirena.core.unified import compute_invariant_sv
+    fields = {
+        'G': float(level.G), 'Rg': float(level.Rg),
+        'B': float(level.B), 'P': float(level.P),
+        'RgCutoff': float(level.RgCO),
+        'ETA': float(level.ETA), 'PACK': float(level.PACK),
+        'correlated': bool(level.correlations),
+    }
+    invariant, sv = compute_invariant_sv(
+        level.G, level.Rg, level.B, level.P, level.RgCO,
+        level.ETA, level.PACK, level.correlations)
+    if invariant is not None:
+        fields['Invariant'] = invariant
+    if sv is not None:
+        fields['Sv'] = sv
+    return fields
+
+
 def save_unified_fit_results(filepath: Path,
                              q: np.ndarray,
                              intensity_data: np.ndarray,
@@ -213,7 +242,8 @@ def save_unified_fit_results(filepath: Path,
                              setup_state: Optional[Dict] = None,
                              fit_quality: Optional[Dict] = None,
                              slit_length: float = 0.0,
-                             intensity_model_ideal: Optional[np.ndarray] = None) -> None:
+                             intensity_model_ideal: Optional[np.ndarray] = None,
+                             fit_q_range: Optional[tuple] = None) -> None:
     """
     Save Unified Fit results to NXcanSAS HDF5 file.
 
@@ -225,7 +255,9 @@ def save_unified_fit_results(filepath: Path,
         q: Q vector (1/Angstrom)
         intensity_data: Experimental intensity (1/cm)
         intensity_model: Calculated model intensity (1/cm)
-        residuals: Fit residuals (normalized)
+        residuals: Fit residuals with the fit's weighting — ``(I - model)/σ``
+            when *error* is given, else the unscaled ``I - model`` (unit
+            weights). ``pyirena.core.fit_data.fit_residuals`` builds them.
         levels: List of level dictionaries with parameters (G, Rg, B, P, etc.)
         background: Background value
         chi_squared: Chi-squared value from fit
@@ -247,6 +279,14 @@ def save_unified_fit_results(filepath: Path,
             pinhole model.  Stored as the ``slit_length`` /
             ``data_is_slit_smeared`` attributes so downstream readers can offer
             a smeared/ideal toggle.  ``0.0`` (default) => pinhole fit.
+        fit_quality: Metrics from ``UnifiedFitModel.fit_quality()``, scored on
+            the fitted points with the optimiser's parameter count. Callers
+            should always pass it: the writer cannot tell fitted parameters
+            from fixed ones, nor the fit range from the stored arrays, so
+            without it no ``fit_quality`` group is written.
+        fit_q_range: ``(q_min, q_max)`` of the points the fit used, stored as
+            ``fit_q_min`` / ``fit_q_max`` attributes; the stored arrays may
+            cover the whole measured range.
         intensity_model_ideal: Pinhole (ideal) model on the same Q grid, written
             as ``intensity_model_ideal`` only when ``slit_length > 0``.
     """
@@ -274,114 +314,118 @@ def save_unified_fit_results(filepath: Path,
 
         # Create or replace Unified Fit results group
         unified_path = 'entry/unified_fit_results'
-        if unified_path in f:
-            del f[unified_path]
+        with replacing_group(f, unified_path) as unified_group:
+            unified_group.attrs['NX_class'] = 'NXprocess'
+            unified_group.attrs['analysis_type'] = 'Unified Fit'
+            unified_group.attrs['program'] = 'pyirena'
+            unified_group.attrs['timestamp'] = timestamp
+            unified_group.attrs['num_levels'] = np.int32(num_levels)
+            # Slit-smearing provenance: when slit_length > 0 the stored
+            # intensity_model is the SMEARED curve (it matches the data), and
+            # intensity_model_ideal (below) holds the pinhole model.  These attrs
+            # are the discriminator legacy readers lack.
+            unified_group.attrs['slit_length'] = np.float64(slit_length)
+            unified_group.attrs['data_is_slit_smeared'] = np.int32(1 if slit_length > 0 else 0)
+            # Store fit results as scalar datasets (browseable/collectable in HDF5 viewer)
+            unified_group.create_dataset('background', data=float(background))
+            unified_group.create_dataset('chi_squared', data=float(chi_squared))
+            if uncertainties is not None:
+                bg_err = uncertainties.get('background', 0.0)
+                if bg_err > 0.0:
+                    unified_group.create_dataset('background_err', data=float(bg_err))
 
-        unified_group = f.create_group(unified_path)
-        unified_group.attrs['NX_class'] = 'NXprocess'
-        unified_group.attrs['analysis_type'] = 'Unified Fit'
-        unified_group.attrs['program'] = 'pyirena'
-        unified_group.attrs['timestamp'] = timestamp
-        unified_group.attrs['num_levels'] = np.int32(num_levels)
-        # Slit-smearing provenance: when slit_length > 0 the stored
-        # intensity_model is the SMEARED curve (it matches the data), and
-        # intensity_model_ideal (below) holds the pinhole model.  These attrs
-        # are the discriminator legacy readers lack.
-        unified_group.attrs['slit_length'] = np.float64(slit_length)
-        unified_group.attrs['data_is_slit_smeared'] = np.int32(1 if slit_length > 0 else 0)
-        # Store fit results as scalar datasets (browseable/collectable in HDF5 viewer)
-        unified_group.create_dataset('background', data=float(background))
-        unified_group.create_dataset('chi_squared', data=float(chi_squared))
-        if uncertainties is not None:
-            bg_err = uncertainties.get('background', 0.0)
-            if bg_err > 0.0:
-                unified_group.create_dataset('background_err', data=float(bg_err))
+            # Store Q vector
+            ds_q = unified_group.create_dataset('Q', data=q)
+            ds_q.attrs['units'] = '1/angstrom'
+            ds_q.attrs['long_name'] = 'Q vector'
 
-        # Store Q vector
-        ds_q = unified_group.create_dataset('Q', data=q)
-        ds_q.attrs['units'] = '1/angstrom'
-        ds_q.attrs['long_name'] = 'Q vector'
+            # Store experimental data
+            ds_data = unified_group.create_dataset('intensity_data', data=intensity_data)
+            ds_data.attrs['units'] = '1/cm'
+            ds_data.attrs['long_name'] = 'Experimental intensity'
 
-        # Store experimental data
-        ds_data = unified_group.create_dataset('intensity_data', data=intensity_data)
-        ds_data.attrs['units'] = '1/cm'
-        ds_data.attrs['long_name'] = 'Experimental intensity'
+            if error is not None:
+                ds_err = unified_group.create_dataset('intensity_error', data=error)
+                ds_err.attrs['units'] = '1/cm'
+                ds_err.attrs['long_name'] = 'Experimental uncertainty'
 
-        if error is not None:
-            ds_err = unified_group.create_dataset('intensity_error', data=error)
-            ds_err.attrs['units'] = '1/cm'
-            ds_err.attrs['long_name'] = 'Experimental uncertainty'
+            # Store model intensity (SMEARED when the fit used slit smearing, so it
+            # matches the data it was fitted to; name kept for back-compat).
+            ds_model = unified_group.create_dataset('intensity_model', data=intensity_model)
+            ds_model.attrs['units'] = '1/cm'
+            ds_model.attrs['long_name'] = (
+                'Unified Fit model intensity (slit smeared)' if slit_length > 0
+                else 'Unified Fit model intensity'
+            )
 
-        # Store model intensity (SMEARED when the fit used slit smearing, so it
-        # matches the data it was fitted to; name kept for back-compat).
-        ds_model = unified_group.create_dataset('intensity_model', data=intensity_model)
-        ds_model.attrs['units'] = '1/cm'
-        ds_model.attrs['long_name'] = (
-            'Unified Fit model intensity (slit smeared)' if slit_length > 0
-            else 'Unified Fit model intensity'
-        )
+            # Store the ideal (pinhole) model alongside so downstream consumers can
+            # offer a smeared/ideal toggle.  Only written for slit-smeared fits.
+            if slit_length > 0 and intensity_model_ideal is not None:
+                ds_ideal = unified_group.create_dataset(
+                    'intensity_model_ideal', data=intensity_model_ideal)
+                ds_ideal.attrs['units'] = '1/cm'
+                ds_ideal.attrs['long_name'] = 'Unified Fit model intensity (ideal/pinhole)'
 
-        # Store the ideal (pinhole) model alongside so downstream consumers can
-        # offer a smeared/ideal toggle.  Only written for slit-smeared fits.
-        if slit_length > 0 and intensity_model_ideal is not None:
-            ds_ideal = unified_group.create_dataset(
-                'intensity_model_ideal', data=intensity_model_ideal)
-            ds_ideal.attrs['units'] = '1/cm'
-            ds_ideal.attrs['long_name'] = 'Unified Fit model intensity (ideal/pinhole)'
+            # Store residuals
+            ds_resid = unified_group.create_dataset('residuals', data=residuals)
+            ds_resid.attrs['long_name'] = (
+                'Fit residuals (I - model)/sigma' if error is not None
+                else 'Fit residuals I - model (no uncertainties, unit weights)')
+            if fit_q_range is not None:
+                unified_group.attrs['fit_q_min'] = float(fit_q_range[0])
+                unified_group.attrs['fit_q_max'] = float(fit_q_range[1])
 
-        # Store residuals
-        ds_resid = unified_group.create_dataset('residuals', data=residuals)
-        ds_resid.attrs['long_name'] = 'Fit residuals (normalized)'
+            # Store level parameters (and MC uncertainties if available)
+            for i, level_params in enumerate(levels):
+                level_num = i + 1
+                level_group = unified_group.create_group(f'level_{level_num}')
+                level_group.attrs['level_number'] = np.int32(level_num)
 
-        # Store level parameters (and MC uncertainties if available)
-        for i, level_params in enumerate(levels):
-            level_num = i + 1
-            level_group = unified_group.create_group(f'level_{level_num}')
-            level_group.attrs['level_number'] = np.int32(level_num)
+                for param_name, param_value in level_params.items():
+                    if isinstance(param_value, (bool, np.bool_)):
+                        # Flags (e.g. 'correlated') as attributes: a results-only
+                        # reader cannot infer them from the numbers. They used
+                        # to be dropped silently.
+                        level_group.attrs[param_name] = bool(param_value)
+                    elif isinstance(param_value, (int, float, np.integer, np.floating)):
+                        # Numeric params as scalar datasets (browseable/collectable).
+                        # numpy scalars (np.float32, np.int32, ...) count too;
+                        # they used to be dropped silently.
+                        level_group.create_dataset(param_name, data=float(param_value))
+                    elif isinstance(param_value, str):
+                        # String params stay as attributes
+                        level_group.attrs[param_name] = param_value
 
-            for param_name, param_value in level_params.items():
-                if isinstance(param_value, (int, float)) and not isinstance(param_value, bool):
-                    # Numeric params as scalar datasets (browseable/collectable)
-                    level_group.create_dataset(param_name, data=float(param_value))
-                elif isinstance(param_value, str):
-                    # String params stay as attributes
-                    level_group.attrs[param_name] = param_value
+                # Store MC uncertainties as <param>_err scalar datasets (non-zero only)
+                if uncertainties is not None and i < len(uncertainties.get('levels', [])):
+                    ud = uncertainties['levels'][i]
+                    for param_key in ('G', 'Rg', 'B', 'P', 'ETA', 'PACK'):
+                        err_val = ud.get(param_key, 0.0)
+                        if err_val > 0.0:
+                            # The GUI's level dicts already carry <param>_err keys
+                            # (shared with the report builder), so the loop above
+                            # may have written this name.  ``uncertainties`` is
+                            # authoritative: replace rather than collide.
+                            err_name = f'{param_key}_err'
+                            if err_name in level_group:
+                                del level_group[err_name]
+                            level_group.create_dataset(err_name, data=float(err_val))
 
-            # Store MC uncertainties as <param>_err scalar datasets (non-zero only)
-            if uncertainties is not None and i < len(uncertainties.get('levels', [])):
-                ud = uncertainties['levels'][i]
-                for param_key in ('G', 'Rg', 'B', 'P', 'ETA', 'PACK'):
-                    err_val = ud.get(param_key, 0.0)
-                    if err_val > 0.0:
-                        # The GUI's level dicts already carry <param>_err keys
-                        # (shared with the report builder), so the loop above
-                        # may have written this name.  ``uncertainties`` is
-                        # authoritative: replace rather than collide.
-                        err_name = f'{param_key}_err'
-                        if err_name in level_group:
-                            del level_group[err_name]
-                        level_group.create_dataset(err_name, data=float(err_val))
+            # Robust fit-quality metrics under fit_quality/, as the caller scored
+            # them on the fitted points (UnifiedFitModel.fit_quality()). This
+            # writer used to recompute them from all stored points, counting
+            # every numeric level entry as a free parameter, so the saved
+            # reduced χ² differed from the live fit.
+            if fit_quality is not None:
+                from pyirena.io.nxcansas_fit_quality import write_fit_quality
+                write_fit_quality(unified_group, fit_quality)
 
-        # Robust fit-quality metrics under fit_quality/.  Computed from the
-        # consistent (data, model, error) triple this writer already has if the
-        # caller did not supply a precomputed dict.
-        from pyirena.io.nxcansas_fit_quality import write_fit_quality
-        if fit_quality is None:
-            from pyirena.core.fit_metrics import fit_quality_metrics
-            n_params = sum(
-                1 for lv in levels for v in lv.values()
-                if isinstance(v, (int, float)) and not isinstance(v, bool)
-            ) + 1
-            fit_quality = fit_quality_metrics(
-                q, intensity_data, intensity_model, error, n_params=max(1, n_params))
-        write_fit_quality(unified_group, fit_quality)
+            # Embed the full GUI setup so the panel can round-trip from this file.
+            if setup_state is not None:
+                from pyirena.io.setup_config import write_setup_config
+                write_setup_config(unified_group, "unified_fit", setup_state)
 
-        # Embed the full GUI setup so the panel can round-trip from this file.
-        if setup_state is not None:
-            from pyirena.io.setup_config import write_setup_config
-            write_setup_config(unified_group, "unified_fit", setup_state)
-
-        log.info(f"Saved Unified Fit results to {filepath}")
+            log.info(f"Saved Unified Fit results to {filepath}")
 
 
 def load_unified_fit_results(filepath: Path) -> Dict:
@@ -401,6 +445,8 @@ def load_unified_fit_results(filepath: Path) -> Dict:
             - num_levels: Number of levels
             - background: Background value
             - chi_squared: Chi-squared value
+            - background_err: Monte Carlo uncertainty of the background, or
+              None when no Monte Carlo run was saved
             - levels: List of dictionaries with level parameters
             - timestamp: When fit was saved
     """
@@ -424,6 +470,12 @@ def load_unified_fit_results(filepath: Path) -> Dict:
         results['chi_squared'] = (
             float(unified['chi_squared'][()]) if 'chi_squared' in unified
             else unified.attrs.get('chi_squared', np.nan)
+        )
+        # Monte Carlo uncertainty of the background, written only when MC ran
+        # and gave a positive value (None otherwise, and for older files).
+        results['background_err'] = (
+            float(unified['background_err'][()]) if 'background_err' in unified
+            else None
         )
 
         # Load arrays
@@ -477,6 +529,8 @@ def load_unified_fit_results(filepath: Path) -> Dict:
                 # pyirena.api.control.save_fit before 2026-11-16 wrote RgCO.
                 if 'RgCutoff' not in level_params and 'RgCO' in level_params:
                     level_params['RgCutoff'] = level_params.pop('RgCO')
+                if 'correlated' in level_params:
+                    level_params['correlated'] = bool(level_params['correlated'])
 
                 results['levels'].append(level_params)
 

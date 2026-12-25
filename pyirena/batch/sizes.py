@@ -82,7 +82,9 @@ def fit_sizes(
     dict or None
         On success, a dictionary with::
 
-            ``'success'``           bool — True if fit converged.
+            ``'success'``           bool — True if the inversion completed (an
+                                    accepted result). ``fit_result['converged']``
+                                    says whether it reached its χ² target.
             ``'parameters'``        dict — chi_squared, volume_fraction, rg, peak_r, etc.
             ``'distribution_std'``  ndarray or None — per-bin 1σ uncertainty (None when
                                     ``with_uncertainty=False`` or too few runs succeeded).
@@ -125,7 +127,7 @@ def fit_sizes(
         config = _load_config(config_file)
         if config is None:
             return None
-        _, sizes_state, _ = unwrap_config(config, 'sizes')
+        _, sizes_state, _ = unwrap_config(config, 'sizes', allow_bare=False)
     except ConfigError as exc:
         log.info(f"[pyirena.batch] Config file '{config_file}': {exc}")
         return None

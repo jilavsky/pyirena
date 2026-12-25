@@ -10,9 +10,11 @@ this surface is mostly population management: add one, configure it, fit, look.
 These functions operate on the *same*
 :class:`~pyirena.api.control.session.Session` objects as the other control
 surfaces, so the shared session-lifecycle tools are reused as-is.  The
-**fitted Q range comes from the model** here (``config.q_min`` / ``q_max``,
-set by :func:`set_modeling_q_range`), not from the session's Q-range tools,
-because the Modeling engine crops the data itself.
+**fitted Q range is one range**: :func:`set_modeling_q_range` and the shared
+``set_fit_q_range`` / ``reset_fit_q_range`` both set it, whichever was called
+last wins, and the fit, ``get_fit_q_range`` and ``export_results`` all report
+the same points (2026 year-end review #47; before, the shared tools were
+reported but ignored by the fit).
 
 One flat parameter namespace
 ----------------------------
@@ -148,6 +150,25 @@ def _require_modeling(session_id: str):
     return s, None
 
 
+def _not_finite(name: str, value) -> Optional[dict]:
+    """Error dict unless *value* is a finite number; None when it is.
+
+    NaN and ±Inf were accepted and stored, after which every reply that
+    echoed them was invalid JSON and the fit failed (year-end review #51).
+    """
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        v = None
+    if v is None or not np.isfinite(v):
+        return make_error(
+            f"{name} must be a finite number, got {value!r}.",
+            suggestion="Pass a finite numeric value.",
+            code="BAD_VALUE",
+        )
+    return None
+
+
 def _require_population(session_id: str, index: int):
     """Return (session, population, None) or (None, None, error)."""
     s, err = _require_modeling(session_id)
@@ -161,6 +182,25 @@ def _require_population(session_id: str, index: int):
             code="BAD_POPULATION",
         )
     return s, pops[index], None
+
+
+def _data_q_bounds(s) -> tuple:
+    valid = np.isfinite(s.q)
+    return float(np.nanmin(s.q[valid])), float(np.nanmax(s.q[valid]))
+
+
+def sync_model_q_range(s) -> None:
+    """Copy the session's fit Q range into the Modeling config.
+
+    Called by the shared ``set_fit_q_range`` / ``reset_fit_q_range`` so a
+    Modeling session has one fit range: the session's where set, the data's
+    limits where not. A no-op for any other model.
+    """
+    if s.model_name != "modeling" or s.model is None:
+        return
+    data_min, data_max = _data_q_bounds(s)
+    s.model.q_min = float(s.fit_q_min) if s.fit_q_min is not None else data_min
+    s.model.q_max = float(s.fit_q_max) if s.fit_q_max is not None else data_max
 
 
 def _dist_param_names(pop) -> list:
@@ -337,7 +377,8 @@ def _render_image(fig, session_id: str, tag: str, dpi: int) -> tuple[str, str]:
 def select_modeling_model(session_id: str) -> dict:
     """Start a Modeling configuration for the session (no populations yet).
 
-    The Q range defaults to the data's full range; narrow it with
+    The Q range is the session's fit range (the data's full range unless
+    ``set_fit_q_range`` narrowed it); narrow it with
     :func:`set_modeling_q_range`.  Add populations with :func:`add_population`.
     Calling this again discards the current configuration and any fit.
     """
@@ -348,10 +389,13 @@ def select_modeling_model(session_id: str) -> dict:
     if s is None:
         return no_session(session_id)
 
+    # A range already set with set_fit_q_range carries over: one fit range
+    # per session (#47).
+    data_min, data_max = _data_q_bounds(s)
     config = ModelingConfig(
         populations=[],
-        q_min=float(np.min(s.q)),
-        q_max=float(np.max(s.q)),
+        q_min=float(s.fit_q_min) if s.fit_q_min is not None else data_min,
+        q_max=float(s.fit_q_max) if s.fit_q_max is not None else data_max,
     )
     if s.is_slit_smeared and s.slit_length > 0:
         config.use_slit_smearing = True
@@ -772,14 +816,10 @@ def set_modeling_background(session_id: str, value: Optional[float] = None,
     if err:
         return err
     if value is not None:
-        try:
-            s.model.background = float(value)
-        except (TypeError, ValueError):
-            return make_error(
-                f"Background '{value}' is not a number.",
-                suggestion="Pass a numeric value.",
-                code="BAD_VALUE",
-            )
+        bad = _not_finite("background", value)
+        if bad:
+            return bad
+        s.model.background = float(value)
     if fit is not None:
         s.model.fit_background = bool(fit)
     return {"ok": True, "background": float(s.model.background),
@@ -790,14 +830,18 @@ def set_modeling_q_range(session_id: str, q_min: Optional[float] = None,
                          q_max: Optional[float] = None) -> dict:
     """Set the Q range the model is fitted over.
 
-    Modeling crops the data itself, so this — not the shared
-    ``set_fit_q_range`` — is what limits a Modeling fit.  Pass ``None`` to
-    leave one end unchanged.
+    The same range as the shared ``set_fit_q_range``: either call sets it,
+    the last one wins, and ``export_results`` reports it as the fitted range.
+    Pass ``None`` to leave one end unchanged.
     """
     s, err = _require_modeling(session_id)
     if err:
         return err
 
+    for name, value in (("q_min", q_min), ("q_max", q_max)):
+        bad = None if value is None else _not_finite(name, value)
+        if bad:
+            return bad
     new_min = s.model.q_min if q_min is None else float(q_min)
     new_max = s.model.q_max if q_max is None else float(q_max)
     if new_min >= new_max:
@@ -818,6 +862,9 @@ def set_modeling_q_range(session_id: str, q_min: Optional[float] = None,
         )
 
     s.model.q_min, s.model.q_max = new_min, new_max
+    # One fit range per session (#47): the shared range tools and the export
+    # read the session's copy.
+    s.fit_q_min, s.fit_q_max = new_min, new_max
     return {"ok": True, "q_min": new_min, "q_max": new_max, "n_points": n_points}
 
 
@@ -913,6 +960,20 @@ def run_modeling_fit(session_id: str, fit_method: str = "local",
     # σ = |I| × the session's error_fraction when the data have none (5 %
     # unless open_dataset_from_data was told otherwise), Monte-Carlo.
     from pyirena.core.fit_runner import run_modeling
+
+    # One fit range (#47). The setters keep the session and the config in
+    # step; a config installed another way (a replayed setup) may carry a
+    # range the session does not know, so settle it here, before the fit is
+    # stored and fingerprinted, so the export names the range fitted.
+    if s.fit_q_min is not None or s.fit_q_max is not None:
+        sync_model_q_range(s)
+    else:
+        data_min, data_max = _data_q_bounds(s)
+        if config.q_min > data_min:
+            s.fit_q_min = float(config.q_min)
+        if config.q_max < data_max:
+            s.fit_q_max = float(config.q_max)
+
     previous_no_limits = config.no_limits
     try:
         run = run_modeling(config, s.q, s.intensity, s.error,
@@ -934,11 +995,13 @@ def run_modeling_fit(session_id: str, fit_method: str = "local",
             code="FIT_EXCEPTION",
         )
 
-    s.last_fit_result = result
     # The engine returns the fitted config; adopt it so follow-up calls see the
     # optimised values (parity with the GUI, where the panel updates in place).
+    # Adopt it before storing the fit: the fit is stamped with the settings it
+    # belongs to (Session.last_fit_result), and those are the fitted ones.
     s.model = result.config
     s.model.no_limits = previous_no_limits
+    s.last_fit_result = result
     s.last_uncertainty = None
 
     mc_block = None
@@ -946,11 +1009,14 @@ def run_modeling_fit(session_id: str, fit_method: str = "local",
         stds = run.mc.get("stds") or {}
         mc_block = unc.summarize_mc(run.mc, [{"name": k, "std": unc._f(v)}
                                              for k, v in stds.items()])
-        mc_block["n_ok"] = None
         s.last_uncertainty = mc_block
 
     return {
-        "success": True,
+        # Accepted (finite) result; 'converged' and 'message' say whether
+        # the optimiser met a tolerance or stopped at its budget.
+        "success": bool(getattr(result, "success", True)),
+        "converged": bool(getattr(result, "converged", True)),
+        "message": str(getattr(result, "message", "")),
         "fit_method": fit_method,
         "chi_squared": _f(result.chi_squared),
         "reduced_chi_squared": _f(result.reduced_chi_squared),
@@ -1087,6 +1153,31 @@ def get_modeling_fit_image(
 # Persistence
 # ---------------------------------------------------------------------------
 
+def _fit_quality_for_save(s, result) -> Optional[dict]:
+    """Robust fit-quality metrics over the fitted range, as batch saves them.
+
+    The control save wrote no ``fit_quality`` group while the GUI and batch
+    did (year-end review #51). Same computation as ``batch.fit_modeling``:
+    the session's data inside the fitted range, the parameter count the
+    reduced χ² used (points − dof). None when it cannot be computed; the
+    file is then saved without the group, as before.
+    """
+    try:
+        from pyirena.core.fit_metrics import fit_quality_metrics  # noqa: PLC0415
+
+        q = np.asarray(s.q, dtype=float)
+        mask = (q >= result.config.q_min) & (q <= result.config.q_max)
+        model_I = np.asarray(result.model_I, dtype=float)
+        if not np.any(mask) or model_I.shape != q[mask].shape:
+            return None
+        n_free = max(1, int(np.count_nonzero(mask)) - int(result.dof))
+        err = np.asarray(s.error, dtype=float)[mask] if s.error is not None else None
+        return fit_quality_metrics(q[mask], np.asarray(s.intensity, dtype=float)[mask],
+                                   model_I, err, n_params=n_free)
+    except Exception:  # pragma: no cover - metrics are optional in the file
+        return None
+
+
 def save_modeling_fit(session_id: str, output_path: Optional[str] = None) -> dict:
     """Save the Modeling fit to NXcanSAS HDF5 under ``entry/modeling_results``.
 
@@ -1108,8 +1199,11 @@ def save_modeling_fit(session_id: str, output_path: Optional[str] = None) -> dic
     if save_error is not None:
         return save_error
 
+    result = s.last_fit_result
     try:
-        save_modeling_results(target, s.last_fit_result)
+        save_modeling_results(target, result,
+                              fit_quality=_fit_quality_for_save(s, result),
+                              setup_state=result.config.to_dict())
     except Exception as exc:
         return make_error(
             f"Could not save results: {exc}",

@@ -73,9 +73,13 @@ TOOL_SCHEMAS: list[dict] = [
                     "type": ["array", "null"],
                     "items": {"type": "number"},
                     "description": (
-                        "Intensity uncertainty, one per point. Omit for an "
-                        "unweighted fit; uncertainties are repaired when "
-                        "supplied but never invented when absent."
+                        "Intensity uncertainty, one per point. When omitted, "
+                        "none are stored or reported, and each tool weights "
+                        "as for a file without them: Size Distribution, "
+                        "Simple Fits and Modeling use error_fraction x |I| "
+                        "(5 %), Unified Fit and WAXS fit unweighted, Carbon "
+                        "uses relative weighting. Non-positive values are "
+                        "repaired with error_fraction x |I|."
                     ),
                 },
                 "dq": {
@@ -1674,9 +1678,10 @@ TOOL_SCHEMAS: list[dict] = [
     {
         "name": "set_modeling_q_range",
         "description": (
-            "Set the Q range the Modeling fit uses. Modeling crops the data "
-            "itself, so this — not the shared set_fit_q_range — is what limits "
-            "a Modeling fit. Pass null to leave one end unchanged."
+            "Set the Q range the Modeling fit uses. The same range as the "
+            "shared set_fit_q_range / reset_fit_q_range: whichever was called "
+            "last wins, and export_results reports it as the fitted range. "
+            "Pass null to leave one end unchanged."
         ),
         "input_schema": {
             "type": "object",
@@ -2384,10 +2389,13 @@ TOOL_SCHEMAS: list[dict] = [
                 },
                 "session_id": {"type": "string"},
                 "weighting": {
-                    "type": "string",
-                    "enum": ["auto", "sigma", "relative"],
-                    "default": "auto",
+                    "type": ["string", "null"],
+                    "enum": ["auto", "sigma", "relative", None],
+                    "default": None,
                     "description": (
+                        "Omit (null) to keep the model's own weighting: "
+                        "'auto' for a new session, or what a restored "
+                        "config set. "
                         "'auto' uses the measured uncertainties when usable, "
                         "relative weighting otherwise. Relative is usually "
                         "right here: the fit spans five decades in Q, and "

@@ -22,7 +22,7 @@ Starting values for every fit were offset from the truth (typically 0.6x) so
 that the tables demonstrate convergence rather than assume it.
 
 
-Generated 2026-09-08 by `validationData/run_validation_report.py`.
+Generated 2026-12-25 by `validationData/run_validation_report.py` with pyIrena 1.4.0, commit `0e56457`; Python 3.13.13, NumPy 2.5.3, SciPy 1.18.0, h5py 3.16.0, Darwin arm64.
 
 **Summary: 195 of 195 scored comparisons within tolerance** (225 rows in total).
 
@@ -159,14 +159,14 @@ Over the 98 quantities both packages report, the median deviation from the known
 
 | quantity | unit | true | pyIrena | dev % | tol % | in tol? | **Irena** | **Irena dev %** |
 |---|---|---|---|---|---|---|---|---|
-| G | 1/cm | 100 | 99.8558 | -0.144 | 3 | yes |  |  |
+| G | 1/cm | 100 | 99.8499 | -0.150 | 3 | yes |  |  |
 | Rg | A | 200 | 200.098 | +0.049 | 2 | yes |  |  |
-| P | - | 4 | 4.00444 | +0.111 | 2 | yes |  |  |
-| B | cm^-1 A^-P | 3.04500e-07 | 3.00013e-07 | -1.474 | 25 | yes |  |  |
-| background | 1/cm | 0.01 | 0.00996066 | -0.393 | 15 | yes |  |  |
-| reduced chi^2 | - | 1 | 0.930125 | -6.988 |  | - |  |  |
-| model vs exact curve: median abs. deviation | % | 0 | 0.181945 |  | 2 | yes |  |  |
-| model vs exact curve: max abs. deviation | % | 0 | 0.412444 |  | 12 | yes |  |  |
+| P | - | 4 | 4.00441 | +0.110 | 2 | yes |  |  |
+| B | cm^-1 A^-P | 3.04500e-07 | 3.00040e-07 | -1.465 | 25 | yes |  |  |
+| background | 1/cm | 0.01 | 0.00996062 | -0.394 | 15 | yes |  |  |
+| reduced chi^2 | - | 1 | 0.930127 | -6.987 |  | - |  |  |
+| model vs exact curve: median abs. deviation | % | 0 | 0.18194 |  | 2 | yes |  |  |
+| model vs exact curve: max abs. deviation | % | 0 | 0.41237 |  | 12 | yes |  |  |
 
 > B and P are strongly correlated (B carries units cm^-1 A^-P), so B has a wide tolerance whenever P is a free parameter
 
@@ -403,13 +403,13 @@ Over the 98 quantities both packages report, the median deviation from the known
 
 | quantity | unit | true | pyIrena | dev % | tol % | in tol? | **Irena** | **Irena dev %** |
 |---|---|---|---|---|---|---|---|---|
-| Prefactor | cm^-1 A^-3 | 1 | 0.782174 | -21.783 |  | - |  |  |
-| Eta | - | 0.05 | 0.056567 | +13.134 |  | - |  |  |
+| Prefactor | cm^-1 A^-3 | 1 | 0.740477 | -25.952 |  | - |  |  |
+| Eta | - | 0.05 | 0.0581379 | +16.276 |  | - |  |  |
 | CorrLength | A | 80 | 79.951 | -0.061 | 3 | yes |  |  |
 | Prefactor * Eta^2 | cm^-1 A^-3 | 0.0025 | 0.00250282 | +0.113 | 3 | yes |  |  |
 | reduced chi^2 | - | 1 | 0.967369 | -3.263 |  | - |  |  |
-| model vs exact curve: median abs. deviation | % | 0 | 0.10529 |  | 2 | yes |  |  |
-| model vs exact curve: max abs. deviation | % | 0 | 0.173262 |  | 12 | yes |  |  |
+| model vs exact curve: median abs. deviation | % | 0 | 0.105288 |  | 2 | yes |  |  |
+| model vs exact curve: max abs. deviation | % | 0 | 0.173261 |  | 12 | yes |  |  |
 
 > degenerate with the other prefactor - only the product is determined by the data
 

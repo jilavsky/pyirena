@@ -425,11 +425,31 @@ class SizesDistribution:
         result['err']    = err
         if _sky_note:
             log.info("MaxEnt sky_background auto-adjusted: %s", _sky_note)
+        # 'success' = the inversion completed and produced a distribution (the
+        # result is usable and is stored); 'converged' = the method reached its
+        # own stopping criterion (χ² target). They used to be one flag, and
+        # every fit said "converged" — a MaxEnt run stopped after 5 iterations
+        # with χ²/M ≈ 2000 included.
+        converged = bool(getattr(self, '_converged', True))
         result['success'] = True
-        result['message'] = (
-            f"Fit converged in {n_iter} iterations; "
-            f"χ² = {result['chi_squared']:.4f}"
-        )
+        result['converged'] = converged
+        if converged:
+            result['message'] = (
+                f"Fit converged in {n_iter} iterations; "
+                f"χ² = {result['chi_squared']:.4f}"
+            )
+        elif method == 'montecarlo' and getattr(self, '_mc_reached', None):
+            n_ok, n_rep, n_max = self._mc_reached
+            result['message'] = (
+                f"{n_ok} of {n_rep} Monte Carlo repetitions reached the χ² target "
+                f"within {n_max} steps; χ² of the mean = {result['chi_squared']:.4f} "
+                f"for {len(I)} points"
+            )
+        else:
+            result['message'] = (
+                f"Fit stopped after {n_iter} iterations without reaching its χ² "
+                f"target; χ² = {result['chi_squared']:.4f} for {len(I)} points"
+            )
 
         # Store results on self
         for k in ('distribution', 'distribution_std', 'r_grid', 'model_intensity',
@@ -649,6 +669,7 @@ class SizesDistribution:
         test = 0.0
         chi2_cur = 0.0
         n_iter = 0
+        self._converged = False
 
         for n_iter in range(self.maxent_max_iter):
             # ── Forward model and chi² ────────────────────────────────────────
@@ -658,6 +679,7 @@ class SizesDistribution:
             chi2_cur = float(np.dot(ascratch, ascratch))
 
             if chi2_cur < 1e-300:
+                self._converged = True
                 break
 
             # chi² gradient in model space (UPHILL: points toward increasing χ²)
@@ -674,6 +696,7 @@ class SizesDistribution:
             tnorm = float(np.sum(x * sgrad * cgrad))
 
             if cnorm < 1e-300:
+                self._converged = True      # χ² gradient vanished: at its minimum
                 break
 
             # ── Test statistic: alignment of entropy & chi² gradients ─────────
@@ -759,6 +782,7 @@ class SizesDistribution:
             # ── Convergence check ─────────────────────────────────────────────
             if abs(chi2_new - chizer) < tolerance and test < tst_lim:
                 log.debug("MaxEnt converged at iter %d, chi2=%.4g", n_iter, chi2_new)
+                self._converged = True
                 break
 
         log.debug(
@@ -961,16 +985,21 @@ class SizesDistribution:
             x, _ = _solve(a_lo)
             if x.max() > 0:
                 x = np.maximum(x, min_ratio * x.max())
+            # The χ² target was out of reach; this is the documented fallback,
+            # not convergence to the target.
+            self._converged = False
             return x, n_iter
 
         # ── Binary search on log₁₀(α) ────────────────────────────────────────
         n_iter = 0
+        self._converged = False
         for n_iter in range(1, 100):
             mid = 0.5 * (lo + hi)
             x, c2 = _solve(mid)
 
             if abs(c2 - chi_target) < tol:
                 log.debug(f"Regularization converged at iteration {n_iter}, log_α={mid:.2f}")
+                self._converged = True
                 break
 
             # Large α → more smoothing → higher χ²
@@ -1085,6 +1114,7 @@ class SizesDistribution:
         x = np.full(N, 1e-32, dtype=float)
 
         n_iter = 0
+        self._converged = False
         for n_iter in range(1, self.tnnls_max_iter + 1):
             Atax = AtA @ x              # [N]
 
@@ -1122,6 +1152,7 @@ class SizesDistribution:
             c2 = float(np.dot(resid / err, resid / err))
             if c2 / M <= 1.0:
                 log.debug(f"TNNLS converged at iteration {n_iter}")
+                self._converged = True
                 break
 
         return x, n_iter
@@ -1244,6 +1275,7 @@ class SizesDistribution:
 
         x_raw_reps = np.zeros((n_rep, N), dtype=float)
         total_iters = 0
+        n_reached = 0
 
         for rep in range(n_rep):
             # ── Initialise: assign each of N_c contributions to a random bin
@@ -1279,6 +1311,7 @@ class SizesDistribution:
                     chi2_val = chi2_trial
 
                 if chi2_val / M <= convergence:
+                    n_reached += 1
                     break
 
             total_iters += rep_iters
@@ -1290,6 +1323,8 @@ class SizesDistribution:
             # x_raw[k] = A × count[k]  →  volume fraction per bin (same as other methods)
             x_raw_reps[rep] = A * counts
 
+        self._converged = n_reached == n_rep    # every repetition reached the target
+        self._mc_reached = (n_reached, n_rep, max_iter)
         x_raw_mean = np.mean(x_raw_reps, axis=0)
         x_raw_std  = np.std(x_raw_reps, axis=0) if n_rep > 1 else None
         n_iter_avg = total_iters // max(n_rep, 1)
@@ -1309,8 +1344,9 @@ class SizesDistribution:
         """
         Convert raw solution vector to size distribution and compute diagnostics.
 
-        Normalisation: divide each bin value by the bin width so that
-          ∫ P(r) dr = total volume fraction (discrete trapz).
+        Normalisation: divide each bin value by the bin width, so that
+        ``Σ P(r_k)·Δr_k`` (see :func:`bin_integrals`) is the total volume
+        fraction — exactly the sum of the solver's per-bin volume fractions.
         """
         dw = bin_widths(r_grid)
 
@@ -1323,11 +1359,12 @@ class SizesDistribution:
         residuals = (I - I_model) / err
         chi_squared = float(np.dot(residuals, residuals))
 
-        vol_fraction = float(np.trapezoid(distribution, r_grid))
+        vol_fraction = float(np.sum(bin_integrals(distribution, r_grid)))
 
-        # Volume-weighted Rg:  Rg = √(∫r²P(r)dr / ∫P(r)dr)
+        # Volume-weighted Rg:  Rg = √(Σr²P(r)Δr / ΣP(r)Δr)
         if vol_fraction > 0:
-            rg = float(np.sqrt(np.trapezoid(r_grid ** 2 * distribution, r_grid) / vol_fraction))
+            rg = float(np.sqrt(np.sum(bin_integrals(r_grid ** 2 * distribution, r_grid))
+                               / vol_fraction))
         else:
             rg = 0.0
 
@@ -1344,10 +1381,10 @@ class SizesDistribution:
     # ── Utilities ─────────────────────────────────────────────────────────────
 
     def calculate_volume_fraction(self) -> float:
-        """Integrate distribution over the radius grid (trapezoidal rule)."""
+        """Total volume fraction: the per-bin sum (see :func:`bin_integrals`)."""
         if self.distribution is None or self.r_grid is None:
             return 0.0
-        return float(np.trapezoid(self.distribution, self.r_grid))
+        return float(np.sum(bin_integrals(self.distribution, self.r_grid)))
 
     def calculate_rg(self) -> float:
         """
@@ -1360,9 +1397,8 @@ class SizesDistribution:
         vf = self.calculate_volume_fraction()
         if vf <= 0:
             return 0.0
-        return float(
-            np.sqrt(np.trapezoid(self.r_grid ** 2 * self.distribution, self.r_grid) / vf)
-        )
+        return float(np.sqrt(
+            np.sum(bin_integrals(self.r_grid ** 2 * self.distribution, self.r_grid)) / vf))
 
     # ── Error model and Monte-Carlo uncertainty ──────────────────────────────
 
@@ -1615,6 +1651,23 @@ def particle_volume(
     return V
 
 
+def bin_integrals(density: np.ndarray, r_grid: np.ndarray) -> np.ndarray:
+    """Per-bin integrals of a Size Distribution density: ``density · Δr``.
+
+    The inversion solves for the volume fraction *in each bin*, with bin
+    widths ``Δr`` from :func:`~pyirena.core.form_factors.bin_widths` (Igor's
+    ``IR1R_BinWidthInRadia``: full widths at both ends), and reports
+    ``density = x / Δr``. Multiplying back by the same widths returns the
+    solver's own per-bin amounts, so every total and running sum is
+    consistent with the fitted intensity: an empty bin adds nothing and a
+    filled edge bin counts in full. Totals, Rg and the cumulative volume,
+    number and surface curves all use this. They used to mix a trapezoid
+    total (edge bins at half weight) with backward-step running sums (first
+    bin at zero weight).
+    """
+    return np.asarray(density, dtype=float) * bin_widths(np.asarray(r_grid, dtype=float))
+
+
 def number_distribution(
     distribution: np.ndarray,
     r_grid: np.ndarray,
@@ -1645,8 +1698,7 @@ def number_distribution(
     V_r = particle_volume(r_grid, shape, aspect_ratio) * 1e-24   # Å³ → cm³
     number_dist = np.where(V_r > 0, distribution / V_r, 0.0)
 
-    dr = np.diff(r_grid, prepend=r_grid[0])
-    cumul_num_dist = np.cumsum(number_dist * dr)
+    cumul_num_dist = np.cumsum(bin_integrals(number_dist, r_grid))
 
     return number_dist, cumul_num_dist
 
@@ -1695,8 +1747,7 @@ def surface_distribution(
 
     surface_dist = sv * distribution
 
-    dr = np.diff(r_grid, prepend=r_grid[0])
-    cumul_surf_dist = np.cumsum(surface_dist * dr)
+    cumul_surf_dist = np.cumsum(bin_integrals(surface_dist, r_grid))
     specific_surface = float(cumul_surf_dist[-1]) if cumul_surf_dist.size else 0.0
 
     return surface_dist, cumul_surf_dist, specific_surface

@@ -31,6 +31,8 @@ __all__ = [
     "extensions_for",
     "files_in_folder",
     "files_with_extensions",
+    "TEXT_EXTENSIONS",
+    "is_text_data_file",
 ]
 
 #: Dropdown entries, in display order.
@@ -51,6 +53,21 @@ FILE_TYPE_EXTS: Dict[str, Tuple[str, ...]] = {
 }
 
 DEFAULT_FILE_TYPE = FILE_TYPES[0]
+
+#: Extensions read as text columns (converted to an NXcanSAS sibling first).
+#: Batch, the GUI and the API must agree on this list: a ``.csv`` the GUI
+#: opens used to be handed to the HDF5 reader by batch and rejected.
+TEXT_EXTENSIONS: Tuple[str, ...] = FILE_TYPE_EXTS["Text (.dat/.txt/.csv)"]
+
+
+def is_text_data_file(path) -> bool:
+    """True when *path* is a text data file (by extension, case-insensitive).
+
+    Everything else is handed to the HDF5 reader, which decides for itself
+    whether the file is NXcanSAS — so ``.nxs`` or ``.nx`` files open even
+    though they are not in the browser's dropdown list.
+    """
+    return Path(str(path)).suffix.lower() in TEXT_EXTENSIONS
 
 
 def extensions_for(file_type: str) -> Tuple[str, ...]:
@@ -84,15 +101,24 @@ def files_with_extensions(folder: str, extensions: Sequence[str]) -> List[str]:
     if not folder or not os.path.isdir(folder) or not extensions:
         return []
     wanted = {e.lower() for e in extensions}
+    # Suffix test first, then is_file() from scandir: no stat for entries
+    # with the wrong extension, and on Windows none at all (the directory
+    # listing carries the file type). One stat per entry froze the window on
+    # an SSHFS drive with large folders (review section F).
+    names = []
     try:
-        entries = os.listdir(folder)
+        with os.scandir(folder) as it:
+            for entry in it:
+                if Path(entry.name).suffix.lower() not in wanted:
+                    continue
+                try:
+                    if entry.is_file():
+                        names.append(entry.name)
+                except OSError:
+                    continue
     except OSError:
         return []
-    return [
-        name for name in entries
-        if os.path.isfile(os.path.join(folder, name))
-        and Path(name).suffix.lower() in wanted
-    ]
+    return names
 
 
 def files_in_folder(folder: str, file_type: str = DEFAULT_FILE_TYPE) -> List[str]:

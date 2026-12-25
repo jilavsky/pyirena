@@ -2,7 +2,6 @@
 include README.md
 include LICENSE
 include CHANGELOG.md
-include requirements.txt
 
 # Include examples
 recursive-include pyirena/examples *.py *.ipynb *.md

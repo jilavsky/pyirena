@@ -7,11 +7,22 @@ The state file is human-readable and can be edited manually if needed.
 
 import json
 import logging
+import os
+import tempfile
+import threading
 from copy import deepcopy
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 log = logging.getLogger(__name__)
+
+#: Serialises the read-merge-write in :meth:`StateManager.save` between the
+#: managers of one process (each panel owns one).
+_SAVE_LOCK = threading.Lock()
+
+#: Marks a key this manager removed, in the change list :meth:`save` builds.
+_DELETED = object()
 
 
 #: Environment variable overriding where pyIrena keeps its settings.
@@ -581,15 +592,27 @@ class StateManager:
         """
         self.state_file = state_file or get_default_state_file()
         self.state = deepcopy(self.DEFAULT_STATE)
+        #: What this manager last read from, or wrote to, disk. ``save`` writes
+        #: only what differs from it, so one tool cannot put its start-up copy
+        #: of another tool's settings back over newer ones (review #39).
+        self._baseline = deepcopy(self.state)
+        #: Where a damaged state file was moved by ``load``, else None.
+        self.damaged_file: Optional[Path] = None
         self.load()
 
     def load(self) -> bool:
         """
         Load state from file.
 
+        A file that cannot be read is moved aside to
+        ``state.json.damaged-<timestamp>`` (see :attr:`damaged_file`) before
+        defaults are used, so the next save cannot overwrite the user's
+        settings.
+
         Returns:
             True if state was loaded, False if using defaults
         """
+        self._baseline = deepcopy(self.state)
         if not self.state_file.exists():
             log.info(f"State file not found: {self.state_file}; using default state")
             return False
@@ -597,6 +620,8 @@ class StateManager:
         try:
             with open(self.state_file, 'r', encoding='utf-8') as f:
                 loaded_state = json.load(f)
+            if not isinstance(loaded_state, dict):
+                raise ValueError("state file does not hold a JSON object")
 
             # Capture schema versions BEFORE merging so we can detect old files.
             # _merge_state gives loaded values priority over defaults, so after
@@ -608,6 +633,9 @@ class StateManager:
 
             # Merge loaded state with defaults (in case new fields were added)
             self.state = self._merge_state(self.DEFAULT_STATE, loaded_state)
+            # Baseline before migrating, so the migrations count as changes
+            # and reach disk on the next save, as they always have.
+            self._baseline = deepcopy(self.state)
             # Apply any default-value migrations for changed schema versions
             self._migrate_state(loaded_sizes_version, loaded_ai_advisor_version,
                                 loaded_modeling_version)
@@ -615,23 +643,70 @@ class StateManager:
             return True
 
         except Exception as e:
-            log.error(f"Error loading state file: {e}; using default state", exc_info=True)
+            self.damaged_file = self._move_damaged_file()
+            where = (f"; the damaged file was kept as {self.damaged_file}"
+                     if self.damaged_file else "")
+            log.error(f"Error loading state file: {e}; using default state{where}",
+                      exc_info=True)
+            self.state = deepcopy(self.DEFAULT_STATE)
+            self._baseline = deepcopy(self.state)
             return False
+
+    def _move_damaged_file(self) -> Optional[Path]:
+        """Rename an unreadable state file so defaults never overwrite it."""
+        stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+        target = self.state_file.with_name(f"{self.state_file.name}.damaged-{stamp}")
+        n = 1
+        while target.exists():
+            target = self.state_file.with_name(
+                f"{self.state_file.name}.damaged-{stamp}-{n}")
+            n += 1
+        try:
+            os.replace(self.state_file, target)
+            return target
+        except OSError:
+            log.warning("Could not move the damaged state file %s aside",
+                        self.state_file, exc_info=True)
+            return None
 
     def save(self) -> bool:
         """
-        Save current state to file.
+        Save this manager's changes to the state file.
+
+        Only the values changed since this manager last loaded or saved are
+        written; everything else is taken from the file as it is now. Every
+        panel owns a manager, and writing the whole dictionary used to put
+        one tool's start-up copy of every other tool's settings back on disk
+        (closing a fitting panel reverted the Q unit just chosen in the Data
+        Selector, a factor of 10 in Q for the next text file).
+
+        The file is written to a temporary file and renamed, so a failure
+        leaves the previous file intact. numpy scalars and paths are
+        converted as in setup records.
 
         Returns:
             True if successful, False otherwise
         """
-        try:
-            # Ensure directory exists
-            self.state_file.parent.mkdir(parents=True, exist_ok=True)
+        from pyirena.io.setup_config import _json_default
 
-            # Write with pretty formatting
-            with open(self.state_file, 'w', encoding='utf-8') as f:
-                json.dump(self.state, f, indent=2)
+        try:
+            with _SAVE_LOCK:
+                self.state_file.parent.mkdir(parents=True, exist_ok=True)
+                on_disk = self._read_disk_for_merge()
+                if on_disk is None:
+                    out = deepcopy(self.state)
+                else:
+                    out = on_disk
+                    for path, value in self._changes(self._baseline, self.state):
+                        _apply_change(out, path, value)
+                # Serialise completely before touching the file.
+                text = json.dumps(out, indent=2, default=_json_default)
+                self._write_atomic(text)
+
+                # Take in what other managers wrote, keeping our own objects
+                # (panels hold references to their section dicts).
+                _update_in_place(self.state, json.loads(text))
+                self._baseline = deepcopy(self.state)
 
             log.debug(f"Saved state to: {self.state_file}")
             return True
@@ -639,6 +714,56 @@ class StateManager:
         except Exception as e:
             log.error(f"Error saving state file: {e}", exc_info=True)
             return False
+
+    def _read_disk_for_merge(self) -> Optional[Dict[str, Any]]:
+        """The state file as it is now, or None when there is none to merge into."""
+        if not self.state_file.exists():
+            return None
+        try:
+            with open(self.state_file, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+            raise ValueError("state file does not hold a JSON object")
+        except Exception:
+            moved = self._move_damaged_file()
+            log.error("State file %s became unreadable; kept as %s and rewritten "
+                      "from this session's settings", self.state_file, moved)
+            return None
+
+    def _write_atomic(self, text: str) -> None:
+        fd, tmp = tempfile.mkstemp(dir=str(self.state_file.parent),
+                                   prefix=f".{self.state_file.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.state_file)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    @staticmethod
+    def _changes(base: Any, cur: Any, path: tuple = ()):
+        """(path, new value) for every leaf that differs; ``_DELETED`` for removals."""
+        if isinstance(base, dict) and isinstance(cur, dict):
+            out = []
+            for key, value in cur.items():
+                if key in base:
+                    out.extend(StateManager._changes(base[key], value, path + (key,)))
+                else:
+                    out.append((path + (key,), value))
+            for key in base:
+                if key not in cur:
+                    out.append((path + (key,), _DELETED))
+            return out
+        if _canonical(base) != _canonical(cur):
+            return [(path, cur)]
+        return []
 
     def get(self, tool: str, key: Optional[str] = None, default: Any = None) -> Any:
         """
@@ -713,10 +838,12 @@ class StateManager:
             True if successful, False otherwise
         """
         try:
-            tool_state = self.state.get(tool, {})
+            from pyirena.io.setup_config import _json_default
 
+            tool_state = self.state.get(tool, {})
+            text = json.dumps(tool_state, indent=2, default=_json_default)
             with open(export_path, 'w', encoding='utf-8') as f:
-                json.dump(tool_state, f, indent=2)
+                f.write(text)
 
             log.info(f"Exported {tool} state to: {export_path}")
             return True
@@ -914,6 +1041,43 @@ class StateManager:
                 merged[key] = value
 
         return merged
+
+
+def _canonical(value: Any) -> str:
+    """A comparable form of a state value (numpy scalars compare as numbers)."""
+    from pyirena.io.setup_config import _json_default
+    try:
+        return json.dumps(value, sort_keys=True, default=_json_default)
+    except (TypeError, ValueError):
+        return repr(value)
+
+
+def _apply_change(target: Dict[str, Any], path: tuple, value: Any) -> None:
+    """Write one change from :meth:`StateManager._changes` into *target*."""
+    if not path:
+        return
+    node = target
+    for key in path[:-1]:
+        child = node.get(key)
+        if not isinstance(child, dict):
+            if value is _DELETED:
+                return
+            child = {}
+            node[key] = child
+        node = child
+    if value is _DELETED:
+        node.pop(path[-1], None)
+    else:
+        node[path[-1]] = deepcopy(value)
+
+
+def _update_in_place(target: Dict[str, Any], source: Dict[str, Any]) -> None:
+    """Copy *source* into *target*, reusing *target*'s nested dict objects."""
+    for key, value in source.items():
+        if isinstance(value, dict) and isinstance(target.get(key), dict):
+            _update_in_place(target[key], value)
+        else:
+            target[key] = value
 
 
 def text_import_settings(state_manager: Optional["StateManager"] = None) -> Dict[str, Any]:

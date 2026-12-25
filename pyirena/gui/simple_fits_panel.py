@@ -50,6 +50,7 @@ from pyirena.gui._qt import (
     QWidget,
 )
 from pyirena.gui.data_loading import DataFileLoaderRow
+from pyirena.gui.fit_stamp import FitStampMixin
 from pyirena.gui.fit_worker import FitJobRunner
 from pyirena.gui.plot_export import (
     attach_plot_export,
@@ -615,11 +616,15 @@ class SimpleFitsGraphWindow(QWidget):
 # SimpleFitsPanel
 # ===========================================================================
 
-class SimpleFitsPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
+class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
     # Series drawer (gui/series/).
     _series_tool_key = "simple_fits"
     _series_fit_method = "_run_fit"
     _series_store_method = "_store_results"
+    # The model's params/limits sync from the fields only at certain moments,
+    # so the fields themselves are compared (see _fit_stamp_extra); MC run
+    # count is not a fit input (#27).
+    _FIT_STAMP_IGNORE = ("n_mc_runs", "load_slit_smeared", "params", "param_limits")
     _series_result_attr = "fit_result"
 
     """
@@ -659,6 +664,9 @@ class SimpleFitsPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             self.store_btn, self.load_setup_btn, self.import_btn, self.reset_btn,
             self.unc_btn,
         ])
+        # Open / drag-and-drop stay off while a job runs, and a job that
+        # finishes after new data arrived is dropped (review #26).
+        self._jobs.add_lock(self.data_loader)
         self.load_state()
 
     # ── UI construction ───────────────────────────────────────────────────────
@@ -1383,6 +1391,12 @@ class SimpleFitsPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
     def set_data(self, q, intensity, error=None, label='Data',
                  filepath=None, is_nxcansas=False, slit_length=0.0, is_slit_smeared=False):
         """Load SAS data into the panel and plot it."""
+        # New data: a fit or MC still running on the previous data must not
+        # land here (review #26).
+        jobs = getattr(self, '_jobs', None)
+        if jobs is not None:
+            jobs.invalidate()
+        self._fit_stamp = None   # no fit belongs to the new data (#27)
         self.data = {
             'Q': np.asarray(q, dtype=float),
             'Intensity': np.asarray(intensity, dtype=float),
@@ -1484,7 +1498,7 @@ class SimpleFitsPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         by a log-log least-squares line.  Writes results into the BG_B / BG_P
         widgets as starting values (does NOT run the full fit).
         """
-        from pyirena.core.saxs_morph import fit_power_law_bg, fit_power_law_bg_fixed_p
+        from pyirena.core.backgrounds import fit_power_law_bg, fit_power_law_bg_fixed_p
 
         q, I, _ = self._get_filtered_data()
         if q is None or len(q) < 2:
@@ -1529,7 +1543,7 @@ class SimpleFitsPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         Uses the current B and P to subtract the power-law first, then takes the
         median residual as the flat estimate.  Writes BG_flat as a starting value.
         """
-        from pyirena.core.saxs_morph import fit_flat_bg
+        from pyirena.core.backgrounds import fit_flat_bg
 
         q, I, _ = self._get_filtered_data()
         if q is None or len(q) < 1:
@@ -1607,6 +1621,15 @@ class SimpleFitsPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
                 else:
                     fixed[name] = self.model.params.get(name, 0.0)
         return fixed
+
+    def _keep_fitted_params(self, result: dict) -> None:
+        """Fitted values into the panel's model at full precision (#27)."""
+        for name, value in (result.get('params') or {}).items():
+            if name in self.model.params:
+                try:
+                    self.model.params[name] = float(value)
+                except (TypeError, ValueError):
+                    pass
 
     def _apply_result_to_widgets(self, result: dict):
         """Write fitted parameter values and ± uncertainties back to widgets."""
@@ -1732,8 +1755,12 @@ class SimpleFitsPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         self.chi2_label.setText(eng_fmt(chi2))
         self.rchi2_label.setText(eng_fmt(rchi2))
 
-        # Write fitted values back to widgets
+        # Write fitted values back to widgets — and into the panel's model at
+        # full precision. The fit ran on a copy, so without this the model,
+        # the saved state and the setup embedded on Store kept the starting
+        # values for models without a linearisation (Sphere, Spheroid, …).
         self._apply_result_to_widgets(result)
+        self._keep_fitted_params(result)
 
         # Robust fit-quality suffix (uniform across all fit tools)
         from pyirena.gui.quality_display import compute_quality_display
@@ -1752,9 +1779,14 @@ class SimpleFitsPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         else:
             self.status_label.setText(f'Fit OK | Reduced χ² = {eng_fmt(rchi2)}{_q_suffix}')
 
-        # Update all plots
+        # Update all plots (this re-reads the 6-digit fields into the model,
+        # so put the full-precision values back afterwards).
         self._update_plots(result)
+        self._keep_fitted_params(result)
         self.save_state()
+        # Remember the setup this fit belongs to; Store refuses after any
+        # change to it (review #27).
+        self._stamp_fit()
 
     # ── Invariant calculation ─────────────────────────────────────────────────
 
@@ -1908,6 +1940,8 @@ class SimpleFitsPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
 
         stds = mc['params_std']
         self.fit_result['params_std'] = stds
+        # Stored with the σ: the run count used, not the model's setting.
+        self.fit_result['n_mc_runs'] = int(mc.get('n_runs', n_runs))
         self._apply_result_to_widgets(self.fit_result)
         note = ' — cancelled' if self._jobs.cancelled else ''
         if mc.get('sigma_source') == 'generated':
@@ -1966,6 +2000,8 @@ class SimpleFitsPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
             return False
         if self.fit_result is None:
             QMessageBox.warning(self, 'No fit', 'Run Fit first.')
+            return False
+        if self._store_blocked_by_edits():
             return False
         if not self.data.get('is_nxcansas') or not self.data.get('filepath'):
             QMessageBox.warning(self, 'Text file',
@@ -2230,6 +2266,8 @@ class SimpleFitsPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
     def load_state(self):
         """Restore panel state from StateManager."""
         state = self.state_manager.get('simple_fits') or {}
+        # Slit keys are saved; read them back too (review #31).
+        self._apply_slit_state(state)
         # Accept legacy (pre-1.1.0) model-name spellings, e.g. the
         # "Treubner-Strey" typo, so old saved state / result files still
         # restore the correct model instead of silently falling back.
@@ -2310,6 +2348,14 @@ class SimpleFitsPanel(SeriesHostMixin, SlitSmearingMixin, QWidget):
         self._build_param_widgets()
         self._update_bg_prefit_visibility()
         self._update_invariant_ui()
+
+    def _fit_stamp_extra(self) -> dict:
+        """Parameter fields as typed (the model copy lags behind them)."""
+        return {
+            "values": {k: e.text().strip() for k, e in self._param_value_edits.items()},
+            "lo": {k: e.text().strip() for k, e in self._param_lo_edits.items()},
+            "hi": {k: e.text().strip() for k, e in self._param_hi_edits.items()},
+        }
 
     def _collect_state(self) -> dict:
         """Return a snapshot of the current panel state.

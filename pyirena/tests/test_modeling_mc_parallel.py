@@ -133,6 +133,33 @@ class TestSerialParallelIdentity:
         assert serial, "serial run produced no uncertainties"
         assert serial == parallel
 
+    def test_completion_order_does_not_change_sigmas(self, mc_case, monkeypatch):
+        """Passes that finish out of order still give the serial σ bit for bit.
+
+        A real pool finishes in any order, and np.std of the same values summed
+        in another order can differ in the last digit (seen once in CI on
+        25-12-2026). Here a stand-in pool runs the passes in reverse, every time.
+        """
+        eng, cfg, q, I_obs, dI = mc_case
+        monkeypatch.setattr(M, '_MC_PARALLEL_MIN_SECONDS', 0.0)
+
+        completed = []
+
+        def _reversed_pool(run, batch, n_workers, record, cancel_cb):
+            for j in reversed(range(len(batch))):
+                record(j, run(batch[j]))
+            completed.append(True)      # not reached if record() refused the call
+            return []
+
+        serial = eng.calculate_uncertainty_mc(
+            cfg, q, I_obs, dI, n_runs=6, workers=1, seed=7)
+        monkeypatch.setattr(M, '_run_mc_parallel', _reversed_pool)
+        shuffled = eng.calculate_uncertainty_mc(
+            cfg, q, I_obs, dI, n_runs=6, workers=2, seed=7)
+
+        assert completed, "the stand-in pool did not run; the serial fallback did"
+        assert serial and serial == shuffled
+
     def test_progress_counts_every_pass_exactly_once(self, mc_case, monkeypatch):
         eng, cfg, q, I_obs, dI = mc_case
         monkeypatch.setattr(M, '_MC_PARALLEL_MIN_SECONDS', 0.0)

@@ -11,11 +11,10 @@ When you select a `.dat`, `.txt`, or `.csv` file in the Data Selector —
 whether to plot it, open it in a fitting tool, or export it to ASCII —
 pyIrena automatically:
 
-1. **Reads** the text file (Q, I, and optionally dI and dQ columns). The
-   column delimiter (whitespace/tab or comma) is auto-detected from the
-   first data-bearing line, so `.csv` exports work whether or not they
-   include a header row. Q (and dQ) is converted to 1/Å using the configured
-   Q-unit assumption — see [Q units](#q-units) below.
+1. **Reads** the text file (Q, I, and optionally dI and dQ columns) — see
+   [Reading the columns](#reading-the-columns). Q (and dQ) is converted to
+   1/Å using the configured Q-unit assumption — see [Q units](#q-units)
+   below. Rows are put in increasing Q.
 2. **Cleans** the data (see rules below).
 3. **Writes** a cleaned NXcanSAS HDF5 sibling file next to the original:
    `mydata.dat` → `mydata.h5`
@@ -26,6 +25,35 @@ time**: if it already exists, is newer than the text file, and was converted
 with the currently configured Q unit, it is reused without re-reading the
 source.  Deleting `mydata.h5`, touching `mydata.dat`, or changing the Q-unit
 setting forces reconversion.
+
+## Reading the columns
+
+pyIrena finds the data from the numbers themselves, not from the first line:
+the layout that reads the longest block of lines with the same number of
+numeric columns is used, and the lines before that block are header.
+
+- **Separators:** whitespace or tab, comma, or semicolon. A header line that
+  contains a comma (`Sample: A, B`) no longer makes a whitespace file look
+  comma-separated.
+- **Decimal commas** (`0,01 100,5 1,0` or `0,01;100,5;1,0`) are read when
+  the file can only be read that way. `1,5` on its own stays two columns.
+- **Fortran exponents** (`1.0D-03`) are read.
+- **Header lines** are skipped however many there are, including lines that
+  start with a number (`2 columns follow`, `1.5 mm thickness`) and a header
+  line of plain integers such as a date (`2024 03 01`) when its first value
+  is far outside the Q range of the data.
+- Lines starting with `#`, `!` or `%`, blank lines and text after `#` on a
+  line are ignored anywhere. A trailing comma on each line is fine.
+- **Trailing text lines** after the data (`End of data`) are skipped.
+- Still refused, because guessing would change the data: a data line with a
+  different number of columns, or a text line between data lines.
+
+**Order and repeated Q.** Rows are sorted to increasing Q (descending files
+are common). Rows at the same Q are kept as they are and counted; every fit
+merges them with its shared point rule (weighted mean), so import does not
+average measured points on its own. The number of header and trailing lines
+skipped, whether the rows were sorted, and how many repeat a Q are recorded
+with the cleaning counts under `entry/notes/`.
 
 ## Cleaning rules
 
@@ -59,7 +87,10 @@ API and plotting (up to 1.2.1 batch always generated 5 %, whatever the
 setting) — and the generated σ is then treated as a measured one: fits weight
 by it and Monte-Carlo uncertainties perturb with it, so those error bars scale
 with the fraction you chose. Modeling also uses it for an NXcanSAS file that
-has no uncertainty dataset (it used a fixed 5 % there).
+has no uncertainty dataset (it used a fixed 5 % there), and so do Data
+Manipulation, averaging and Data Merge in the GUI, batch and the API; the
+fraction is then recorded in the output file's provenance group as
+`generated_uncertainty_fraction`.
 
 **When a converted file has to be re-converted.** Changing the *Q unit*
 setting, or a text file that is newer than its converted `.h5`, means the
@@ -110,8 +141,14 @@ changing the setting for a file you've already converted forces
 reconversion the next time it's used — you don't need to delete the
 cached `.h5` or touch the source file yourself.
 
-This setting has no effect on HDF5/NXcanSAS files — those always carry
-their own `units` attribute.
+This setting has no effect on HDF5/NXcanSAS files — those carry their own
+`units` attribute, and pyIrena reads it. Q, the Q resolution and the slit
+length are each converted from their own units attribute to 1/Å when the
+file is read (`1/nm`, `nm^-1`, `1/m`, `1/um`, `1/mm`, `1/pm` and similar
+spellings are recognised; a resolution or slit length without its own units
+takes Q's). A file whose Q is labelled with a unit that is not an inverse
+length is refused with a message naming the unit. A file with no units
+attribute at all is read as 1/Å, as it always was.
 
 ## Naming and collision guard
 
@@ -122,10 +159,21 @@ stem and a `.h5` extension:
 /data/sample42.dat  →  /data/sample42.h5
 ```
 
-**Collision guard**: if `sample42.h5` already exists and was *not* created by
-pyIrena (it has no internal provenance marker), pyIrena falls back to
-`sample42_NX.h5` and prints a one-line notice.  Your existing HDF5 file is
-never overwritten.
+**Collision guard**: the converted file records which text file it came
+from. A file is reused or rebuilt only by a conversion of that same text
+file. If `sample42.h5` already exists and is anything else, pyIrena takes the
+next free name and logs a one-line notice. "Anything else" means an HDF5 file
+pyIrena did not create, or the conversion of `sample42.txt` when you open
+`sample42.dat`. The names are tried in this order:
+
+```
+sample42.h5  →  sample42_NX.h5  →  sample42_dat_NX.h5  →  sample42_dat_NX_2.h5 …
+```
+
+A conversion already made at any of these names is found first, so results
+stored in it are kept. Files that are not the conversion of this text file
+are never overwritten, reused or truncated. A rebuild is written to a
+temporary file and replaces the old conversion only once it is complete.
 
 ## What you see
 

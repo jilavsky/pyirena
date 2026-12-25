@@ -141,8 +141,16 @@ class SeriesHostMixin:
     # ── hooks a panel may override ──────────────────────────────────────
 
     def _series_result_ok(self, result) -> bool:
-        """Whether a new result object is a successful fit (default: yes)."""
-        return True
+        """Whether a new result object is a successful fit.
+
+        Honours the result's own ``success`` flag (a dict key or an
+        attribute) so a fit that did not converge is reported as a failure
+        and never reaches *Store*: storing it would replace the file's last
+        accepted result. A result type without a flag counts as success.
+        """
+        if isinstance(result, dict):
+            return bool(result.get("success", True))
+        return bool(getattr(result, "success", True))
 
     def _series_status_text(self) -> str:
         """The panel's status line, used as the reason for a failure."""

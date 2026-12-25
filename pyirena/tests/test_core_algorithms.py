@@ -463,12 +463,12 @@ class TestFractalIntensity:
         assert (I > 0).all()
 
     def test_low_q_plateau_equals_z(self):
-        """Guinier plateau of the aggregate level: I(q->0) -> G = z (+1
-        from the primary level)."""
+        """Forward intensity is z primaries: G1 = 1 plus the aggregate level's
+        G2 = z - 1 (Igor's IR3A_Calculate1DIntensity, Level2G = zval - 1)."""
         from pyirena.core.fractals import intensity_unified
         p = self._params()
         I0 = intensity_unified(p, np.array([1e-4]))[0]
-        assert I0 == pytest.approx(p.z + 1, rel=0.05)
+        assert I0 == pytest.approx(p.z, rel=0.05)
 
     def test_high_q_porod_slope(self):
         """Beyond the primary-particle knee the slope must approach -4."""

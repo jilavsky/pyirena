@@ -863,10 +863,45 @@ that the tables demonstrate convergence rather than assume it.
 """
 
 
+def provenance() -> str:
+    """One line naming the code and library versions these results came from.
+
+    The pyIrena version is read from ``pyproject.toml`` rather than from the
+    installed metadata, which an editable install leaves at whatever version was
+    current when it was installed.  The commit gets ``+modified`` when the
+    package or the validation scripts differ from it.
+    """
+    import platform
+    import re
+    import subprocess
+
+    import h5py
+    import scipy
+
+    # A regex rather than tomllib, which needs Python 3.11 (house floor is 3.10).
+    match = re.search(r'^version\s*=\s*"([^"]+)"', (REPO / "pyproject.toml").read_text(),
+                      re.MULTILINE)
+    version = match.group(1) if match else "unknown"
+    try:
+        git = ["git", "-C", str(REPO)]
+        commit = subprocess.run(git + ["rev-parse", "--short", "HEAD"], capture_output=True,
+                                text=True, check=True).stdout.strip()
+        changed = subprocess.run(git + ["status", "--porcelain", "--untracked-files=no", "--",
+                                        "pyirena", "validationData/*.py"],
+                                 capture_output=True, text=True, check=True).stdout.strip()
+        if changed:
+            commit += "+modified"
+    except Exception:
+        commit = "unknown"
+    return (f"pyIrena {version}, commit `{commit}`; Python {platform.python_version()}, "
+            f"NumPy {np.__version__}, SciPy {scipy.__version__}, h5py {h5py.__version__}, "
+            f"{platform.system()} {platform.machine()}.")
+
+
 def write_markdown(path, failures):
     lines = [HEADER]
     lines.append(f"Generated {date.today().isoformat()} by "
-                 f"`validationData/run_validation_report.py`.\n")
+                 f"`validationData/run_validation_report.py` with {provenance()}\n")
 
     n_scored = sum(1 for r in ROWS if r["status"])
     n_pass = sum(1 for r in ROWS if r["status"] == "PASS")

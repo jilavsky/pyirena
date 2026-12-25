@@ -20,6 +20,7 @@ from pyirena.core.fractals import (
     FractalParams,
     GrowthConfig,
 )
+from pyirena.io._group_swap import replacing_group
 from pyirena.io.h5open import open_h5
 
 _ROOT_GROUP = "entry/fractals_results"
@@ -83,63 +84,60 @@ def save_fractal_aggregate(
 
         idx = group_index if group_index is not None else _next_aggregate_index(parent)
         gpath = f"{_ROOT_GROUP}/aggregate_{idx}"
-        if gpath in f:
-            del f[gpath]
+        with replacing_group(f, gpath) as g:
+            g.attrs["NX_class"] = "NXprocess"
+            g.attrs["analysis_type"] = "Mass Fractal Aggregate"
+            g.attrs["program"] = "pyirena"
+            g.attrs["timestamp"] = timestamp
+            g.attrs["uuid"] = agg.uuid
+            g.attrs["label"] = agg.label or ""
 
-        g = f.create_group(gpath)
-        g.attrs["NX_class"] = "NXprocess"
-        g.attrs["analysis_type"] = "Mass Fractal Aggregate"
-        g.attrs["program"] = "pyirena"
-        g.attrs["timestamp"] = timestamp
-        g.attrs["uuid"] = agg.uuid
-        g.attrs["label"] = agg.label or ""
+            # Aggregate geometry
+            g.create_dataset("positions", data=agg.positions.astype(np.int32),
+                             compression="gzip", compression_opts=4)
+            g.create_dataset("neighbor_list", data=agg.neighbor_list.astype(np.int32),
+                             compression="gzip", compression_opts=4)
+            g.create_dataset("neighbor_count", data=agg.neighbor_count.astype(np.uint8),
+                             compression="gzip", compression_opts=4)
+            g.create_dataset("attempt_value", data=int(agg.attempt_value))
 
-        # Aggregate geometry
-        g.create_dataset("positions", data=agg.positions.astype(np.int32),
-                         compression="gzip", compression_opts=4)
-        g.create_dataset("neighbor_list", data=agg.neighbor_list.astype(np.int32),
-                         compression="gzip", compression_opts=4)
-        g.create_dataset("neighbor_count", data=agg.neighbor_count.astype(np.uint8),
-                         compression="gzip", compression_opts=4)
-        g.create_dataset("attempt_value", data=int(agg.attempt_value))
+            # Computed parameters (scalar datasets, browsable in HDF5 viewers)
+            params_g = g.create_group("parameters")
+            for name, value in (
+                ("Z", agg.params.z),
+                ("dmin", agg.params.dmin),
+                ("c", agg.params.c),
+                ("df", agg.params.df),
+                ("R_dimensionless", agg.params.R_dimensionless),
+                ("p", agg.params.p),
+                ("s", agg.params.s),
+                ("RgPrimary", agg.params.rg_primary),
+                ("RgAggregate", agg.params.rg_aggregate),
+                ("PrimaryDiameter", agg.params.primary_diameter),
+                ("TrueStickingProbability", agg.params.true_sticking_prob),
+                ("NumEndpoints", agg.params.num_endpoints),
+                ("NumPathsUsed", agg.params.num_paths_used),
+            ):
+                params_g.create_dataset(name, data=float(value) if not isinstance(value, int) else int(value))
 
-        # Computed parameters (scalar datasets, browsable in HDF5 viewers)
-        params_g = g.create_group("parameters")
-        for name, value in (
-            ("Z", agg.params.z),
-            ("dmin", agg.params.dmin),
-            ("c", agg.params.c),
-            ("df", agg.params.df),
-            ("R_dimensionless", agg.params.R_dimensionless),
-            ("p", agg.params.p),
-            ("s", agg.params.s),
-            ("RgPrimary", agg.params.rg_primary),
-            ("RgAggregate", agg.params.rg_aggregate),
-            ("PrimaryDiameter", agg.params.primary_diameter),
-            ("TrueStickingProbability", agg.params.true_sticking_prob),
-            ("NumEndpoints", agg.params.num_endpoints),
-            ("NumPathsUsed", agg.params.num_paths_used),
-        ):
-            params_g.create_dataset(name, data=float(value) if not isinstance(value, int) else int(value))
+            # Input parameters
+            ip_g = g.create_group("input_params")
+            ip_g.create_dataset("StickingProbability", data=float(agg.config.sticking_prob))
+            ip_g.create_dataset("NumberOfTestPaths", data=int(agg.config.num_test_paths))
+            ip_g.create_dataset("AllowedNearDistance", data=int(agg.config.allowed_near_dist))
+            ip_g.attrs["MultiParticleAttraction"] = str(agg.config.attraction)
+            ip_g.create_dataset("Seed", data=int(agg.config.seed))
 
-        # Input parameters
-        ip_g = g.create_group("input_params")
-        ip_g.create_dataset("StickingProbability", data=float(agg.config.sticking_prob))
-        ip_g.create_dataset("NumberOfTestPaths", data=int(agg.config.num_test_paths))
-        ip_g.create_dataset("AllowedNearDistance", data=int(agg.config.allowed_near_dist))
-        ip_g.attrs["MultiParticleAttraction"] = str(agg.config.attraction)
-        ip_g.create_dataset("Seed", data=int(agg.config.seed))
-
-        # Optional intensity arrays
-        if agg.q is not None and (agg.i_unified is not None or agg.i_montecarlo is not None):
-            i_g = g.create_group("intensity")
-            i_g.create_dataset("Q", data=np.asarray(agg.q, dtype=np.float64))
-            if agg.i_unified is not None:
-                i_g.create_dataset("I_unified",
-                                    data=np.asarray(agg.i_unified, dtype=np.float64))
-            if agg.i_montecarlo is not None:
-                i_g.create_dataset("I_montecarlo",
-                                    data=np.asarray(agg.i_montecarlo, dtype=np.float64))
+            # Optional intensity arrays
+            if agg.q is not None and (agg.i_unified is not None or agg.i_montecarlo is not None):
+                i_g = g.create_group("intensity")
+                i_g.create_dataset("Q", data=np.asarray(agg.q, dtype=np.float64))
+                if agg.i_unified is not None:
+                    i_g.create_dataset("I_unified",
+                                        data=np.asarray(agg.i_unified, dtype=np.float64))
+                if agg.i_montecarlo is not None:
+                    i_g.create_dataset("I_montecarlo",
+                                        data=np.asarray(agg.i_montecarlo, dtype=np.float64))
 
     return gpath
 

@@ -59,6 +59,7 @@ from pyirena.gui._qt import (
     QWidget,
 )
 from pyirena.gui.data_loading import DataFileLoaderRow
+from pyirena.gui.fit_stamp import FitStampMixin
 from pyirena.gui.fit_worker import FitJobRunner
 from pyirena.gui.plot_export import attach_plot_export
 from pyirena.gui.q_range_ui import QRangeFields
@@ -584,10 +585,13 @@ def _grid_header(grid: QGridLayout) -> None:
 # The panel
 # ===========================================================================
 
-class CarbonFitPanel(SeriesHostMixin, QWidget):
+class CarbonFitPanel(SeriesHostMixin, FitStampMixin, QWidget):
     # Series drawer (gui/series/): "Fit" without Monte Carlo.
     _series_tool_key = "carbon_fit"
     _series_fit_method = "_on_fit"
+    # Display switches and the MC run count are not fit inputs (#27).
+    _FIT_STAMP_IGNORE = ("active_tab", "auto_update", "last_folder", "show_components",
+                         "waxs_zoom_visible", "schema_version", "model.n_mc_runs")
     _series_store_method = "_on_save_to_file"
     _series_result_attr = "fit_result"
 
@@ -629,6 +633,9 @@ class CarbonFitPanel(SeriesHostMixin, QWidget):
             self.tabs, self.graph_btn, self.fit_btn, self.mc_btn, self.save_btn,
             self.load_setup_btn, self.import_btn, self.revert_btn, self.reset_btn,
         ])
+        # Open / drag-and-drop stay off while a job runs, and a job that
+        # finishes after new data arrived is dropped (review #26).
+        self._jobs.add_lock(self.data_loader)
         self.load_state()
         self._refresh_all()
 
@@ -1545,6 +1552,12 @@ class CarbonFitPanel(SeriesHostMixin, QWidget):
             label: Legend label.
             filepath: HDF5 file results will be written back into.
         """
+        # New data: a fit or MC still running on the previous data must not
+        # land here (review #26).
+        jobs = getattr(self, '_jobs', None)
+        if jobs is not None:
+            jobs.invalidate()
+        self._fit_stamp = None   # no fit belongs to the new data (#27)
         q = np.asarray(q, dtype=float)
         I = np.asarray(I, dtype=float)
         dI = np.asarray(dI, dtype=float) if dI is not None else None
@@ -1699,10 +1712,14 @@ class CarbonFitPanel(SeriesHostMixin, QWidget):
         # model's own Q range still selects the fitted points.
         from pyirena.core.fit_data import prepare_fit_arrays
         from pyirena.state.state_manager import text_import_settings
+        fraction = text_import_settings(self.state_manager)["error_fraction"]
         prep = prepare_fit_arrays(
             self.data['Q'], self.data['Intensity'], self.data.get('Error'),
-            text_import_settings(self.state_manager)["error_fraction"])
+            fraction)
         q, I, err = prep.q, prep.intensity, prep.error
+        # Monte-Carlo noise for data without uncertainties: the user's stated
+        # generated fraction, never the fit weights (issue #38).
+        mc_noise = np.abs(I) * float(fraction) if err is None else None
         no_limits = self.no_limits_check.isChecked()
 
         def job(progress_cb, cancel_cb):
@@ -1720,7 +1737,8 @@ class CarbonFitPanel(SeriesHostMixin, QWidget):
                     progress_cb(int(iteration), float(chi2))
 
             try:
-                return model.fit(q, I, err, progress=progress, no_limits=no_limits)
+                return model.fit(q, I, err, progress=progress, no_limits=no_limits,
+                                 mc_noise_sigma=mc_noise)
             finally:
                 model.n_mc_runs = 0
 
@@ -1767,6 +1785,9 @@ class CarbonFitPanel(SeriesHostMixin, QWidget):
             status += '  ⚠ ' + result.warnings[0].split(' — ')[0]
         self._set_status(status)
         self._update_fit_summary()
+        # Remember the setup this fit belongs to; Store refuses after any
+        # change to it (review #27).
+        self._stamp_fit()
 
     # ── Readouts ────────────────────────────────────────────────────────────
 
@@ -2086,6 +2107,20 @@ class CarbonFitPanel(SeriesHostMixin, QWidget):
             QMessageBox.information(self, 'Carbon model',
                                     'No HDF5 file is associated with this data.')
             return False
+        if self._store_blocked_by_edits():
+            return False
+        if not self.fit_result.success:
+            # A non-converged fit stays on screen for inspection; writing it
+            # replaces the file's last accepted result, so ask first.
+            answer = QMessageBox.question(
+                self, 'Carbon model',
+                'This fit did not converge.\n\nStore it anyway? It replaces '
+                'any Carbon result already stored in the file.',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                self._set_status('Not stored: the fit did not converge.')
+                return False
         try:
             from pyirena.io.nxcansas_carbon_fit import save_carbon_fit_results
             save_carbon_fit_results(Path(path), self.fit_result, self.model,

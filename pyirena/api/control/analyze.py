@@ -177,6 +177,13 @@ def analyze(
                                    s.q, s.intensity,
                                    s.q[mask], s.intensity[mask]))
 
+        # WAXS: a config with no usable peaks and a peak_find block has its
+        # peaks found in the fitted range — the same shared step batch runs
+        # (core.fit_runner.prepare_waxs_peaks). analyze ignored the block and
+        # stopped with "No peaks to fit".
+        if setup.tool == "waxs_peakfit":
+            notes.extend(_find_waxs_peaks(s, setup))
+
         fit_result = _run_fit(setup, session_id, n_mc_runs, notes)
         if isinstance(fit_result, dict) and "error" in fit_result:
             return fit_result
@@ -249,6 +256,27 @@ def _apply_q_range(session, setup, notes: list):
     return lo, hi
 
 
+def _find_waxs_peaks(session, setup) -> list:
+    """Replay the config's WAXS ``peak_find`` block on the session's fit range.
+
+    Uses the arrays :func:`pyirena.core.fit_runner.run_waxs` will fit (the
+    shared point rule inside the fit Q range), so the peaks found here are
+    the ones batch finds for the same curve and config.
+    """
+    section = setup.section if isinstance(setup.section, dict) else {}
+    peak_find = section.get("peak_find") or None
+    if not peak_find:
+        return []
+    from pyirena.core.fit_data import prepare_fit_arrays, q_range_mask
+    from pyirena.core.fit_runner import prepare_waxs_peaks
+
+    data = prepare_fit_arrays(
+        session.q, session.intensity, session.error,
+        getattr(session, "error_fraction", 0.05),
+        base_mask=q_range_mask(session.q, session.fit_q_min, session.fit_q_max))
+    return prepare_waxs_peaks(session.model, data.q, data.intensity, peak_find)
+
+
 def _run_fit(setup, session_id: str, n_mc_runs: int = 0, notes: Optional[list] = None):
     """Call the tool's own run_* function, passing what the config asks for.
 
@@ -266,10 +294,13 @@ def _run_fit(setup, session_id: str, n_mc_runs: int = 0, notes: Optional[list] =
     Pass ``no_limits`` in the config for the other case — a bound you want
     ignored for this fit rather than followed.
     """
+    import inspect
+
     from pyirena.api import control as ctrl
 
     name, arg_map = _RUNNERS[setup.tool]
     runner = getattr(ctrl, name)
+    accepted = inspect.signature(runner).parameters
     section = setup.section if isinstance(setup.section, dict) else {}
     kwargs = {}
     for arg, config_key in arg_map.items():
@@ -280,20 +311,31 @@ def _run_fit(setup, session_id: str, n_mc_runs: int = 0, notes: Optional[list] =
             # would overwrite that with 'auto' and change the answer. Only
             # the model's own value is a fallback — never an invented one.
             value = getattr(setup.model, arg, None) if arg == "weighting" else None
-        if value is not None:
-            kwargs[arg] = value
+        if value is None:
+            continue
+        if arg not in accepted:
+            # Said, not swallowed: a setting this version cannot apply.
+            if notes is not None:
+                notes.append(f"Config setting '{config_key}' ignored: "
+                             f"{name}() does not take it.")
+            continue
+        kwargs[arg] = value
     if n_mc_runs:
-        import inspect
-
-        if "n_mc_runs" in inspect.signature(runner).parameters:
+        if "n_mc_runs" in accepted:
             kwargs["n_mc_runs"] = int(n_mc_runs)
         elif notes is not None:
             notes.append(
                 f"n_mc_runs ignored: {setup.tool} reports covariance "
                 "uncertainties from every fit, not Monte-Carlo ones.")
+    # No rerun with defaults: a blanket ``except TypeError`` used to repeat
+    # the fit with the runner's defaults — silently dropping the config's
+    # weighting, limits and pre-search — whenever *anything* inside the fit
+    # raised TypeError. An exception is now reported as what it is.
     try:
         return runner(session_id, **kwargs)
-    except TypeError:
-        # A config naming an argument this version does not take should not
-        # be fatal — run the fit with the defaults and say so.
-        return runner(session_id)
+    except Exception as exc:
+        return make_error(
+            f"{name}() raised {type(exc).__name__}: {exc}",
+            suggestion="Check the configuration values; the fit was not retried.",
+            code="FIT_EXCEPTION",
+        )
