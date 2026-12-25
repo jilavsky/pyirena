@@ -31,6 +31,8 @@ __all__ = [
     "extensions_for",
     "files_in_folder",
     "files_with_extensions",
+    "TEXT_EXTENSIONS",
+    "is_text_data_file",
 ]
 
 #: Dropdown entries, in display order.
@@ -51,6 +53,21 @@ FILE_TYPE_EXTS: Dict[str, Tuple[str, ...]] = {
 }
 
 DEFAULT_FILE_TYPE = FILE_TYPES[0]
+
+#: Extensions read as text columns (converted to an NXcanSAS sibling first).
+#: Batch, the GUI and the API must agree on this list: a ``.csv`` the GUI
+#: opens used to be handed to the HDF5 reader by batch and rejected.
+TEXT_EXTENSIONS: Tuple[str, ...] = FILE_TYPE_EXTS["Text (.dat/.txt/.csv)"]
+
+
+def is_text_data_file(path) -> bool:
+    """True when *path* is a text data file (by extension, case-insensitive).
+
+    Everything else is handed to the HDF5 reader, which decides for itself
+    whether the file is NXcanSAS — so ``.nxs`` or ``.nx`` files open even
+    though they are not in the browser's dropdown list.
+    """
+    return Path(str(path)).suffix.lower() in TEXT_EXTENSIONS
 
 
 def extensions_for(file_type: str) -> Tuple[str, ...]:

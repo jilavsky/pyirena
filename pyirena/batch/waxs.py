@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-from pyirena.batch._common import _load_config
+from pyirena.batch._common import _load_config, _load_data, _result_file
 
 
 def fit_waxs_peaks_from_config(
@@ -89,7 +89,7 @@ def fit_waxs_peaks_from_config(
     # writes, and the envelope's fit_q_range, as analyze() reads them.
     from pyirena.core.tool_config import ConfigError, build_setup, unwrap_config
     try:
-        _, wp_cfg, _ = unwrap_config(config, 'waxs_peakfit')
+        _, wp_cfg, _ = unwrap_config(config, 'waxs_peakfit', allow_bare=False)
         setup = build_setup(config, 'waxs_peakfit')
     except ConfigError as exc:
         msg = f"'{config_file.name}': {exc}"
@@ -147,7 +147,7 @@ def fit_waxs_peaks(
     Parameters
     ----------
     data_file : str or Path
-        Path to a text (.dat/.txt) or NXcanSAS HDF5 (.h5/.hdf5) file.
+        Path to a text (.dat/.txt/.csv) or NXcanSAS HDF5 file.
     config : dict
         waxs_peakfit state dict.  Must contain at least ``'bg_shape'`` and
         ``'peaks'`` (list of peak param dicts from
@@ -157,8 +157,10 @@ def fit_waxs_peaks(
     q_min, q_max : float or None
         Restrict fitting to this Q range (Å⁻¹).  None = use all data.
     save_to_nexus : bool
-        When True and *data_file* is an HDF5 file, save results back into
-        ``entry/waxs_peakfit_results``.
+        When True, save results into ``entry/waxs_peakfit_results`` of the
+        file the data were read from (the NXcanSAS sibling for text input).
+        The file is returned as ``result['output_file']`` (None when nothing
+        was written).
     verbose : bool
         Print progress messages.
 
@@ -171,29 +173,22 @@ def fit_waxs_peaks(
     from pyirena.core.waxs_peakfit import (
         WAXSPeakFitModel,
     )
-    from pyirena.io.hdf5 import readGenericNXcanSAS
-
     data_file = Path(data_file)
     if verbose:
         log.info(f"[pyirena.batch.fit_waxs_peaks] {data_file.name}")
 
     # ── Load data ────────────────────────────────────────────────────────────
+    # The shared batch loader: the one text-extension list (.csv included),
+    # and the path of the file actually read, which is where results go.
     try:
-        ext = data_file.suffix.lower()
-        if ext in ('.txt', '.dat'):
-            from pyirena.io.text_import import ensure_nxcansas_sibling
-            from pyirena.state.state_manager import text_import_settings
-            h5_file = ensure_nxcansas_sibling(data_file, **text_import_settings())
-            data = readGenericNXcanSAS(str(h5_file.parent), h5_file.name)
-        else:
-            data = readGenericNXcanSAS(str(data_file.parent), data_file.name)
-        if data is None:
-            if verbose:
-                log.error(f"  [fit_waxs_peaks] Could not load data from {data_file.name}")
-            return None
+        data = _load_data(data_file)
     except Exception as exc:
         if verbose:
             log.error(f"  [fit_waxs_peaks] Load error: {exc}")
+        return None
+    if data is None:
+        if verbose:
+            log.error(f"  [fit_waxs_peaks] Could not load data from {data_file.name}")
         return None
 
     q   = np.asarray(data['Q'],        float)
@@ -234,26 +229,30 @@ def fit_waxs_peaks(
               f"reduced-χ² = {result.get('reduced_chi2', float('nan')):.4g}")
 
     # ── Save to HDF5 ──────────────────────────────────────────────────────────
-    is_h5 = data_file.suffix.lower() in ('.h5', '.hdf5', '.hdf')
-    if save_to_nexus and is_h5 and not result.get('success'):
+    # Into the file the data came from — the NXcanSAS sibling for text input.
+    # The gate used to test the caller's extension, so a .dat file reported
+    # success and nothing was written.
+    result['output_file'] = None
+    out_path = _result_file(data)
+    if save_to_nexus and not result.get('success'):
         # Keep the file's last accepted result; the failed attempt is still
         # returned for inspection.
-        log.warning(f"  [fit_waxs_peaks] fit failed; nothing written to {data_file.name}.")
-    elif save_to_nexus and is_h5:
+        log.warning(f"  [fit_waxs_peaks] fit failed; nothing written to {out_path.name}.")
+    elif save_to_nexus:
         try:
             from pyirena.io.nxcansas_waxs_peakfit import save_waxs_peakfit_results
             save_waxs_peakfit_results(
-                data_file, result, q_,
+                out_path, result, q_,
                 intensity_data=I_,
                 intensity_error=dI_ if dI_ is not None else None,
                 q_min=float(q_.min()),
                 q_max=float(q_.max()),
                 setup_state=setup_state,
             )
+            result['output_file'] = out_path
             if verbose:
-                log.info(f"  [fit_waxs_peaks] Saved to {data_file.name}.")
+                log.info(f"  [fit_waxs_peaks] Saved to {out_path.name}.")
         except Exception as exc:
-            if verbose:
-                log.error(f"  [fit_waxs_peaks] Save error: {exc}")
+            log.error(f"  [fit_waxs_peaks] Save error ({out_path.name}): {exc}")
 
     return result
