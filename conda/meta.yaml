@@ -1,5 +1,6 @@
 {% set name = "pyirena" %}
 {% set version = "1.4.0" %}
+{% set sha256 = "e2ae5981694dc016c6cc4e192675b125548e3481e940b75eccfb5d70c3d95cca" %}
 
 package:
   name: {{ name|lower }}
