@@ -254,7 +254,9 @@ class ExtractedFile:
     status:
         ``"ok"`` | ``"skipped"`` | ``"error"``.
     message:
-        Human-readable explanation (reason for skip / error text / "").
+        Human-readable explanation: reason for a skip, error text, or for a
+        written file what cleaning did (dropped points, generated
+        uncertainties); "" when nothing needed saying.
     """
     source_path: str
     output_path: Path | None
@@ -769,6 +771,29 @@ def _pick_waves(folder: dict, technique: str,
     smeared USAXS) picker matched; the caller must then record the slit
     length.
     """
+    hit = _pick_waves_named(folder, technique, pickers_table, folder_name)
+    return None if hit is None else hit[1]
+
+
+def _pick_waves_named(folder: dict, technique: str,
+                      pickers_table: dict | None = None,
+                      folder_name: str | None = None,
+                      exclude: frozenset | set = frozenset(),
+                      require_error: bool = True,
+                      ) -> tuple[tuple[str, str], tuple] | None:
+    """Like :func:`_pick_waves`, and also say which waves were used.
+
+    Returns ``((q_name, i_name), (Q, I, err, dq, note, slit_smeared))``
+    with the names lower-cased, or None.
+
+    Args:
+        exclude: ``(q_name, i_name)`` pairs (lower case) already imported
+            from this folder; pickers that would read them again are
+            skipped. This keeps one Q/I pair from being written once per
+            candidate technique.
+        require_error: When False, a picker whose error wave is missing
+            still matches and ``err`` is None (the caller generates σ).
+    """
     if pickers_table is None:
         pickers_table = WAVE_PICKERS
     pickers = pickers_table.get(technique, [])
@@ -790,23 +815,29 @@ def _pick_waves(folder: dict, technique: str,
         # dQ entry may list alternatives, e.g. ("dQ_<folder>", "w_<folder>").
         dq_raws = dq_name_raw if isinstance(dq_name_raw, tuple) else (dq_name_raw,)
         dq_name = next((n for n in map(_resolve, dq_raws) if n is not None), None)
-        if q_name is None or i_name is None or e_name is None:
+        if q_name is None or i_name is None:
+            continue
+        if e_name is None and require_error:
+            continue
+        names = (q_name.lower(), i_name.lower())
+        if names in exclude:
             continue
         q_rec = folder[q_name]
         i_rec = folder[i_name]
-        e_rec = folder[e_name]
+        e_rec = folder[e_name] if e_name is not None else None
         if any(isinstance(r, dict) for r in (q_rec, i_rec, e_rec)):
             continue   # one of them is a sub-folder, not a wave
         q = _wave_array(q_rec)
         intensity = _wave_array(i_rec)
-        err = _wave_array(e_rec)
-        if q is None or intensity is None or err is None:
+        err = _wave_array(e_rec) if e_rec is not None else None
+        if q is None or intensity is None or (e_rec is not None and err is None):
             continue
         # Trim to common length defensively (real files match, but be safe)
-        n = min(len(q), len(intensity), len(err))
+        n = min(len(q), len(intensity), len(err) if err is not None else len(q))
         if n < 2:
             continue
-        q, intensity, err = q[:n], intensity[:n], err[:n]
+        q, intensity = q[:n], intensity[:n]
+        err = err[:n] if err is not None else None
 
         dq: np.ndarray | None = None
         if dq_name and not isinstance(folder[dq_name], dict):
@@ -817,8 +848,76 @@ def _pick_waves(folder: dict, technique: str,
         # Wave note comes from the intensity wave (richest metadata).
         note = _wave_note(i_rec)
         slit_smeared = q_name_raw.upper().startswith("SMR_")
-        return q, intensity, err, dq, note, slit_smeared
+        return names, (q, intensity, err, dq, note, slit_smeared)
     return None
+
+
+#: A folder outside any technique root is tried with every technique's
+#: pickers. Generic wave names (Nika's Q_/R_/S_<folder>, pyIrena's
+#: q_/r_/s_, Igor's R_Qvec/R_Int/R_Error) are matched by more than one of
+#: them, and one curve must be written once. They are offered to the
+#: techniques in this order, so a generic curve goes to SAXS, the neutral
+#: choice ("Imported" and "SAS" folders also map to SAXS); USAXS still
+#: gets its own DSM_*/SMR_* waves, which no other technique reads.
+_GENERIC_OWNER_ORDER = ("SAXS", "WAXS", "USAXS")
+
+
+def _clean_igor_curve(q, intensity, err, dq, error_fraction: float):
+    """Drop points nothing can use and repair uncertainties, for Igor import.
+
+    The rule is the one every fit applies (:mod:`pyirena.core.fit_data`)
+    and the part of text import's cleaning that agrees with it: points with
+    non-finite Q or I, or Q <= 0, are dropped; σ that is missing,
+    non-finite or <= 0 becomes ``|I| × error_fraction`` (the Data
+    Selector's "Generated uncertainty fraction"); a point whose σ is still
+    not positive (I = 0) is dropped. Points with I <= 0 are **kept**:
+    Igor folders commonly hold background-subtracted data, where negative
+    intensities at high Q are real and dropping them biases the fit.
+
+    Returns:
+        tuple: ``(q, intensity, err, dq, report)`` where *report* counts
+        ``n_dropped``, ``n_sigma_generated`` (all points when *err* was
+        None) and ``n_nonpositive_kept``.
+    """
+    q = np.asarray(q, dtype=float)
+    intensity = np.asarray(intensity, dtype=float)
+    keep = np.isfinite(q) & (q > 0) & np.isfinite(intensity)
+    if err is None:
+        e = np.abs(intensity) * float(error_fraction)
+        n_generated = int(np.sum(keep))
+    else:
+        e = np.array(err, dtype=float)
+        bad = ~np.isfinite(e) | (e <= 0)
+        e[bad] = np.abs(intensity[bad]) * float(error_fraction)
+        n_generated = int(np.sum(bad & keep))
+    still_bad = ~np.isfinite(e) | (e <= 0)
+    n_generated -= int(np.sum(still_bad & keep))
+    keep &= ~still_bad
+    report = {
+        "n_dropped": int(len(q) - np.sum(keep)),
+        "n_sigma_generated": n_generated,
+        "n_nonpositive_kept": int(np.sum(keep & (intensity <= 0))),
+    }
+    dq_out = None
+    if dq is not None:
+        dq_out = np.asarray(dq, dtype=float)[keep]
+    return q[keep], intensity[keep], e[keep], dq_out, report
+
+
+def _cleaning_note(report: dict, error_fraction: float, had_error_wave: bool) -> str:
+    """Human-readable record of :func:`_clean_igor_curve`, for the file."""
+    parts = []
+    if not had_error_wave:
+        parts.append(f"No error wave in the Igor folder; uncertainties generated "
+                     f"as |I| x {error_fraction:g}")
+    elif report["n_sigma_generated"]:
+        parts.append(f"Uncertainties <= 0 or non-finite replaced by |I| x "
+                     f"{error_fraction:g}: {report['n_sigma_generated']}")
+    if report["n_dropped"]:
+        parts.append(f"Points dropped (non-finite Q/I, Q <= 0, or I = 0 with no "
+                     f"usable uncertainty): {report['n_dropped']}")
+    # I <= 0 points are kept unchanged, so they need no note.
+    return "; ".join(parts)
 
 
 def _walk_tree(node: dict, parent_technique: str | None, rel_path: tuple[str, ...]
@@ -984,7 +1083,7 @@ def _h5xp_collect_into(group: "h5py.Group", out: dict) -> None:
 # ---------------------------------------------------------------------------
 
 def _append_usaxs_smr_twin(out_path: Path, sample_name: str, folder: dict,
-                           igor_path: str) -> None:
+                           igor_path: str, error_fraction: float = 0.05) -> None:
     """Add the slit-smeared ``<sample>_SMR`` twin to a desmeared USAXS file.
 
     Mirrors Matilda: when the Igor folder holds both DSM_* and SMR_* waves,
@@ -1001,6 +1100,9 @@ def _append_usaxs_smr_twin(out_path: Path, sample_name: str, folder: dict,
         logger.warning("%s: SMR data present but no SlitLength in its wave note; "
                        "slit-smeared copy not written", igor_path)
         return
+    q, intensity, err, dqw, _ = _clean_igor_curve(q, intensity, err, dqw, error_fraction)
+    if len(q) < 2:
+        return
     append_smr_entry(out_path, sample_name, q, intensity, err, slit_length, dqw=dqw)
 
 
@@ -1012,6 +1114,7 @@ def _extract_filesystem_to_nexus(
     overwrite: bool,
     pickers_table: dict,
     n_unparseable_records: int = 0,
+    error_fraction: float = 0.05,
 ) -> ExtractionResult:
     """Walk an already-loaded *filesystem* dict and write per-sample NeXus
     files. Shared by both :func:`extract_pxp_to_nexus` and
@@ -1037,14 +1140,33 @@ def _extract_filesystem_to_nexus(
             len(rel_path) > 0 and _classify_folder(rel_path[0]) is not None
         )
 
+        # Decide which technique imports which waves before filtering by
+        # *keep_techniques*, so a generic curve lands in the same place
+        # whatever the filter. A Q/I pair is claimed once; a folder outside
+        # a technique root offers generic names to SAXS first.
+        if len(candidate_techniques) > 1:
+            order = [t for t in _GENERIC_OWNER_ORDER if t in candidate_techniques]
+            order += [t for t in candidate_techniques if t not in order]
+        else:
+            order = list(candidate_techniques)
+        claimed: set = set()
+        picks = []
+        for technique in order:
+            hit = _pick_waves_named(folder, technique, pickers_table=pickers_table,
+                                    folder_name=sample_folder_name, exclude=claimed)
+            if hit is None:
+                # A folder without an error wave: import it with generated
+                # uncertainties (recorded in the file) instead of skipping.
+                hit = _pick_waves_named(folder, technique, pickers_table=pickers_table,
+                                        folder_name=sample_folder_name, exclude=claimed,
+                                        require_error=False)
+            if hit is not None:
+                claimed.add(hit[0])
+                picks.append((technique, hit[1]))
+
         any_matched = False
-        for technique in candidate_techniques:
+        for technique, picked in picks:
             if keep_techniques and technique.upper() not in keep_techniques:
-                continue
-            picked = _pick_waves(folder, technique,
-                                  pickers_table=pickers_table,
-                                  folder_name=sample_folder_name)
-            if picked is None:
                 continue
             any_matched = True
 
@@ -1054,7 +1176,6 @@ def _extract_filesystem_to_nexus(
             if slit_smeared and slit_length is None:
                 # Never write slit-smeared data without dQl: readers would
                 # treat it as pinhole data and every fit would be wrong.
-                any_matched = True
                 result.files.append(ExtractedFile(
                     source_path=igor_path,
                     output_path=None,
@@ -1065,6 +1186,26 @@ def _extract_filesystem_to_nexus(
                             "in the wave note; not imported",
                 ))
                 continue
+
+            had_error_wave = err is not None
+            q, intensity, err, dq, report = _clean_igor_curve(
+                q, intensity, err, dq, error_fraction)
+            note_text = _cleaning_note(report, error_fraction, had_error_wave)
+            if len(q) < 2:
+                result.files.append(ExtractedFile(
+                    source_path=igor_path,
+                    output_path=None,
+                    technique=technique,
+                    n_points=len(q),
+                    status="skipped",
+                    message=f"fewer than 2 usable points after cleaning ({note_text})",
+                ))
+                continue
+            if note_text:
+                meta = dict(meta)
+                meta["source.conversion_notes"] = note_text
+                if not had_error_wave or report["n_sigma_generated"]:
+                    meta["source.error_fraction"] = str(error_fraction)
 
             # Output path layout:
             #   <root>/<technique>/<sub_components>/<sample_name>.h5
@@ -1105,7 +1246,7 @@ def _extract_filesystem_to_nexus(
                     append_dql(out_path, slit_length)
                 elif technique == "USAXS":
                     _append_usaxs_smr_twin(out_path, sample_name, folder,
-                                           igor_path)
+                                           igor_path, error_fraction)
             except Exception as exc:
                 result.files.append(ExtractedFile(
                     source_path=igor_path,
@@ -1124,11 +1265,13 @@ def _extract_filesystem_to_nexus(
                 technique=technique,
                 n_points=len(q),
                 status="ok",
+                message=note_text,
             ))
 
-        if not any_matched:
+        if not any_matched and not picks:
             # Folder had waves but none of the candidate techniques' wave
-            # triples matched. Only record skips for "leaf-ish" folders
+            # triples matched. (A curve left out by *keep_techniques* is not
+            # "unrecognised" and gets no row.) Only record skips for "leaf-ish" folders
             # (those that contain waves) to keep the summary readable
             # for deeply nested trees that don't carry data.
             has_any_wave = any(not isinstance(v, dict) for v in folder.values())
@@ -1160,6 +1303,7 @@ def extract_pxp_to_nexus(
     output_root: str | Path | None = None,
     techniques: Sequence[str] | None = None,
     overwrite: bool = False,
+    error_fraction: float = 0.05,
 ) -> ExtractionResult:
     """Extract reduced 1-D SAS data from a packed Igor experiment into NeXus files.
 
@@ -1180,6 +1324,10 @@ def extract_pxp_to_nexus(
         If ``True``, existing files in the destination are overwritten.
         If ``False`` (default), an unused suffix (``_2``, ``_3``, …) is
         appended to keep both copies.
+    error_fraction:
+        Fraction of |I| used as the uncertainty where a folder has no error
+        wave, or an uncertainty is <= 0 or non-finite — the Data Selector's
+        "Generated uncertainty fraction", as for text import (default 0.05).
 
     Returns
     -------
@@ -1190,11 +1338,18 @@ def extract_pxp_to_nexus(
 
     Notes
     -----
-    The extractor is intentionally conservative: it only writes a NeXus
-    file when it finds the full Q/I/error triple defined in
-    :data:`WAVE_PICKERS` for the relevant technique. Sample folders that
-    hold only raw detector counts (typical for "blank" measurements)
-    silently appear in the result as ``status="skipped"``.
+    A NeXus file is written when a folder holds a Q/I pair named in
+    :data:`WAVE_PICKERS` for the relevant technique. Without the matching
+    error wave the uncertainties are generated as ``|I| × error_fraction``
+    and the file and the summary row say so. Points with non-finite Q or I,
+    or Q <= 0, are dropped; I <= 0 is kept (background-subtracted data).
+    See :func:`_clean_igor_curve`. Sample folders that hold only raw
+    detector counts (typical for "blank" measurements) appear in the
+    result as ``status="skipped"``.
+
+    A folder outside a technique root is tried with every technique, but
+    each Q/I pair is written once: generic names (Q_/R_/S_, R_Qvec) go to
+    SAXS, DSM_*/SMR_* to USAXS (:data:`_GENERIC_OWNER_ORDER`).
 
     The Igor folder hierarchy is **mirrored** in the output:
     ``root:SAXS:in_situ_run_42:step_03:Sa1`` becomes
@@ -1229,6 +1384,7 @@ def extract_pxp_to_nexus(
         overwrite=overwrite,
         pickers_table=WAVE_PICKERS,
         n_unparseable_records=n_skipped_records,
+        error_fraction=error_fraction,
     )
 
 
@@ -1237,6 +1393,7 @@ def extract_h5xp_to_nexus(
     output_root: str | Path | None = None,
     techniques: Sequence[str] | None = None,
     overwrite: bool = False,
+    error_fraction: float = 0.05,
 ) -> ExtractionResult:
     """Extract reduced 1-D SAS data from an Igor h5xp packed experiment
     into per-sample NeXus files.
@@ -1252,7 +1409,7 @@ def extract_h5xp_to_nexus(
     ----------
     h5xp_path:
         Path to the input ``.h5xp`` file.
-    output_root, techniques, overwrite:
+    output_root, techniques, overwrite, error_fraction:
         See :func:`extract_pxp_to_nexus`.
 
     Returns
@@ -1300,6 +1457,7 @@ def extract_h5xp_to_nexus(
         keep_techniques=keep_techniques,
         overwrite=overwrite,
         pickers_table=WAVE_PICKERS_H5XP,
+        error_fraction=error_fraction,
     )
 
 
@@ -1308,6 +1466,7 @@ def extract_igor_experiment(
     output_root: str | Path | None = None,
     techniques: Sequence[str] | None = None,
     overwrite: bool = False,
+    error_fraction: float = 0.05,
 ) -> ExtractionResult:
     """Auto-dispatch to :func:`extract_pxp_to_nexus` or
     :func:`extract_h5xp_to_nexus` based on the file extension.
@@ -1322,9 +1481,11 @@ def extract_igor_experiment(
     p = Path(path)
     ext = p.suffix.lower()
     if ext in (".pxp", ".pxt"):
-        return extract_pxp_to_nexus(p, output_root, techniques, overwrite)
+        return extract_pxp_to_nexus(p, output_root, techniques, overwrite,
+                                    error_fraction)
     if ext in (".h5xp", ".hxp"):
-        return extract_h5xp_to_nexus(p, output_root, techniques, overwrite)
+        return extract_h5xp_to_nexus(p, output_root, techniques, overwrite,
+                                     error_fraction)
     # .h5 fallback: peek at the structure
     if ext in (".h5", ".hdf5"):
         try:
@@ -1332,7 +1493,8 @@ def extract_igor_experiment(
             from pyirena.io.h5open import open_h5
             with open_h5(p, "r") as f:
                 if "Packed Data" in f:
-                    return extract_h5xp_to_nexus(p, output_root, techniques, overwrite)
+                    return extract_h5xp_to_nexus(p, output_root, techniques, overwrite,
+                                     error_fraction)
         except Exception:
             logger.debug("Could not open %s as h5xp", p, exc_info=True)
     raise ValueError(

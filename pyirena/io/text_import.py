@@ -18,6 +18,8 @@ Cleaning rules (silent, logged, recorded in the HDF5)
 - Surviving points with E ≤ 0 or non-finite E have their uncertainty
   replaced by  E = I × error_fraction  (default 5 %).
 - dQ is truncated in parallel when present.
+- Rows are put in increasing Q (by ``readTextFile``); rows at the same Q are
+  kept and counted — the fits merge them with the shared point rule.
 
 The cleaning report (counts per rule) is written into the HDF5 file under
 ``entry/notes/`` so provenance is never lost.
@@ -305,6 +307,19 @@ def ensure_nxcansas_sibling(
         f"Removed (I<=0 or non-finite I): {report['n_i_removed']}",
         f"Uncertainties synthesized (E=I*{error_fraction:.4f}): {report['n_e_synthesized']}",
     ]
+    # How the text was read (finding 43 of the 2026 review): skipped lines,
+    # reordering and repeated Q are recorded, never done silently.
+    if raw.get('layout'):
+        cleaning_lines.append(f"Columns: {raw['layout']}-separated")
+    if raw.get('n_header_lines'):
+        cleaning_lines.append(f"Header lines skipped: {raw['n_header_lines']}")
+    if raw.get('n_trailer_lines'):
+        cleaning_lines.append(f"Trailing text lines skipped: {raw['n_trailer_lines']}")
+    if raw.get('was_sorted'):
+        cleaning_lines.append("Rows sorted to increasing Q")
+    if raw.get('n_duplicate_q'):
+        cleaning_lines.append(
+            f"Rows repeating a Q value: {raw['n_duplicate_q']} (kept; fits merge them)")
     metadata = {
         'source.converted_from':    text_path.name,
         'source.conversion_notes':  '; '.join(cleaning_lines),

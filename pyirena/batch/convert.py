@@ -29,6 +29,7 @@ def igor_to_nexus(
     techniques: Optional[List[str]] = None,
     overwrite: bool = False,
     verbose: bool = False,
+    error_fraction: Optional[float] = None,
 ) -> Optional[Dict]:
     """Import an Igor Pro packed experiment (.pxp **or** .h5xp) and export
     its reduced data as per-sample NeXus files.
@@ -50,6 +51,10 @@ def igor_to_nexus(
         overwrite: If True, existing files in the destination are overwritten.
             If False (default), an unused suffix is appended.
         verbose: Print per-file summary to stdout.
+        error_fraction: Fraction of |I| used as the uncertainty for folders
+            without an error wave and for σ <= 0. ``None`` (default) uses the
+            Data Selector's "Generated uncertainty fraction", as text import
+            does.
 
     Returns:
         Dict with keys ``success`` (always True if the function returns),
@@ -76,12 +81,17 @@ def igor_to_nexus(
         log.error(f"[pyirena.batch.igor_to_nexus] File not found: {src_path}")
         return None
 
+    if error_fraction is None:
+        from pyirena.state.state_manager import text_import_settings
+        error_fraction = text_import_settings()["error_fraction"]
+
     try:
         res = extract_igor_experiment(
             path=src_path,
             output_root=output_folder,
             techniques=techniques,
             overwrite=overwrite,
+            error_fraction=error_fraction,
         )
     except ValueError as exc:
         # Unsupported extension — translate to None-return per the

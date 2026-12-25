@@ -95,13 +95,34 @@ def strip_nonpositive_intensities(
     return q, I, dI, dQ, n_removed
 
 
+#: Root attributes by which text import recognises its own conversion of a
+#: text file (``pyirena.io.text_import``: ``_PROVENANCE_ATTR`` and the three
+#: written beside it). A copy is not that conversion: left in place, the
+#: marker tells readers the merged or manipulated file was converted from the
+#: text file, and lets text import treat the copy as its own.
+TEXT_CONVERSION_ATTRS = (
+    'pyirena_converted_from',
+    'pyirena_q_unit',
+    'pyirena_error_fraction',
+    'pyirena_n_errors_synthesized',
+)
+
+
 def copy_and_strip_results(src: Path, dst: Path) -> None:
-    """Copy *src* to *dst* then delete known pyirena result groups."""
+    """Copy *src* to *dst*, then delete known pyirena result groups and the
+    text-conversion ownership attributes (:data:`TEXT_CONVERSION_ATTRS`).
+
+    The data's own history (the ``Converted from`` note under the entry) is
+    kept; only the markers that claim *dst* is the conversion are removed.
+    """
     shutil.copy2(src, dst)
     with open_h5(dst, 'a') as f:
         for grp_path in PYIRENA_RESULT_GROUPS:
             if grp_path in f:
                 del f[grp_path]
+        for attr in TEXT_CONVERSION_ATTRS:
+            if attr in f.attrs:
+                del f.attrs[attr]
 
 
 def primary_sasdata_path(f: h5py.File) -> Optional[str]:

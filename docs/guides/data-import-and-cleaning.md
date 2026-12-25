@@ -11,11 +11,10 @@ When you select a `.dat`, `.txt`, or `.csv` file in the Data Selector —
 whether to plot it, open it in a fitting tool, or export it to ASCII —
 pyIrena automatically:
 
-1. **Reads** the text file (Q, I, and optionally dI and dQ columns). The
-   column delimiter (whitespace/tab or comma) is auto-detected from the
-   first data-bearing line, so `.csv` exports work whether or not they
-   include a header row. Q (and dQ) is converted to 1/Å using the configured
-   Q-unit assumption — see [Q units](#q-units) below.
+1. **Reads** the text file (Q, I, and optionally dI and dQ columns) — see
+   [Reading the columns](#reading-the-columns). Q (and dQ) is converted to
+   1/Å using the configured Q-unit assumption — see [Q units](#q-units)
+   below. Rows are put in increasing Q.
 2. **Cleans** the data (see rules below).
 3. **Writes** a cleaned NXcanSAS HDF5 sibling file next to the original:
    `mydata.dat` → `mydata.h5`
@@ -26,6 +25,35 @@ time**: if it already exists, is newer than the text file, and was converted
 with the currently configured Q unit, it is reused without re-reading the
 source.  Deleting `mydata.h5`, touching `mydata.dat`, or changing the Q-unit
 setting forces reconversion.
+
+## Reading the columns
+
+pyIrena finds the data from the numbers themselves, not from the first line:
+the layout that reads the longest block of lines with the same number of
+numeric columns is used, and the lines before that block are header.
+
+- **Separators:** whitespace or tab, comma, or semicolon. A header line that
+  contains a comma (`Sample: A, B`) no longer makes a whitespace file look
+  comma-separated.
+- **Decimal commas** (`0,01 100,5 1,0` or `0,01;100,5;1,0`) are read when
+  the file can only be read that way. `1,5` on its own stays two columns.
+- **Fortran exponents** (`1.0D-03`) are read.
+- **Header lines** are skipped however many there are, including lines that
+  start with a number (`2 columns follow`, `1.5 mm thickness`) and a header
+  line of plain integers such as a date (`2024 03 01`) when its first value
+  is far outside the Q range of the data.
+- Lines starting with `#`, `!` or `%`, blank lines and text after `#` on a
+  line are ignored anywhere. A trailing comma on each line is fine.
+- **Trailing text lines** after the data (`End of data`) are skipped.
+- Still refused, because guessing would change the data: a data line with a
+  different number of columns, or a text line between data lines.
+
+**Order and repeated Q.** Rows are sorted to increasing Q (descending files
+are common). Rows at the same Q are kept as they are and counted; every fit
+merges them with its shared point rule (weighted mean), so import does not
+average measured points on its own. The number of header and trailing lines
+skipped, whether the rows were sorted, and how many repeat a Q are recorded
+with the cleaning counts under `entry/notes/`.
 
 ## Cleaning rules
 

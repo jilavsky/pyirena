@@ -64,15 +64,34 @@ one NXcanSAS `.h5` file is written containing:
 |--------------------------------|-----------------------------------------------|----------------------------------------|
 | `entry/<sample>/sasdata/Q`     | `DSM_Qvec` (USAXS) or `R_Qvec` (SAXS/WAXS)    | units = `1/angstrom`                  |
 | `entry/<sample>/sasdata/I`     | `DSM_Int`  or `R_Int`                          | units = `1/cm`                        |
-| `entry/<sample>/sasdata/Idev`  | `DSM_Error` or `R_Error`                       | always written                        |
+| `entry/<sample>/sasdata/Idev`  | `DSM_Error` or `R_Error`                       | always written; generated when the folder has no error wave (below) |
 | `entry/<sample>/sasdata/Qdev`  | `DSM_dQ`                                       | written only when the source wave exists |
 | `entry/sample/*`               | parsed from `NXSampleStart…End` in the note    | when present                          |
 | `entry/instrument/*`           | parsed from `NXInstrumentStart…End`            | wavelength is hoisted to `entry/instrument/beam/incident_wavelength` |
 | `entry/notes/*`                | everything else from the wave note             | preserved verbatim                    |
 
-Samples whose folders **don't** contain the expected wave triple are
-skipped silently — typically these are "blank" / "raw" folders that
-were never desmeared or reduced.
+Samples whose folders **don't** contain a recognised Q/I pair are
+skipped — typically these are "blank" / "raw" folders that were never
+desmeared or reduced.
+
+**Cleaning.** Each curve is checked as it is written, with the rule every
+fit uses:
+
+- points with non-finite Q or I, or Q ≤ 0, are dropped;
+- an uncertainty that is ≤ 0 or non-finite becomes `|I| × fraction`;
+- a folder with Q and I waves but **no error wave** is imported with
+  `|I| × fraction` as its uncertainty (it used to be skipped);
+- points with I ≤ 0 are **kept**. Igor folders often hold
+  background-subtracted data, where negative intensities at high Q are
+  real; dropping only the negative half of the noise biases a fitted
+  background. (Text import drops I ≤ 0 because there it is mostly
+  beamstop zeros.)
+
+`fraction` is *Data Selector → Configure → Text File Options → Generated
+uncertainty fraction*, the same setting text import uses
+(`igor_to_nexus(error_fraction=…)` in scripts). What was done is written to
+the file (`source.conversion_notes`, and `source.error_fraction` when
+uncertainties were generated) and shown in the summary row.
 
 ## GUI walkthrough
 
@@ -392,9 +411,11 @@ either.
   produces one file per sample under the matching technique folder.
   If your samples instead live at root level (`root:Sample01/...`)
   with USAXS/SAXS/WAXS waves all inside the same folder — common for
-  in-situ time series — the importer recognises this and emits up to
-  three files per sample, one per technique whose wave triple is
-  present.
+  in-situ time series — the importer recognises this and emits one
+  file per distinct curve. Each Q/I pair is written once: generic names
+  (`Q_/R_/S_<folder>`, `q_/r_/s_`, `R_Qvec/R_Int/R_Error`) go to
+  **SAXS**, and `DSM_*`/`SMR_*` to USAXS. Earlier versions wrote a
+  generic curve three times, once per technique.
 
 ## Troubleshooting
 
