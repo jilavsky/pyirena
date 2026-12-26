@@ -82,6 +82,7 @@ def test_file_tree_selection_order_and_filter(app, folder):
     from pyirena.gui.hdf5viewer.file_tree import FileTreeWidget
     t = FileTreeWidget()
     t.set_folder(str(folder))
+    assert t.wait_for_scan(10)        # folders are listed in the background
     root = t._tree.invisibleRootItem()
     shown = [root.child(i).text(0) for i in range(root.childCount())]
     for i in (4, 0, 2):

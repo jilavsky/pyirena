@@ -37,6 +37,8 @@ Scientific conventions settled against Igor Irena (year-end review finding 52, d
 
 ### Fixed
 
+- **Data Explorer lists folders in the background.** Opening a folder used to check every subfolder for HDF5 files, recursively, on the GUI thread; on an SSHFS drive at the beamline that froze the window for seconds or minutes. The listing now runs on a worker thread (`gui/hdf5viewer/folder_scan.py`): the folder's own files appear as soon as its listing is back, subfolders appear as their check finishes, and expanding a subfolder shows "Loading…" meanwhile. Changing the sort order re-orders the listed rows instead of scanning the whole tree again. A new folder or refresh drops the results of the scan it replaces; closing the window mid-scan stops the scan without waiting for it. Test: `tests/test_data_explorer_background_scan.py`.
+
 - **Igor export (.h5xp): size distributions are written per diameter, as Igor's wave names say.** `SizesDistDiameter`, `CumulativeDistDiameters` and `ModelingDia_Pop{n}` received the radius, so in Igor the sizes were half the true diameter and the distributions twice too large per Å of diameter. The export now writes D = 2r with the volume and number distributions halved, so their area (the volume fraction) is unchanged; cumulative values are unchanged. pyIrena's own HDF5 files still store radius. Year-end review 52. Test: `tests/test_h5xp_export_alignment.py`.
 
 Smaller GUI items from the 2026 year-end review (finding 37). Tests: `tests/test_gui_review37.py`.

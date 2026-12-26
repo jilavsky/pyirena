@@ -107,7 +107,6 @@ these need real work, a decision, or carry risk of breaking scripts.*
 
 - **`tabulate_results` (Data Selector) is ~480 lines of hand-kept column lists with magic counts.** A per-tool table of header and getter removes the alignment risk and makes adding Carbon trivial. Check first whether `api/aggregate.py` already does this (PLAN.md "Very long functions").
 - **23 functions exceed 200 lines**; longest `sizes_panel._create_control_panel` (783) and `core/reporting._build_report` (688). Split when touched (PLAN.md).
-- **Data Explorer recurses every subfolder on the GUI thread** (`hdf5viewer/file_tree._dir_has_hdf5`). On the SSHFS drive this freezes the window; needs a background scan. (The listing itself no longer stats files with the wrong suffix.)
 - **One decision, several copies** — consolidations still open from the section F table:
   - σ ≤ 0 or missing: `fit_data.prepare_fit_arrays` plus own rules in Simple Fits, Modeling, WAXS, Carbon and SAXS Morph.
   - Cursor range on a new file: Simple Fits and Carbon keep their own rule (`gui.q_range_ui.clamp_q_range` serves the rest, WAXS since 25-12-2026).

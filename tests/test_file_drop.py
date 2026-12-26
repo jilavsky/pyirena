@@ -213,6 +213,8 @@ def test_every_file_browser_accepts_drops_and_selects_what_was_dropped(tmp_path)
         for widget, selection in browsers:
             assert widget.acceptDrops(), f"{type(widget).__name__} does not accept drops"
             widget.open_dropped_paths(dropped)
+            if hasattr(widget, "wait_for_scan"):     # Data Explorer lists in the background
+                assert widget.wait_for_scan(10)
             assert selection(widget) == ["a_scan.h5"], type(widget).__name__
     finally:
         for widget, _ in browsers:
