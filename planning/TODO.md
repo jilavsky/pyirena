@@ -100,7 +100,7 @@ these need real work, a decision, or carry risk of breaking scripts.*
 
 - **23 functions exceed 200 lines**; longest `sizes_panel._create_control_panel` (783) and `core/reporting._build_report` (688). Split when touched (PLAN.md).
 - **One decision, several copies** — consolidations still open from the section F table:
-  - σ ≤ 0 or missing: `fit_data.prepare_fit_arrays` plus own rules in Simple Fits, Modeling, WAXS, Carbon and SAXS Morph.
+  - σ ≤ 0 or missing: Modeling (GUI) and SAXS Morph moved to the shared rule 26-12-2026. Simple Fits, WAXS and Carbon keep a fallback that only direct core calls reach (GUI, batch and API run `prepare_fit_arrays` first); remove when touched.
   - Cursor range on a new file: Simple Fits and Carbon keep their own rule (`gui.q_range_ui.clamp_q_range` serves the rest, WAXS since 25-12-2026).
   - Background jobs: `FitJobRunner`, Modeling's own threads, Morph's `_CalcWorker` (`fit_worker.detach_thread` serves the last when its window closes).
   - Data Merge builds its config twice (preview against batch).

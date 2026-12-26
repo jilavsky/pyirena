@@ -405,3 +405,47 @@ def test_unified_result_carries_optimizer_verdict():
     r = m.fit(q, I, 0.03 * I, max_iterations=2)
     assert r["success"] is True            # finite: accepted
     assert r["converged"] is False         # but the budget ran out
+
+
+# ── One σ rule in the Modeling panel and SAXS Morph too (26-12-2026) ─────────
+
+def test_saxs_morph_drops_points_without_a_usable_sigma():
+    import numpy as np
+    import pytest
+
+    from pyirena.core.saxs_morph import repair_sigma
+
+    I = np.array([1.0, 0.0, 2.0, 3.0])
+    dI = np.array([0.1, -1.0, 0.0, np.nan])
+    s = repair_sigma(I, dI, 0.05)
+    assert s[0] == 0.1 and np.isnan(s[1])          # I = 0, no valid σ: left out
+    assert s[2] == pytest.approx(0.1) and s[3] == pytest.approx(0.15)   # |I| × fraction
+
+
+def test_modeling_panel_fits_the_shared_arrays(monkeypatch, tmp_path):
+    import numpy as np
+    import pytest
+
+    pytest.importorskip("PySide6")
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from pyirena.gui._qt import QApplication
+
+    QApplication.instance() or QApplication([])
+    from pyirena.core.fit_data import prepare_fit_arrays
+    from pyirena.gui.modeling_panel import ModelingPanel
+
+    q = np.geomspace(1e-3, 0.3, 60)
+    I = 1e-3 * q ** -3 + 0.05
+    dI = 0.03 * I
+    I[10], dI[10] = 0.0, -1.0                      # unusable point
+    panel = ModelingPanel()
+    try:
+        panel.set_data(q, I, dI, "x", filepath="")
+        assert np.isnan(panel._data_dI[10])         # no residual shown there
+        fq, fI, fdI = panel._fit_arrays()
+        ref = prepare_fit_arrays(q, I, panel._data_dI, 0.05)
+        np.testing.assert_array_equal(fq, ref.q)
+        assert len(fq) == len(q) - 1 and np.all(fdI > 0)
+    finally:
+        panel.close()

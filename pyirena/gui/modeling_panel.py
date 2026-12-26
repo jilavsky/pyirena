@@ -3068,17 +3068,34 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         frac = text_import_settings(self._state)["error_fraction"]
         return np.abs(np.asarray(I, dtype=float)) * frac
 
-    def _repaired_error(self, I, err):
-        """Measured σ with σ <= 0 points repaired to |I| × the generated
-        fraction (the shared point rule, issue #38) — the core used to floor
-        them at 1e-30, giving one point a dominant weight."""
-        I = np.asarray(I, dtype=float)
-        if err is None:
+    def _repaired_error(self, I, err, q=None):
+        """σ for display and residuals, by the shared point rule.
+
+        :func:`pyirena.core.fit_data.residual_sigma`: σ <= 0 or non-finite is
+        repaired to |I| × the generated fraction; where that is still not
+        positive (I = 0) σ is NaN, so the point shows no residual. Missing σ
+        is estimated from the data (needs *q*), as batch and the API do; the
+        panel's own rule floored such points at 1e-30 in the engine, giving
+        them a weight of ~1e60 (consolidated 26-12-2026).
+        """
+        from pyirena.core.fit_data import residual_sigma
+        from pyirena.state.state_manager import text_import_settings
+        frac = text_import_settings(self._state)["error_fraction"]
+        if err is None and q is None:
             return self._generated_error(I)
-        err = np.array(err, dtype=float)
-        bad = ~np.isfinite(err) | (err <= 0)
-        err[bad] = self._generated_error(I)[bad]
-        return err
+        return residual_sigma(np.asarray(I, dtype=float), err, frac, q=q)
+
+    def _fit_arrays(self):
+        """``(q, I, σ)`` the fit runs on: :func:`prepare_fit_arrays` of the data.
+
+        The shared rule of every tool (fit_runner, batch, API): sorted by Q,
+        equal Q merged, σ repaired, points without a usable σ dropped.
+        """
+        from pyirena.core.fit_data import prepare_fit_arrays
+        from pyirena.state.state_manager import text_import_settings
+        frac = text_import_settings(self._state)["error_fraction"]
+        prep = prepare_fit_arrays(self._data_q, self._data_I, self._data_dI, frac)
+        return prep.q, prep.intensity, prep.error
 
     def _on_loader_data_loaded(self, data, hdf5_path: str, display_name: str):
         """Slot wired to DataFileLoaderRow.data_loaded — calls set_data."""
@@ -3086,7 +3103,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         q   = _np.asarray(data['Q'],        dtype=float)
         I   = _np.asarray(data['Intensity'], dtype=float)
         err = data.get('Error')
-        dI  = self._repaired_error(I, err)
+        dI  = self._repaired_error(I, err, q=q)
         self.set_data(q, I, dI,
                       filename=display_name,
                       filepath=hdf5_path,
@@ -3109,7 +3126,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
                 return
             I = _np.asarray(d['Intensity'], dtype=float)
             err = d.get('Error')
-            dI = self._repaired_error(I, err)
+            dI = self._repaired_error(I, err, q=_np.asarray(d['Q'], dtype=float))
             self.set_data(_np.asarray(d['Q'], dtype=float), I, dI,
                           filename=Path(fp).name,
                           filepath=str(fp), is_nxcansas=True,
@@ -3138,12 +3155,13 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         I = np.asarray(I, dtype=float)
         # Generated fraction for missing σ (was a fixed 5 % on this entry
         # point), repaired σ <= 0 — one rule for every way data arrive.
-        dI = self._repaired_error(I, dI)
+        dI = self._repaired_error(I, dI, q=q)
 
         self._file_path = Path(filepath) if filepath else None
         self._data_q = q
         self._data_I = I
         self._data_dI = dI
+        self._fit_data_arrays = None   # belongs to the previous data
         self._data_generation += 1
         self._fit_stamp = None   # no fit belongs to the new data (#27)
 
@@ -3414,8 +3432,9 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self.btn_revert.setEnabled(False)
         self.graph.set_status('Fitting … please wait.', 'working')
 
+        self._fit_data_arrays = self._fit_arrays()
         self._fit_worker = _FitWorker(
-            self._engine, config, self._data_q, self._data_I, self._data_dI,
+            self._engine, config, *self._fit_data_arrays,
             parent=self,
         )
         self._fit_worker.finished.connect(self._on_fit_done)
@@ -3488,14 +3507,16 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
 
             # Residuals over fitted Q range — rescaled (robust, MAD-based) +
             # quality summary, uniform across all fit tools.
-            mask = ((self._data_q >= result.config.q_min) &
-                    (self._data_q <= result.config.q_max))
-            q_fit  = self._data_q[mask]
-            dI_fit = self._data_dI[mask]
+            # On the arrays the fit ran on (_fit_arrays), so the model curve
+            # lines up point for point.
+            fq, fI, fdI = getattr(self, '_fit_data_arrays', None) or self._fit_arrays()
+            mask = (fq >= result.config.q_min) & (fq <= result.config.q_max)
+            q_fit  = fq[mask]
+            dI_fit = fdI[mask]
             from pyirena.gui.quality_display import compute_quality_display
             n_free = max(1, len(q_fit) - int(result.dof))
             q_plot, r_prime, _q_suffix, _m = compute_quality_display(
-                q_fit, self._data_I[mask], result.model_I, dI_fit, n_params=n_free)
+                q_fit, fI[mask], result.model_I, dI_fit, n_params=n_free)
             self.graph.plot_residuals(q_plot, r_prime)
             self._last_quality_metrics = _m  # stashed for save → NeXus
 
@@ -3585,7 +3606,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
 
         self._mc_worker = _MCWorker(
             self._engine, deepcopy(self._last_result.config),
-            self._data_q, self._data_I, self._data_dI, n_runs=n,
+            *self._fit_arrays(), n_runs=n,
             workers=self.mc_workers_spin.value(),
             parent=self,
         )

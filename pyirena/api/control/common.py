@@ -219,11 +219,18 @@ def fit_curves(session) -> Optional[dict]:
             sigma, model = _arr(res.I_error), _arr(res.I_model)
             n_params = int(res.n_params)
         elif tool == "modeling":
-            q_all = np.asarray(session.q, dtype=float)
+            # The arrays the fit ran on (prepare_fit_arrays may have dropped
+            # or merged points), else the session's data.
+            if data is not None:
+                q_all, I_all, s_all = _arr(data.q), _arr(data.intensity), _arr(data.error)
+            else:
+                q_all = np.asarray(session.q, dtype=float)
+                I_all = np.asarray(session.intensity, dtype=float)
+                s_all = (np.asarray(session.error, dtype=float)
+                         if session.error is not None else None)
             mask = (q_all >= res.config.q_min) & (q_all <= res.config.q_max)
-            q, intensity = q_all[mask], np.asarray(session.intensity, dtype=float)[mask]
-            sigma = (np.asarray(session.error, dtype=float)[mask]
-                     if session.error is not None else None)
+            q, intensity = q_all[mask], I_all[mask]
+            sigma = s_all[mask] if s_all is not None else None
             model = _arr(res.model_I)
             n_params = max(1, int(np.count_nonzero(mask)) - int(res.dof))
         else:
