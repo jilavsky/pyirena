@@ -1417,12 +1417,23 @@ class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
         if hasattr(self, 'data_loader'):
             self.data_loader.set_filename(label)
 
+        # The cursors keep their range on a new file, clamped to its data by
+        # the shared rule (q_range_ui.clamp_q_range); they used to stay where
+        # they were, outside the data when its range was narrower.
+        prev = self.graph_window.get_cursor_range()
         self.graph_window.plot_data(
             self.data['Q'],
             self.data['Intensity'],
             self.data['Error'],
             label=label,
         )
+        if prev and prev[0] is not None:
+            from pyirena.gui.q_range_ui import clamp_q_range, positive_q_range
+            rng = clamp_q_range(*prev, self.data['Q'],
+                                default=positive_q_range(self.data['Q'],
+                                                         self.data['Intensity'], inset=0.1))
+            if rng is not None:
+                self.graph_window.set_cursor_range(*rng)
         self.setWindowTitle(f'Simple Fits — {label}')
         self.status_label.setText(f"Loaded: {label} ({len(q)} points)")
         self._update_q_display()

@@ -1568,7 +1568,16 @@ class CarbonFitPanel(SeriesHostMixin, FitStampMixin, QWidget):
         # the Data Browser; the field has to name the file either way.
         self.data_loader.set_filename(label)
 
+        # The cursors keep their range on a new file, clamped to its data by
+        # the shared rule (q_range_ui.clamp_q_range); the default is the
+        # data's own edges, this tool's starting range.
+        prev = self.graph_window.get_cursor_range()
         self.graph_window.plot_data(q, I, dI, label=label)
+        if prev and prev[0] is not None:
+            from pyirena.gui.q_range_ui import clamp_q_range, positive_q_range
+            rng = clamp_q_range(*prev, q, default=positive_q_range(q, I))
+            if rng is not None:
+                self.graph_window.set_cursor_range(*rng)
         self.q_range_fields.refresh()
         self._set_zoom_to_peaks()
         self._set_status(f'Loaded {label} — {q.size} points, '

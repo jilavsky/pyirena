@@ -289,6 +289,24 @@ def _parse(text: str) -> Optional[float]:
         return None
 
 
+def positive_q_range(q, I, inset: float = 0.0):
+    """``(lo, hi)`` of the points with finite positive Q and I, or None.
+
+    *inset* moves both ends inward by that fraction of the log-Q span (the
+    starting cursors of ``sas_plot.make_cursors`` use 0.1).
+    """
+    import numpy as np
+
+    q = np.asarray(q, dtype=float)
+    I = np.asarray(I, dtype=float)
+    ok = np.isfinite(q) & (q > 0) & np.isfinite(I) & (I > 0)
+    if not ok.any():
+        return None
+    lo, hi = np.log10(q[ok].min()), np.log10(q[ok].max())
+    span = hi - lo
+    return float(10 ** (lo + inset * span)), float(10 ** (hi - inset * span))
+
+
 def clamp_q_range(saved_min, saved_max, q, default=None):
     """The fit Q range to use when new data arrive — one rule for every tool.
 
@@ -327,5 +345,7 @@ def clamp_q_range(saved_min, saved_max, q, default=None):
     lo = max(lo, q_min)
     hi = min(hi, q_max)
     if lo >= hi:
-        return (q_min, q_max)
+        # No overlap with the new data: the tool's default, as documented
+        # (this returned the whole range even when a default was given).
+        return tuple(float(v) for v in fallback)
     return (lo, hi)

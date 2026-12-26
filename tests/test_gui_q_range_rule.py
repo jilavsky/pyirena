@@ -105,3 +105,37 @@ def test_sizes_load_setup_applies_range_to_loaded_data(app, tmp_path):
         assert lo == pytest.approx(0.005, rel=1e-6) and hi == pytest.approx(0.1, rel=1e-6)
     finally:
         p.close()
+
+
+# ── Simple Fits and Carbon follow the shared rule too (26-12-2026) ───────────
+
+def test_clamp_uses_the_default_when_nothing_overlaps():
+    import numpy as np
+
+    from pyirena.gui.q_range_ui import clamp_q_range
+
+    q = np.geomspace(0.01, 0.1, 20)
+    assert clamp_q_range(0.5, 0.9, q, default=(0.02, 0.05)) == (0.02, 0.05)
+
+
+@pytest.mark.parametrize("module, cls", [("simple_fits_panel", "SimpleFitsPanel"),
+                                         ("carbon_fit_panel", "CarbonFitPanel")])
+def test_new_file_clamps_the_cursor_range(module, cls):
+    import importlib
+
+    import numpy as np
+
+    from pyirena.gui._qt import QApplication
+
+    QApplication.instance() or QApplication([])
+    panel = getattr(importlib.import_module(f"pyirena.gui.{module}"), cls)()
+    try:
+        q1 = np.geomspace(1e-3, 1.0, 100)
+        panel.set_data(q1, q1 ** -2, 0.01 * q1 ** -2, label="a")
+        panel.graph_window.set_cursor_range(2e-3, 0.8)
+        q2 = np.geomspace(5e-3, 0.3, 80)              # narrower grid
+        panel.set_data(q2, q2 ** -2, 0.01 * q2 ** -2, label="b")
+        lo, hi = panel.graph_window.get_cursor_range()
+        assert lo == pytest.approx(q2[0]) and hi == pytest.approx(q2[-1])
+    finally:
+        panel.close()
