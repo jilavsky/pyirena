@@ -472,6 +472,60 @@ def modeling_guinier_porod():
     return q, I, meta
 
 
+def modeling_coreshellshell_number():
+    # Review finding 18: core-shell-shell particles fell through to a sphere of
+    # the core radius, so the particle volume, number density (8x) and the
+    # number-distribution intensity were wrong.  A number distribution of core
+    # radius exercises exactly that volume.  Fitted with a fine radius grid
+    # (1000 bins, neglect tails 1e-4): Igor's default grid (200 / 0.01) is ~10 %
+    # low at low Q for this population (planning/TODO.md, "Modeling radius grid").
+    median, sigma, phi = 60.0, 0.25, 0.010
+    t1, t2 = 15.0, 10.0
+    slds = dict(sld_core=10.0, sld_shell1=4.0, sld_shell2=7.0, sld_solvent=1.0)
+    bg = 0.010
+    q = logq(2e-3, 0.50, 400)
+    r = _fine_r_grid(median, sigma, n=20000, n_sigma=9.0)
+    pN = M.lognormal_pdf(r, median, sigma)
+    pN /= np.trapezoid(pN, r)
+    I = M.core_shell_shell_number_intensity(q, r, pN, phi, t1, t2, **slds) + bg
+
+    v_mean = np.trapezoid(pN * M.sphere_volume(r + t1 + t2), r)          # A^3
+    n_density = phi / (v_mean * 1e-24)                                   # 1/cm^3
+    # Guinier Rg of the model itself: -3 d ln I / d Q^2 at Q -> 0
+    qq = np.array([1e-5, 2e-5])
+    Iq = M.core_shell_shell_number_intensity(qq, r, pN, phi, t1, t2, **slds)
+    rg = float(np.sqrt(-3.0 * np.diff(np.log(Iq))[0] / np.diff(qq ** 2)[0]))
+    meta = dict(
+        tool="Modeling",
+        model="Core-shell-shell spheres, log-normal NUMBER distribution of core radius",
+        equation=("I(Q) = phi INT p_N(r) F(Q,r)^2 dr / INT p_N(r) V_total(r) dr * 1e-4 + bg,"
+                  "  F = SUM_k (rho_k - rho_k+1) V(R_k) 3(sin x - x cos x)/x^3, x = Q R_k"),
+        parameters=[
+            P("pop1_type", "size_dist / lognormal / css_sphere_by_core / number dist.", "-"),
+            P("pop1_min_size", 0.0, "A"),
+            P("pop1_mean_size", median, "A", "log-normal median of the core-radius NUMBER distribution"),
+            P("pop1_sdeviation", sigma, "-"),
+            P("pop1_scale", phi, "-", "volume fraction of whole particles (core + both shells)"),
+            P("t_shell1", t1, "A", "held"), P("t_shell2", t2, "A", "held"),
+            P("sld_core", slds["sld_core"], "1e-6 A^-2", "held"),
+            P("sld_shell1", slds["sld_shell1"], "1e-6 A^-2", "held"),
+            P("sld_shell2", slds["sld_shell2"], "1e-6 A^-2", "held"),
+            P("sld_solvent", slds["sld_solvent"], "1e-6 A^-2", "held"),
+            P("background", bg, "1/cm"),
+        ],
+        derived=[
+            P("number density", n_density, "1/cm^3",
+              "phi / <V_total>_N; 8x too high before finding 18"),
+            P("number-mean core radius", float(np.trapezoid(r * pN, r)), "A",
+              "= median exp(sigma^2/2)"),
+            P("Rg (Guinier)", rg, "A", "-3 dlnI/dQ^2 of this model at Q -> 0"),
+            P("radius grid", "1000 bins, neglect tails 1e-4", "-",
+              "Igor's default 200 / 0.01 is ~10 % low at low Q for this population"),
+        ],
+    )
+    return q, I, meta
+
+
 # ===========================================================================
 # Simple Fits
 # ===========================================================================

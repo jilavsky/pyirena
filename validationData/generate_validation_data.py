@@ -58,6 +58,7 @@ DATASETS = [
     (S.modeling_mass_fractal,           "modeling"),
     (S.modeling_surface_fractal,        "modeling"),
     (S.modeling_guinier_porod,          "modeling"),
+    (S.modeling_coreshellshell_number,  "modeling"),
 
     (S.simple_guinier,                  "simple_fits"),
     (S.simple_guinier_rod,              "simple_fits"),

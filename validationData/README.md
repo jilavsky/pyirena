@@ -82,21 +82,22 @@ known and deliberately not hidden:
 | 12 | `modeling/modeling_mass_fractal` | Modeling | Mass-fractal aggregate of spherical primary particles (Teixeira 1988) | 0.0003 – 0.3 | 400 |
 | 13 | `modeling/modeling_surface_fractal` | Modeling | Surface-fractal scattering (Teixeira 1988) | 0.0005 – 0.3 | 380 |
 | 14 | `modeling/modeling_guinier_porod` | Modeling | Guinier-Porod model, single level with dimensionality s1 = 1 (rod-like) | 0.002 – 0.4 | 400 |
-| 15 | `simple_fits/simple_guinier` | Simple Fits | Guinier | 0.002 – 0.03 | 200 |
-| 16 | `simple_fits/simple_guinier_rod` | Simple Fits | Guinier Rod | 0.005 – 0.08 | 200 |
-| 17 | `simple_fits/simple_guinier_sheet` | Simple Fits | Guinier Sheet | 0.01 – 0.1 | 200 |
-| 18 | `simple_fits/simple_porod` | Simple Fits | Porod | 0.05 – 0.5 | 200 |
-| 19 | `simple_fits/simple_power_law` | Simple Fits | Power Law | 0.01 – 0.4 | 250 |
-| 20 | `simple_fits/simple_sphere` | Simple Fits | Sphere (monodisperse) + flat background | 0.002 – 0.15 | 500 |
-| 21 | `simple_fits/simple_debye_chain` | Simple Fits | Debye Polymer Chain | 0.003 – 0.3 | 300 |
-| 22 | `simple_fits/simple_debye_bueche` | Simple Fits | Debye-Bueche | 0.002 – 0.2 | 300 |
-| 23 | `simple_fits/simple_hybrid_hermans` | Simple Fits | Hybrid Hermans | 0.0001 – 0.3 | 350 |
-| 24 | `waxs/waxs_three_gauss` | WAXS Peak Fit | Three Gaussian peaks on a linear background | 1.2 – 4 | 700 |
-| 25 | `waxs/waxs_pseudovoigt` | WAXS Peak Fit | Two pseudo-Voigt peaks on a cubic-polynomial background | 1.5 – 4 | 650 |
-| 26 | `merge/merge_usaxs` | Data Merge | Low-Q (USAXS-like) branch of a two-level Unified curve, correct scale | 0.0001 – 0.05 | 300 |
-| 27 | `merge/merge_saxs` | Data Merge | High-Q (SAXS-like) branch of the SAME curve, deliberately mis-scaled by 1.15 | 0.005 – 0.5 | 320 |
-| 28 | `manipulation/manipulate_reference` | Data Manipulation | Reference curve (single Unified level) | 0.001 – 0.3 | 300 |
-| 29 | `manipulation/manipulate_input` | Data Manipulation | The reference curve scaled and offset by known constants | 0.001 – 0.3 | 300 |
+| 15 | `modeling/modeling_coreshellshell_number` | Modeling | Core-shell-shell spheres, log-normal NUMBER distribution of core radius | 0.002 – 0.5 | 400 |
+| 16 | `simple_fits/simple_guinier` | Simple Fits | Guinier | 0.002 – 0.03 | 200 |
+| 17 | `simple_fits/simple_guinier_rod` | Simple Fits | Guinier Rod | 0.005 – 0.08 | 200 |
+| 18 | `simple_fits/simple_guinier_sheet` | Simple Fits | Guinier Sheet | 0.01 – 0.1 | 200 |
+| 19 | `simple_fits/simple_porod` | Simple Fits | Porod | 0.05 – 0.5 | 200 |
+| 20 | `simple_fits/simple_power_law` | Simple Fits | Power Law | 0.01 – 0.4 | 250 |
+| 21 | `simple_fits/simple_sphere` | Simple Fits | Sphere (monodisperse) + flat background | 0.002 – 0.15 | 500 |
+| 22 | `simple_fits/simple_debye_chain` | Simple Fits | Debye Polymer Chain | 0.003 – 0.3 | 300 |
+| 23 | `simple_fits/simple_debye_bueche` | Simple Fits | Debye-Bueche | 0.002 – 0.2 | 300 |
+| 24 | `simple_fits/simple_hybrid_hermans` | Simple Fits | Hybrid Hermans | 0.0001 – 0.3 | 350 |
+| 25 | `waxs/waxs_three_gauss` | WAXS Peak Fit | Three Gaussian peaks on a linear background | 1.2 – 4 | 700 |
+| 26 | `waxs/waxs_pseudovoigt` | WAXS Peak Fit | Two pseudo-Voigt peaks on a cubic-polynomial background | 1.5 – 4 | 650 |
+| 27 | `merge/merge_usaxs` | Data Merge | Low-Q (USAXS-like) branch of a two-level Unified curve, correct scale | 0.0001 – 0.05 | 300 |
+| 28 | `merge/merge_saxs` | Data Merge | High-Q (SAXS-like) branch of the SAME curve, deliberately mis-scaled by 1.15 | 0.005 – 0.5 | 320 |
+| 29 | `manipulation/manipulate_reference` | Data Manipulation | Reference curve (single Unified level) | 0.001 – 0.3 | 300 |
+| 30 | `manipulation/manipulate_input` | Data Manipulation | The reference curve scaled and offset by known constants | 0.001 – 0.3 | 300 |
 
 ## Ground truth, dataset by dataset
 
@@ -456,7 +457,40 @@ Derived (not fitted):
 
 Noise: κ = 3172.66, seed = 1241706239, median relative error 1.00 %, max 9.31 %.
 
-### 15. `simple_guinier`
+### 15. `modeling_coreshellshell_number`
+
+**Tool:** Modeling  
+**Model:** Core-shell-shell spheres, log-normal NUMBER distribution of core radius  
+**Equation:** `I(Q) = phi INT p_N(r) F(Q,r)^2 dr / INT p_N(r) V_total(r) dr * 1e-4 + bg,  F = SUM_k (rho_k - rho_k+1) V(R_k) 3(sin x - x cos x)/x^3, x = Q R_k`  
+**Q:** 0.002 – 0.5 Å⁻¹, 400 points, log-spaced  
+
+| parameter | value | unit | note |
+|---|---|---|---|
+| `pop1_type` | size_dist / lognormal / css_sphere_by_core / number dist. | - |  |
+| `pop1_min_size` | 0 | A |  |
+| `pop1_mean_size` | 60 | A | log-normal median of the core-radius NUMBER distribution |
+| `pop1_sdeviation` | 0.25 | - |  |
+| `pop1_scale` | 0.01 | - | volume fraction of whole particles (core + both shells) |
+| `t_shell1` | 15 | A | held |
+| `t_shell2` | 10 | A | held |
+| `sld_core` | 10 | 1e-6 A^-2 | held |
+| `sld_shell1` | 4 | 1e-6 A^-2 | held |
+| `sld_shell2` | 7 | 1e-6 A^-2 | held |
+| `sld_solvent` | 1 | 1e-6 A^-2 | held |
+| `background` | 0.01 | 1/cm |  |
+
+Derived (not fitted):
+
+| quantity | value | unit | note |
+|---|---|---|---|
+| `number density` | 3.29832e+15 | 1/cm^3 | phi / <V_total>_N; 8x too high before finding 18 |
+| `number-mean core radius` | 61.9046 | A | = median exp(sigma^2/2) |
+| `Rg (Guinier)` | 81.9339 | A | -3 dlnI/dQ^2 of this model at Q -> 0 |
+| `radius grid` | 1000 bins, neglect tails 1e-4 | - | Igor's default 200 / 0.01 is ~10 % low at low Q for this population |
+
+Noise: κ = 26881.6, seed = 2688540275, median relative error 1.01 %, max 6.14 %.
+
+### 16. `simple_guinier`
 
 **Tool:** Simple Fits  
 **Model:** Guinier  
@@ -476,7 +510,7 @@ Derived (not fitted):
 
 Noise: κ = 1.76605, seed = 192184972, median relative error 4.96 %, max 6.53 %.
 
-### 16. `simple_guinier_rod`
+### 17. `simple_guinier_rod`
 
 **Tool:** Simple Fits  
 **Model:** Guinier Rod  
@@ -490,7 +524,7 @@ Noise: κ = 1.76605, seed = 192184972, median relative error 4.96 %, max 6.53 %.
 
 Noise: κ = 17.614, seed = 538831288, median relative error 1.89 %, max 8.25 %.
 
-### 17. `simple_guinier_sheet`
+### 18. `simple_guinier_sheet`
 
 **Tool:** Simple Fits  
 **Model:** Guinier Sheet  
@@ -504,7 +538,7 @@ Noise: κ = 17.614, seed = 538831288, median relative error 1.89 %, max 8.25 %.
 
 Noise: κ = 658.905, seed = 2739133858, median relative error 1.40 %, max 8.54 %.
 
-### 18. `simple_porod`
+### 19. `simple_porod`
 
 **Tool:** Simple Fits  
 **Model:** Porod  
@@ -518,7 +552,7 @@ Noise: κ = 658.905, seed = 2739133858, median relative error 1.40 %, max 8.54 %
 
 Noise: κ = 5548.52, seed = 2585338660, median relative error 5.86 %, max 6.08 %.
 
-### 19. `simple_power_law`
+### 20. `simple_power_law`
 
 **Tool:** Simple Fits  
 **Model:** Power Law  
@@ -533,7 +567,7 @@ Noise: κ = 5548.52, seed = 2585338660, median relative error 5.86 %, max 6.08 %
 
 Noise: κ = 4580.16, seed = 4090444554, median relative error 1.12 %, max 7.24 %.
 
-### 20. `simple_sphere`
+### 21. `simple_sphere`
 
 **Tool:** Simple Fits  
 **Model:** Sphere (monodisperse) + flat background  
@@ -554,7 +588,7 @@ Derived (not fitted):
 
 Noise: κ = 27045, seed = 3077917839, median relative error 1.06 %, max 6.16 %.
 
-### 21. `simple_debye_chain`
+### 22. `simple_debye_chain`
 
 **Tool:** Simple Fits  
 **Model:** Debye Polymer Chain  
@@ -568,7 +602,7 @@ Noise: κ = 27045, seed = 3077917839, median relative error 1.06 %, max 6.16 %.
 
 Noise: κ = 1902.13, seed = 1210075857, median relative error 1.34 %, max 7.61 %.
 
-### 22. `simple_debye_bueche`
+### 23. `simple_debye_bueche`
 
 **Tool:** Simple Fits  
 **Model:** Debye-Bueche  
@@ -589,7 +623,7 @@ Derived (not fitted):
 
 Noise: κ = 5731.79, seed = 1541744988, median relative error 1.01 %, max 9.54 %.
 
-### 23. `simple_hybrid_hermans`
+### 24. `simple_hybrid_hermans`
 
 **Tool:** Simple Fits  
 **Model:** Hybrid Hermans  
@@ -619,7 +653,7 @@ Derived (not fitted):
 
 Noise: κ = 4532.15, seed = 1727694051, median relative error 1.01 %, max 13.41 %.
 
-### 24. `waxs_three_gauss`
+### 25. `waxs_three_gauss`
 
 **Tool:** WAXS Peak Fit  
 **Model:** Three Gaussian peaks on a linear background  
@@ -657,7 +691,7 @@ Derived (not fitted):
 
 Noise: κ = 27.75, seed = 1368163545, median relative error 5.32 %, max 6.15 %.
 
-### 25. `waxs_pseudovoigt`
+### 26. `waxs_pseudovoigt`
 
 **Tool:** WAXS Peak Fit  
 **Model:** Two pseudo-Voigt peaks on a cubic-polynomial background  
@@ -693,7 +727,7 @@ Derived (not fitted):
 
 Noise: κ = 30.3851, seed = 4129793739, median relative error 5.48 %, max 6.14 %.
 
-### 26. `merge_usaxs`
+### 27. `merge_usaxs`
 
 **Tool:** Data Merge  
 **Model:** Low-Q (USAXS-like) branch of a two-level Unified curve, correct scale  
@@ -716,7 +750,7 @@ Noise: κ = 30.3851, seed = 4129793739, median relative error 5.48 %, max 6.14 %
 
 Noise: κ = 2240.84, seed = 183252891, median relative error 1.00 %, max 9.51 %.
 
-### 27. `merge_saxs`
+### 28. `merge_saxs`
 
 **Tool:** Data Merge  
 **Model:** High-Q (SAXS-like) branch of the SAME curve, deliberately mis-scaled by 1.15  
@@ -745,7 +779,7 @@ Derived (not fitted):
 
 Noise: κ = 12072.7, seed = 652841110, median relative error 3.93 %, max 6.08 %.
 
-### 28. `manipulate_reference`
+### 29. `manipulate_reference`
 
 **Tool:** Data Manipulation  
 **Model:** Reference curve (single Unified level)  
@@ -761,7 +795,7 @@ Noise: κ = 12072.7, seed = 652841110, median relative error 3.93 %, max 6.08 %.
 
 Noise: κ = 2.36109e+06, seed = 3138783688, median relative error 1.00 %, max 10.66 %.
 
-### 29. `manipulate_input`
+### 30. `manipulate_input`
 
 **Tool:** Data Manipulation  
 **Model:** The reference curve scaled and offset by known constants  

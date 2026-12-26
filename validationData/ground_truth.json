@@ -1248,6 +1248,133 @@
     }
   },
   {
+    "tool": "Modeling",
+    "model": "Core-shell-shell spheres, log-normal NUMBER distribution of core radius",
+    "equation": "I(Q) = phi INT p_N(r) F(Q,r)^2 dr / INT p_N(r) V_total(r) dr * 1e-4 + bg,  F = SUM_k (rho_k - rho_k+1) V(R_k) 3(sin x - x cos x)/x^3, x = Q R_k",
+    "parameters": [
+      {
+        "name": "pop1_type",
+        "value": "size_dist / lognormal / css_sphere_by_core / number dist.",
+        "unit": "-",
+        "note": ""
+      },
+      {
+        "name": "pop1_min_size",
+        "value": 0.0,
+        "unit": "A",
+        "note": ""
+      },
+      {
+        "name": "pop1_mean_size",
+        "value": 60.0,
+        "unit": "A",
+        "note": "log-normal median of the core-radius NUMBER distribution"
+      },
+      {
+        "name": "pop1_sdeviation",
+        "value": 0.25,
+        "unit": "-",
+        "note": ""
+      },
+      {
+        "name": "pop1_scale",
+        "value": 0.01,
+        "unit": "-",
+        "note": "volume fraction of whole particles (core + both shells)"
+      },
+      {
+        "name": "t_shell1",
+        "value": 15.0,
+        "unit": "A",
+        "note": "held"
+      },
+      {
+        "name": "t_shell2",
+        "value": 10.0,
+        "unit": "A",
+        "note": "held"
+      },
+      {
+        "name": "sld_core",
+        "value": 10.0,
+        "unit": "1e-6 A^-2",
+        "note": "held"
+      },
+      {
+        "name": "sld_shell1",
+        "value": 4.0,
+        "unit": "1e-6 A^-2",
+        "note": "held"
+      },
+      {
+        "name": "sld_shell2",
+        "value": 7.0,
+        "unit": "1e-6 A^-2",
+        "note": "held"
+      },
+      {
+        "name": "sld_solvent",
+        "value": 1.0,
+        "unit": "1e-6 A^-2",
+        "note": "held"
+      },
+      {
+        "name": "background",
+        "value": 0.01,
+        "unit": "1/cm",
+        "note": ""
+      }
+    ],
+    "derived": [
+      {
+        "name": "number density",
+        "value": 3298321439867208.5,
+        "unit": "1/cm^3",
+        "note": "phi / <V_total>_N; 8x too high before finding 18"
+      },
+      {
+        "name": "number-mean core radius",
+        "value": 61.90460444994615,
+        "unit": "A",
+        "note": "= median exp(sigma^2/2)"
+      },
+      {
+        "name": "Rg (Guinier)",
+        "value": 81.93393323841632,
+        "unit": "A",
+        "note": "-3 dlnI/dQ^2 of this model at Q -> 0"
+      },
+      {
+        "name": "radius grid",
+        "value": "1000 bins, neglect tails 1e-4",
+        "unit": "-",
+        "note": "Igor's default 200 / 0.01 is ~10 % low at low Q for this population"
+      }
+    ],
+    "name": "modeling_coreshellshell_number",
+    "folder": "modeling",
+    "generated": "2026-12-26",
+    "q_min": 0.0020000000000000005,
+    "q_max": 0.5,
+    "n_points": 400,
+    "q_spacing": "log",
+    "noise": {
+      "model": "sigma = sqrt(I/kappa + (rel*I)^2); I_obs = I + sigma*N(0,1)",
+      "rel_systematic": 0.01,
+      "target_rel_at_5th_percentile": 0.06,
+      "kappa": 26881.565725821736,
+      "seed": 2688540275,
+      "median_relative_error": 0.010095400686722187,
+      "max_relative_error": 0.06142034184644226,
+      "n_points_redrawn": 0
+    },
+    "files": {
+      "ascii": "modeling/modeling_coreshellshell_number.dat",
+      "ascii_ideal": "modeling/modeling_coreshellshell_number_ideal.dat",
+      "nxcansas": "modeling/modeling_coreshellshell_number.h5"
+    }
+  },
+  {
     "tool": "Simple Fits",
     "model": "Guinier",
     "equation": "I(Q) = I0 exp(-Q^2 Rg^2/3)",

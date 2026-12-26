@@ -39,6 +39,7 @@ REPO = HERE.parent
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(HERE))
 
+from pyirena.core.form_factors import bin_widths  # noqa: E402
 from pyirena.io.hdf5 import readGenericNXcanSAS  # noqa: E402
 
 #: Multiplicative offset applied to every fit starting value.  0.60 means each
@@ -511,7 +512,8 @@ def _sd_pop(meta, mean_key, sd_key, scale_key, contrast_key, n_bins=200):
     p.dist_params_limits = {"min_size": (0.0, 1e6), "mean_size": (1.0, 1e6),
                             "sdeviation": (0.01, 3.0)}
     p.form_factor = "sphere"
-    p.contrast = truth_of(meta, contrast_key)
+    # contrast_key None: the form factor carries its own SLDs (core-shell)
+    p.contrast = truth_of(meta, contrast_key) if contrast_key else 1.0
     p.fit_contrast = False
     p.scale = truth_of(meta, scale_key) * START_OFFSET
     p.fit_scale = True
@@ -640,10 +642,36 @@ def _build_modeling(meta):
             ("s1", "-", "s1", lambda c: c.populations[0].s1, 5.0),
             ("P", "-", "P", lambda c: c.populations[0].P, 3.0),
         ]
+    elif name == "modeling_coreshellshell_number":
+        p1 = _sd_pop(meta, "pop1_mean_size", "pop1_sdeviation", "pop1_scale", None,
+                     n_bins=1000)
+        p1.tail_precision = 1e-4      # see the dataset's "radius grid" note
+        p1.form_factor = "css_sphere_by_core"
+        p1.ff_params = {k: truth_of(meta, k) for k in (
+            "sld_core", "sld_shell1", "sld_shell2", "sld_solvent", "t_shell1", "t_shell2")}
+        p1.ff_params_fit = {k: False for k in p1.ff_params}
+        p1.use_number_dist = True
+        cfg.populations = [p1]
+        checks = sd_checks(0, "pop1_mean_size", "pop1_sdeviation", "pop1_scale")
     else:
         raise KeyError(name)
 
     return cfg, checks
+
+
+#: Derived quantities scored per dataset, read from the fit result:
+#: (quantity, unit, truth key, getter(result), tolerance %).
+MODELING_DERIVED_CHECKS = {
+    # Finding 18: the number density was 8x too high for core-shell-shell.
+    "modeling_coreshellshell_number": [
+        ("number density", "1/cm^3", "number density",
+         lambda r: float(np.sum(r.number_dists[0] * bin_widths(r.radius_grids[0]))), 3.0),
+        ("number-mean core radius", "A", "number-mean core radius",
+         lambda r: float(r.derived[0]["num_mean_r"]), 3.0),
+        ("Rg (Guinier)", "A", "Rg (Guinier)",
+         lambda r: float(r.derived[0]["Rg"]), 2.0),
+    ],
+}
 
 
 def fit_modeling(meta):
@@ -667,9 +695,18 @@ def fit_modeling(meta):
                 f"size-distribution grid 200 bins, contrast held fixed at the "
                 f"value quoted above, start = {START_OFFSET:.2f}x truth")
 
+    if meta["name"] == "modeling_coreshellshell_number":
+        settings = ("population: size_dist, log-normal NUMBER distribution, "
+                    "core-shell-shell sphere (polydisperse core); SLDs and shell "
+                    "thicknesses held at the values quoted above (they set the "
+                    "contrast); radius grid 1000 bins, neglect tails 1e-4; local "
+                    f"(TRF) fit, start = {START_OFFSET:.2f}x truth")
     for label, unit, key, getter, tol in checks:
         row(meta["name"], meta["tool"], label, unit, truth_of(meta, key),
             float(getter(fitted)), tol, settings)
+    for label, unit, key, getter, tol in MODELING_DERIVED_CHECKS.get(meta["name"], []):
+        row(meta["name"], meta["tool"], label, unit, truth_of(meta, key),
+            getter(res), tol, settings)
     row(meta["name"], meta["tool"], "background", "1/cm",
         truth_of(meta, "background"), float(fitted.background), 30.0, settings,
         "a small flat background is a weakly determined nuisance parameter")
