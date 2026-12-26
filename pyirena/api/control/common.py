@@ -363,36 +363,45 @@ def get_fit_quality(session_id: str, n_bands: int = 4) -> dict:
 # Report
 # ---------------------------------------------------------------------------
 
-def _markdown_from_results(s, tool: str, results: dict, chi: Any, red: Any,
-                           quality: dict) -> str:
-    """A plain Markdown rendering of a tool's results reply.
+def _report_section(s, tool: str, metrics: Optional[dict]) -> tuple[str, Optional[dict]]:
+    """``(build_report keyword, results dict)`` from each tool's core builder.
 
-    Used for the tools whose saved-results report builder lives in their GUI
-    panel only (Size Distribution, Simple Fits, WAXS, Carbon); see
-    planning/TODO.md. Unified Fit and Modeling use ``core.reporting``.
+    The same ``result_to_report_dict`` the tool's panel uses, so the API's
+    Markdown report and the GUI's *Copy results* cannot differ.
     """
-    import json
-
-    lines = [f"# {_TOOLS[tool]['label']} fit — {os.path.basename(s.file_path or 'session')}",
-             "",
-             f"- Fit Q range: {s.fit_q_min} – {s.fit_q_max} Å⁻¹",
-             f"- χ²: {chi}    reduced χ²: {red}", ""]
-    if quality:
-        lines += ["## Fit quality", "", "| Metric | Value |", "|---|---|"]
-        lines += [f"| {k} | {v} |" for k, v in quality.items()]
-        lines.append("")
-    lines += ["## Results", "", "```json", json.dumps(results, indent=2, default=str), "```", ""]
-    return "\n".join(lines)
+    res = s.last_fit_result
+    if tool == "sizes":
+        from pyirena.api.control.sizes import _config_dict
+        from pyirena.core.sizes import result_to_report_dict
+        return "sizes_results", result_to_report_dict(
+            res, _config_dict(s.model), fit_quality=metrics,
+            cursor_q_range=(s.fit_q_min, s.fit_q_max))
+    if tool == "simple_fits":
+        from pyirena.core.simple_fits import result_to_report_dict
+        return "simple_fit_results", result_to_report_dict(
+            res, bool(getattr(s.model, "use_complex_bg", False)), fit_quality=metrics)
+    if tool == "waxs_peakfit":
+        from pyirena.core.waxs_peakfit import result_to_report_dict
+        return "waxs_peakfit_results", result_to_report_dict(
+            res.get("peaks") or [], res, peaks_std=res.get("peaks_std"),
+            bg_shape=str(getattr(s.model, "bg_shape", "")),
+            q_range=(s.fit_q_min, s.fit_q_max), fit_quality=metrics)
+    if tool == "modeling":
+        from pyirena.core.modeling import result_to_report_dict
+        return "modeling_results", result_to_report_dict(res, fit_quality=metrics)
+    if tool == "carbon_fit":
+        from pyirena.core.carbon_fit import result_to_report_dict
+        return "carbon_fit_results", result_to_report_dict(s.model, res)
+    raise ValueError(tool)
 
 
 def export_fit_report(session_id: str, format: str = "json") -> dict:
     """A report of the last fit, for any model.
 
     ``format="json"``: file, model, Q range, reduced χ², fit-quality scalars
-    and the tool's own results reply. ``format="markdown"``: Unified Fit and
-    Modeling give the same report as the GUI's *Copy results* and the Data
-    Selector (``core.reporting``); the other tools a Markdown rendering of
-    the same content.
+    and the tool's own results reply. ``format="markdown"``: the same report
+    as the GUI's *Copy results* and the Data Selector, built by the tool's
+    core ``result_to_report_dict`` and ``core.reporting``.
     """
     s, tool, err = _session_tool(session_id, need_fit=True)
     if err:
@@ -425,14 +434,11 @@ def export_fit_report(session_id: str, format: str = "json") -> dict:
         }
         return {"format": "json", "content": json.dumps(report, indent=2, default=str)}
 
-    if tool == "modeling":
-        from pyirena.core.modeling import result_to_report_dict
-        from pyirena.core.reporting import build_report
-        content = build_report(
-            s.file_path or "results",
-            data_info={"Q": s.q, "I": s.intensity, "I_error": s.error},
-            modeling_results=result_to_report_dict(s.last_fit_result, fit_quality=metrics),
-        )
-        return {"format": "markdown", "content": content}
-    return {"format": "markdown",
-            "content": _markdown_from_results(s, tool, results, chi, red, quality)}
+    from pyirena.core.reporting import build_report
+    section, report_dict = _report_section(s, tool, metrics)
+    content = build_report(
+        s.file_path or "results",
+        data_info={"Q": s.q, "I": s.intensity, "I_error": s.error},
+        **{section: report_dict},
+    )
+    return {"format": "markdown", "content": content}

@@ -1895,3 +1895,70 @@ def load_data_from_nxcansas(file_path: str,
         'Error': data['Error'],
         'dQ': data['dQ']
     }
+
+
+# ---------------------------------------------------------------------------
+# Report dict (one definition for GUI, API and anything else)
+# ---------------------------------------------------------------------------
+
+def level_dicts_from_model(model) -> list:
+    """Per-level parameter dicts of *model*, in the saved-results shape."""
+    out = []
+    for lv in model.levels[: model.num_levels]:
+        out.append({
+            "G": lv.G, "Rg": lv.Rg, "B": lv.B, "P": lv.P,
+            "RgCutoff": getattr(lv, "RgCO", 0.0),
+            "correlated": bool(getattr(lv, "correlations", False)),
+            "ETA": getattr(lv, "ETA", 0.0),
+            "PACK": getattr(lv, "PACK", 0.0),
+        })
+    return out
+
+
+def result_to_report_dict(model, fit_result=None, *, q=None, intensity=None, error=None,
+                          levels=None, background=None, fit_quality=None) -> dict:
+    """A Unified Fit in the dict shape ``load_unified_fit_results()`` returns.
+
+    The one definition of what a Unified report holds; ``core.reporting``
+    renders it. The panel passes the data it shows and its own level dicts
+    (which carry Sv and the invariant from the display); the control API
+    passes the session's arrays and gets the levels from the model.
+
+    Args:
+        model: The :class:`UnifiedFitModel` the fit belongs to.
+        fit_result: The fit's result dict (for χ²), or None.
+        q, intensity, error: Data arrays for the model curve and residuals.
+        levels: Per-level dicts; :func:`level_dicts_from_model` when None.
+            ``num_levels`` is their count.
+        background: Flat background; the model's when None.
+        fit_quality: Robust fit-quality metrics, or None.
+    """
+    from datetime import datetime as _dt
+
+    intensity_model = residuals = None
+    if q is not None and model is not None:
+        try:
+            intensity_model = model.calculate_intensity(q)
+            denom = error if error is not None else intensity
+            residuals = (intensity - intensity_model) / denom
+        except Exception:
+            residuals = None
+    chi_squared = (fit_result or {}).get("chi_squared", 0.0) if fit_result else 0.0
+    levels = levels if levels is not None else level_dicts_from_model(model)
+    if background is None:
+        background = getattr(model, "background", 0.0)
+    return {
+        "Q": q,
+        "intensity_data": intensity,
+        "intensity_model": intensity_model,
+        "intensity_error": error,
+        "residuals": residuals,
+        "num_levels": len(levels),
+        "background": float(background or 0.0),
+        "chi_squared": chi_squared if chi_squared is not None else 0.0,
+        "levels": levels,
+        "slit_length": (float(model.slit_length)
+                        if getattr(model, "use_slit_smearing", False) else 0.0),
+        "fit_quality": fit_quality or None,
+        "timestamp": _dt.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }

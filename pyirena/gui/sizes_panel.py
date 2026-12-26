@@ -3120,41 +3120,23 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
     def results_for_report(self):
         """Current results in the dict shape :mod:`pyirena.core.reporting` takes.
 
-        Mirrors ``load_sizes_results()``: the setup state (grid, method, shape,
-        background…) with the fit scalars merged in, so the text a user copies
-        from the panel matches what the Data Selector reports from the saved
-        file.
+        Built by :func:`pyirena.core.sizes.result_to_report_dict` (the setup
+        state with the fit merged in), the one definition the control API
+        uses too.
         """
         if self.fit_result is None:
             return None
-        from datetime import datetime as _dt
+        from pyirena.core.sizes import result_to_report_dict
 
-        result = self.fit_result
         try:
-            report = dict(self._collect_state())
+            setup = self._collect_state()
         except Exception:
             log.debug("suppressed exception collecting sizes state", exc_info=True)
-            report = {}
-
-        report.update({
-            'r_grid':          result.get('r_grid'),
-            'distribution':    result.get('distribution'),
-            'residuals':       result.get('residuals'),
-            'chi_squared':     result.get('chi_squared'),
-            'volume_fraction': result.get('volume_fraction'),
-            'rg':              result.get('rg'),
-            'r_rms_volume':    result.get('r_rms_volume'),
-            'n_iterations':    result.get('n_iterations'),
-            'slit_length':     float(result.get('slit_length', 0.0) or 0.0),
-            'fit_quality':     getattr(self, '_last_quality_metrics', None),
-            'timestamp':       _dt.now().strftime('%Y-%m-%d %H:%M:%S'),
-        })
-        cursor_range = (
-            self.graph_window.get_cursor_range() if self.graph_window else None
-        )
-        if cursor_range is not None:
-            report['cursor_q_min'], report['cursor_q_max'] = cursor_range
-        return report
+            setup = {}
+        return result_to_report_dict(
+            self.fit_result, setup,
+            fit_quality=getattr(self, '_last_quality_metrics', None),
+            cursor_q_range=self.graph_window.get_cursor_range() if self.graph_window else None)
 
     def _data_info_for_report(self):
         """Q/I/error arrays for the report's data-summary section."""

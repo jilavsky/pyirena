@@ -2564,8 +2564,7 @@ TOOL_SCHEMAS: list[dict] = [
         "description": (
             "Report of the last fit of any model. format='json': model, Q range, "
             "χ², fit-quality scalars and the tool's results. format='markdown': "
-            "the same report as the GUI for Unified Fit and Modeling, a Markdown "
-            "rendering of the JSON for the other tools."
+            "the same report as the GUI's Copy results and the Data Selector."
         ),
         "input_schema": {
             "type": "object",

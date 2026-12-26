@@ -1654,3 +1654,36 @@ class WAXSPeakFitModel:
             "I_bg":          I_bg,
             "residuals":     resids,
         }
+
+
+def result_to_report_dict(peaks: list, fit_result: Optional[dict] = None, *,
+                          peaks_std: Optional[list] = None, bg_shape: str = "",
+                          q_range: tuple = (None, None),
+                          fit_quality: Optional[dict] = None) -> Optional[dict]:
+    """A WAXS peak fit in the dict shape ``load_waxs_peakfit_results()`` returns.
+
+    The one definition of what a WAXS report holds; ``core.reporting``
+    renders it. *peaks* is passed in rather than taken from the result: the
+    panel reports the peak rows on screen (also after a hand edit), the API
+    the model's peaks. ``fit()`` says ``chi2`` / ``reduced_chi2``, the saved
+    form ``chi_squared`` / ``reduced_chi_squared``.
+    """
+    if not peaks:
+        return None
+    from datetime import datetime as _dt
+
+    cached = fit_result or {}
+    q_min, q_max = q_range
+    return {
+        "n_peaks":             len(peaks),
+        "bg_shape":            bg_shape,
+        "chi_squared":         cached.get("chi2"),
+        "reduced_chi_squared": cached.get("reduced_chi2"),
+        "dof":                 cached.get("dof"),
+        "q_min":               q_min,
+        "q_max":               q_max,
+        "peaks":               peaks,
+        "peaks_std":           peaks_std if peaks_std is not None else cached.get("peaks_std"),
+        "fit_quality":         fit_quality,
+        "timestamp":           _dt.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }

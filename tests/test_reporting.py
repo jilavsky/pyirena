@@ -171,3 +171,29 @@ def test_report_is_stable_across_calls():
     assert fx.strip_timestamp(build_report(**args)) == fx.strip_timestamp(
         build_report(**args)
     )
+
+
+# ── One report builder per tool, in core (larger refactors, 26-12-2026) ──────
+
+@pytest.mark.parametrize("core_module, panel", [
+    ("unified", "unified_fit"),
+    ("sizes", "sizes_panel"),
+    ("simple_fits", "simple_fits_panel"),
+    ("waxs_peakfit", "waxs_peakfit_panel"),
+    ("modeling", "modeling_panel"),
+    ("carbon_fit", "carbon_fit_panel"),
+])
+def test_each_tool_has_one_core_report_builder_its_panel_uses(core_module, panel):
+    """The report dict is defined once, in the tool's core module; the panel,
+    the control API (export_fit_report) and the Data Selector all go through it."""
+    import importlib
+    import inspect
+    from pathlib import Path
+
+    core = importlib.import_module(f"pyirena.core.{core_module}")
+    assert callable(getattr(core, "result_to_report_dict", None))
+    src = (Path(core.__file__).parents[1] / "gui" / f"{panel}.py").read_text(encoding="utf-8")
+    body = src[src.index("def results_for_report("):]
+    body = body[: body.index("\n    def ", 10)] if "\n    def " in body[10:] else body
+    assert "result_to_report_dict" in body, f"{panel}.results_for_report builds its own dict"
+    assert inspect.signature(core.result_to_report_dict)

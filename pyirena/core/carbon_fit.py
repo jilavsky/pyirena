@@ -1705,3 +1705,35 @@ class CarbonFitModel:
             I_porod=comps['porod'] + comps['background'],
             I_mp=comps['mp'], I_waxs=comps['waxs'], residuals=resid,
         )
+
+
+def result_to_report_dict(model: "CarbonFitModel",
+                          result: Optional["CarbonFitResult"]) -> Optional[dict]:
+    """A Carbon fit in the dict shape ``load_carbon_fit_results()`` returns.
+
+    The one definition of what a Carbon report holds (saved key names, not
+    the model's internal ones); ``core.reporting`` renders it for the panel,
+    the Data Selector and the control API alike.
+    """
+    if result is None:
+        return None
+    return {
+        "timestamp": result.timestamp,
+        "success": result.success,
+        "message": result.message,
+        "formula": model.material.formula,
+        "saxs_mode": model.saxs.mode,
+        "waxs_envelope": model.waxs.envelope,
+        "n_peaks": sum(1 for p in model.peaks if p.enabled),
+        "chi_squared": result.chi_squared,
+        "reduced_chi_squared": result.reduced_chi_squared,
+        "n_points": result.n_points,
+        "n_params": result.n_params,
+        "q_min": model.q_min or None,
+        "q_max": model.q_max or None,
+        "params": result.params,
+        "params_std": result.errors,
+        "derived": result.derived,
+        "fit_quality": result.quality,
+        "warnings": list(result.warnings),
+    }

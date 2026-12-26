@@ -1962,35 +1962,14 @@ class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
     def results_for_report(self):
         """Current fit in the dict shape :mod:`pyirena.core.reporting` takes.
 
-        ``SimpleFitModel.fit()`` returns ``chi2`` / ``reduced_chi2`` while the
-        saved-and-reloaded form uses ``chi_squared`` / ``reduced_chi_squared``;
-        the mapping lives here so the panel's text matches the report the Data
-        Selector writes from the file.
+        Built by :func:`pyirena.core.simple_fits.result_to_report_dict`, the
+        one definition the control API uses too.
         """
-        if self.fit_result is None:
-            return None
-        from datetime import datetime as _dt
+        from pyirena.core.simple_fits import result_to_report_dict
 
-        r = self.fit_result
-        q_fit = r.get('q')
-        q_min = float(np.min(q_fit)) if q_fit is not None and len(q_fit) else None
-        q_max = float(np.max(q_fit)) if q_fit is not None and len(q_fit) else None
-
-        return {
-            'model':               r.get('model'),
-            'chi_squared':         r.get('chi2'),
-            'reduced_chi_squared': r.get('reduced_chi2'),
-            'dof':                 r.get('dof'),
-            'q_min':               q_min,
-            'q_max':               q_max,
-            'use_complex_bg':      bool(getattr(self.model, 'use_complex_bg', False)),
-            'params':              r.get('params', {}),
-            'params_std':          r.get('params_std', {}),
-            'derived':             r.get('derived', {}),
-            'slit_length':         float(r.get('slit_length', 0.0) or 0.0),
-            'fit_quality':         getattr(self, '_last_quality_metrics', None),
-            'timestamp':           _dt.now().strftime('%Y-%m-%d %H:%M:%S'),
-        }
+        return result_to_report_dict(
+            self.fit_result, bool(getattr(self.model, 'use_complex_bg', False)),
+            fit_quality=getattr(self, '_last_quality_metrics', None))
 
     def _data_info_for_report(self):
         """Q/I/error arrays for the report's data-summary section."""

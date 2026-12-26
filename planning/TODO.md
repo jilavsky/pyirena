@@ -98,13 +98,6 @@ these need real work, a decision, or carry risk of breaking scripts.*
 
 ### Larger refactors
 
-- **Report builders belong in core.** Each fitting panel builds its own
-  `load_<tool>_results()`-shaped dict for `core.reporting` (`results_for_report`
-  in the GUI); only Modeling has one in core (`modeling.result_to_report_dict`).
-  Moving the other five to core would let the shared `export_fit_report`
-  (api/control/common.py) give the full report for every tool instead of a
-  Markdown rendering of the JSON for Sizes, Simple Fits, WAXS and Carbon.
-
 - **`tabulate_results` (Data Selector) is ~480 lines of hand-kept column lists with magic counts.** A per-tool table of header and getter removes the alignment risk and makes adding Carbon trivial. Check first whether `api/aggregate.py` already does this (PLAN.md "Very long functions").
 - **23 functions exceed 200 lines**; longest `sizes_panel._create_control_panel` (783) and `core/reporting._build_report` (688). Split when touched (PLAN.md).
 - **One decision, several copies** — consolidations still open from the section F table:

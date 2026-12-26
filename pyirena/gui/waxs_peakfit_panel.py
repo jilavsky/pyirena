@@ -2405,39 +2405,22 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
     def results_for_report(self) -> Optional[Dict]:
         """Current peak fit in the dict shape :mod:`pyirena.core.reporting` takes.
 
-        ``WAXSPeakFitModel.fit()`` returns ``chi2`` / ``reduced_chi2`` while the
-        saved-and-reloaded form uses ``chi_squared`` / ``reduced_chi_squared``;
-        the mapping lives here so the panel's text matches the report the Data
-        Selector writes from the file.  Reads the peak rows directly, so the
-        report describes what is on screen even when the last fit is older than
-        a hand edit.
+        Built by :func:`pyirena.core.waxs_peakfit.result_to_report_dict` from
+        the peak rows on screen, so the report describes what is shown even
+        when the last fit is older than a hand edit; each row carries its own
+        fitted σ (empty once the row was edited).
         """
-        peaks = self._get_peaks()
-        if not peaks:
-            return None
-        from datetime import datetime as _dt
+        from pyirena.core.waxs_peakfit import result_to_report_dict
 
-        cached = self._last_fit_result or {}
-        # Each row carries its own fitted σ (empty once the row was edited).
-        peaks_std = [row.uncertainties() for row in self._peak_rows]
         try:
-            q_min, q_max = self._graph.get_q_range()
+            q_range = self._graph.get_q_range()
         except Exception:
-            q_min = q_max = None
-
-        return {
-            "n_peaks":             len(peaks),
-            "bg_shape":            self._bg_combo.currentText(),
-            "chi_squared":         cached.get("chi2"),
-            "reduced_chi_squared": cached.get("reduced_chi2"),
-            "dof":                 cached.get("dof"),
-            "q_min":               q_min,
-            "q_max":               q_max,
-            "peaks":               peaks,
-            "peaks_std":           peaks_std,
-            "fit_quality":         getattr(self, "_last_quality_metrics", None),
-            "timestamp":           _dt.now().strftime("%Y-%m-%d %H:%M:%S"),
-        }
+            q_range = (None, None)
+        return result_to_report_dict(
+            self._get_peaks(), self._last_fit_result,
+            peaks_std=[row.uncertainties() for row in self._peak_rows],
+            bg_shape=self._bg_combo.currentText(), q_range=q_range,
+            fit_quality=getattr(self, "_last_quality_metrics", None))
 
     def _data_info_for_report(self) -> Optional[Dict]:
         """Q/I/error arrays for the report's data-summary section."""

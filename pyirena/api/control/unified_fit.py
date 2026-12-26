@@ -1208,51 +1208,14 @@ def _report_data_info(s) -> dict:
 def _report_results_dict(s, chi_sq, quality) -> dict:
     """Session fit state as a ``load_unified_fit_results()``-shaped dict.
 
-    Lets the control layer render its report with the same builder as the GUI
-    instead of formatting a second, slightly different table of its own.
+    :func:`pyirena.core.unified.result_to_report_dict`, the one definition
+    the GUI uses too. (*chi_sq* is unused: the χ² comes from the fit result;
+    this helper put the reduced χ² under ``chi_squared`` before 1.5.0.)
     """
-    from datetime import datetime as _dt
+    from pyirena.core.unified import result_to_report_dict
 
-    import numpy as _np
-
-    model = s.model
-    intensity_model = None
-    residuals = None
-    try:
-        intensity_model = model.calculate_intensity(s.q)
-        denom = s.error if s.error is not None else s.intensity
-        residuals = (s.intensity - intensity_model) / denom
-    except Exception:
-        residuals = _np.zeros_like(s.q)
-
-    levels = []
-    for lv in model.levels[: model.num_levels]:
-        level = {
-            "G": lv.G, "Rg": lv.Rg, "B": lv.B, "P": lv.P,
-            "RgCutoff": getattr(lv, "RgCO", 0.0),
-            "correlated": bool(getattr(lv, "correlations", False)),
-            "ETA": getattr(lv, "ETA", 0.0),
-            "PACK": getattr(lv, "PACK", 0.0),
-        }
-        levels.append(level)
-
-    return {
-        "Q": s.q,
-        "intensity_data": s.intensity,
-        "intensity_model": intensity_model,
-        "intensity_error": s.error,
-        "residuals": residuals,
-        "num_levels": model.num_levels,
-        "background": float(getattr(model, "background", 0.0) or 0.0),
-        "chi_squared": chi_sq if chi_sq is not None else 0.0,
-        "levels": levels,
-        "slit_length": (
-            float(model.slit_length) if getattr(model, "use_slit_smearing", False) else 0.0
-        ),
-        "fit_quality": quality or None,
-        "timestamp": _dt.now().strftime("%Y-%m-%d %H:%M:%S"),
-    }
-
+    return result_to_report_dict(s.model, s.last_fit_result, q=s.q, intensity=s.intensity,
+                                 error=s.error, fit_quality=quality or None)
 
 def export_unified_fit_report(session_id: str, format: str = "json") -> dict:
     """Export a human-readable or machine-readable fit report.

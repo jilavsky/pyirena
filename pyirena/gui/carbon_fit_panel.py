@@ -2250,33 +2250,13 @@ class CarbonFitPanel(SeriesHostMixin, FitStampMixin, QWidget):
     def results_for_report(self):
         """The fit in the dict shape ``load_carbon_fit_results()`` produces.
 
-        The saved key names, not the model's internal ones, so the panel's
-        report, the Data Selector's report and ``export_fit_report`` cannot
-        drift apart — :mod:`pyirena.core.reporting` renders all three.
+        Built by :func:`pyirena.core.carbon_fit.result_to_report_dict`, the one
+        definition the Data Selector's report and the control API share.
         """
-        if self.fit_result is None:
-            return None
-        result = self.fit_result
-        return {
-            'timestamp': result.timestamp,
-            'success': result.success,
-            'message': result.message,
-            'formula': self.model.material.formula,
-            'saxs_mode': self.model.saxs.mode,
-            'waxs_envelope': self.model.waxs.envelope,
-            'n_peaks': sum(1 for p in self.model.peaks if p.enabled),
-            'chi_squared': result.chi_squared,
-            'reduced_chi_squared': result.reduced_chi_squared,
-            'n_points': result.n_points,
-            'n_params': result.n_params,
-            'q_min': self.model.q_min or None,
-            'q_max': self.model.q_max or None,
-            'params': result.params,
-            'params_std': result.errors,
-            'derived': result.derived,
-            'fit_quality': result.quality,
-            'warnings': list(result.warnings),
-        }
+        from pyirena.core.carbon_fit import result_to_report_dict
+
+        return result_to_report_dict(self.model, self.fit_result)
+
 
 
 # ===========================================================================

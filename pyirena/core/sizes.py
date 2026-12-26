@@ -2106,3 +2106,36 @@ def _widest_band(q, I, bg_curve, valid, sb_ratio):
     if best_lo is None:
         return None
     return best_lo, best_hi
+
+
+def result_to_report_dict(result: dict, setup: Optional[dict] = None,
+                          fit_quality: Optional[dict] = None,
+                          cursor_q_range: Optional[tuple] = None) -> Optional[dict]:
+    """A Size Distribution fit in the dict shape ``load_sizes_results()`` returns.
+
+    The one definition of what a Sizes report holds; ``core.reporting``
+    renders it. *setup* is the tool's setup state (grid, method, shape,
+    background… — the panel's ``_collect_state()`` or the API's config dict);
+    the fit's scalars and arrays are merged over it.
+    """
+    if result is None:
+        return None
+    from datetime import datetime as _dt
+
+    report = dict(setup or {})
+    report.update({
+        "r_grid":          result.get("r_grid"),
+        "distribution":    result.get("distribution"),
+        "residuals":       result.get("residuals"),
+        "chi_squared":     result.get("chi_squared"),
+        "volume_fraction": result.get("volume_fraction"),
+        "rg":              result.get("rg"),
+        "r_rms_volume":    result.get("r_rms_volume"),
+        "n_iterations":    result.get("n_iterations"),
+        "slit_length":     float(result.get("slit_length", 0.0) or 0.0),
+        "fit_quality":     fit_quality,
+        "timestamp":       _dt.now().strftime("%Y-%m-%d %H:%M:%S"),
+    })
+    if cursor_q_range is not None:
+        report["cursor_q_min"], report["cursor_q_max"] = cursor_q_range
+    return report

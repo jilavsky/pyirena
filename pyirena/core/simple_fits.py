@@ -1830,3 +1830,35 @@ class SimpleFitModel:
                 obj.params.setdefault(name, default)
                 obj.limits.setdefault(name, (lo, hi))
         return obj
+
+
+def result_to_report_dict(result: Optional[dict], use_complex_bg: bool = False,
+                          fit_quality: Optional[dict] = None) -> Optional[dict]:
+    """A Simple Fits result in the dict shape ``load_simple_fit_results()`` returns.
+
+    The one definition of what a Simple Fits report holds; ``core.reporting``
+    renders it. ``SimpleFitModel.fit()`` says ``chi2`` / ``reduced_chi2``,
+    the saved form ``chi_squared`` / ``reduced_chi_squared``; the mapping is
+    here and nowhere else.
+    """
+    if result is None:
+        return None
+    from datetime import datetime as _dt
+
+    q_fit = result.get("q")
+    has_q = q_fit is not None and len(q_fit)
+    return {
+        "model":               result.get("model"),
+        "chi_squared":         result.get("chi2"),
+        "reduced_chi_squared": result.get("reduced_chi2"),
+        "dof":                 result.get("dof"),
+        "q_min":               float(np.min(q_fit)) if has_q else None,
+        "q_max":               float(np.max(q_fit)) if has_q else None,
+        "use_complex_bg":      bool(use_complex_bg),
+        "params":              result.get("params", {}),
+        "params_std":          result.get("params_std", {}),
+        "derived":             result.get("derived", {}),
+        "slit_length":         float(result.get("slit_length", 0.0) or 0.0),
+        "fit_quality":         fit_quality,
+        "timestamp":           _dt.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
