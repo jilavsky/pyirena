@@ -1410,10 +1410,16 @@ def compute_derived(radius_grid, vol_dist, num_dist, pop) -> dict:
 # Main engine
 # ──────────────────────────────────────────────────────────────────────────────
 
+class FitCancelled(Exception):
+    """Raised inside :meth:`ModelingEngine.fit` when its ``cancel_cb`` says stop."""
+
+
 class ModelingEngine:
     """Compute and fit multi-population size-distribution models for SAS data."""
 
     def __init__(self) -> None:
+        # Set by fit() for its duration; _residuals polls it ("Cancel Fit").
+        self._cancel_cb = None
         # "Graph Model" cache — keyed on full param hash, persists across calls
         self._g_cache: dict[str, np.ndarray] = {}
         # Fit-time smart cache — keyed on (r_grid, form_factor, ff_params, contrast)
@@ -2001,6 +2007,8 @@ class ModelingEngine:
         :meth:`fit` to report. A model that fails at the *starting* parameters
         is a different matter — ``fit`` checks that up front and raises.
         """
+        if self._cancel_cb is not None and self._cancel_cb():
+            raise FitCancelled("Fit cancelled by user.")
         self._unpack_params(x, keys, config)
         try:
             I_model, _, _, _ = self.total_intensity_maybe_smeared(
@@ -2307,10 +2315,9 @@ class ModelingEngine:
             q:      Scattering vector [Å⁻¹].
             I:      Measured intensity [cm⁻¹].
             dI:     Measurement uncertainty (σ) [cm⁻¹].
-            cancel_cb: optional callable returning True to abort. Used by the
-                parallel global search (workers > 1) to poll for "Cancel Fit"
-                via the DE per-generation callback (the serial path cancels
-                through the GUI's per-evaluation _chi2 wrapper instead).
+            cancel_cb: optional callable returning True to abort with
+                :class:`FitCancelled`: polled on every residual evaluation,
+                and once per generation by the parallel global search.
             seed: seed for the global (differential evolution) search when
                 ``config.fit_method == 'global'``, so a global fit is
                 reproducible. None (default) leaves it unseeded. The local
@@ -2324,6 +2331,17 @@ class ModelingEngine:
                 starting parameters. Continuing would fit a model with that
                 population missing and report success for it.
         """
+        # cancel_cb is polled on every residual evaluation (FitCancelled), so
+        # a serial fit stops within one evaluation; the parallel global search
+        # also polls it once per generation.
+        self._cancel_cb = cancel_cb
+        try:
+            return self._fit_body(config, q, I, dI, cancel_cb, seed)
+        finally:
+            self._cancel_cb = None
+
+    def _fit_body(self, config, q, I, dI, cancel_cb=None, seed=None) -> "ModelingResult":
+        """The body of :meth:`fit`."""
         # Fresh fit — discard anything cached from a previous fit() call
         self._g_cache.clear()
         self._fit_g_cache.clear()
@@ -2413,9 +2431,9 @@ class ModelingEngine:
                 # Internal restart loop: re-seed the solver from its own result
                 # until χ² stops improving, so scripts (which cannot re-press
                 # Fit) get the fully-settled result on the first call. The
-                # Modeling GUI worker wraps self._residuals to raise on each
-                # evaluation for "Cancel Fit"; because every restart calls
-                # self._residuals, cancellation stays responsive across the loop.
+                # self._residuals polls cancel_cb (FitCancelled) on every
+                # evaluation; because every restart calls it, cancellation
+                # stays responsive across the loop.
                 #
                 # The restart threshold is RELATIVE (1e-4·χ²). A model that
                 # structurally cannot reach the data (e.g. a huge low-Q upturn
@@ -2461,6 +2479,8 @@ class ModelingEngine:
                             return least_squares(
                                 self._residuals, x_seed_, jac=self._jacobian,
                                 **ls_common)
+                        except FitCancelled:
+                            raise
                         except Exception:
                             # Analytic Jacobian failed; refit with finite
                             # differences from the same seed (same answer,

@@ -67,7 +67,6 @@ from pyirena.gui._qt import (
     QSplitter,
     Qt,
     QTabWidget,
-    QThread,
     QUrl,
     QVBoxLayout,
     QWidget,
@@ -534,37 +533,6 @@ class SaxsMorphGraphWindow(QWidget):
 
 
 # ---------------------------------------------------------------------------
-# Background worker thread
-# ---------------------------------------------------------------------------
-
-class _CalcWorker(QThread):
-    """Runs SaxsMorphEngine.compute_voxelgram() on a background thread.
-
-    Using a real QThread (rather than QTimer.singleShot which still blocks
-    the main thread) keeps the GUI fully responsive during the calculation.
-    """
-    finished = Signal(object)   # SaxsMorphResult
-    error = Signal(str)
-
-    def __init__(self, engine, config, q, I, dI, parent=None):
-        super().__init__(parent)
-        self._engine = engine
-        self._config = config
-        self._q, self._I, self._dI = q, I, dI
-
-    def run(self):
-        try:
-            result = self._engine.compute_voxelgram(
-                self._config, self._q, self._I, self._dI,
-                voxel_size_override=self._config.voxel_size_render,
-            )
-            self.finished.emit(result)
-        except Exception as exc:
-            log.exception("Error traceback")
-            self.error.emit(str(exc))
-
-
-# ---------------------------------------------------------------------------
 # Main panel
 # ---------------------------------------------------------------------------
 
@@ -592,13 +560,14 @@ class SaxsMorphPanel(QWidget):
         # Bumped by every set_data: a 3D calculation started on the previous
         # data must not land on the new one.
         self._data_generation = 0
-        self._calc_generation = 0
 
         self._engine = SaxsMorphEngine()
         self._state = StateManager()
-        self._calc_worker: Optional[_CalcWorker] = None
         self._calc_start_time: float = 0.0
-        self._calculating: bool = False
+        # Calculate 3D runs through the shared job runner (gui/fit_worker.py),
+        # as the fit tools do; it had its own QThread until 26-12-2026.
+        from pyirena.gui.fit_worker import FitJobRunner
+        self._jobs = FitJobRunner(self)
 
         self._building = True
         self._build_ui()
@@ -627,6 +596,8 @@ class SaxsMorphPanel(QWidget):
                              splitters={'main': splitter})
         # ⌘W / Ctrl+W to close, F1 for help (GitHub issue #16).
         install_standard_shortcuts(self, on_help=self._help_btn)
+        # No new file while Calculate 3D runs (its result would be dropped).
+        self._jobs.add_lock(self.data_loader)
 
     def _build_left_panel(self) -> QWidget:
         panel = QWidget()
@@ -1338,7 +1309,7 @@ class SaxsMorphPanel(QWidget):
 
     def _on_calculate(self):
         # Re-entrancy guard: any OS-queued click while busy is dropped.
-        if self._calculating:
+        if self._jobs.busy:
             return
         if self._data_q is None:
             QMessageBox.warning(self, 'No data', 'Open a data file first.')
@@ -1381,39 +1352,37 @@ class SaxsMorphPanel(QWidget):
                 if btn != QMessageBox.StandardButton.Yes:
                     return
 
-        # Show the busy banner and disable the button IMMEDIATELY so the
-        # user gets visual feedback before the compute starts.
-        self._calculating = True
-        self.btn_calc.setEnabled(False)
         self.graph.set_status(
             f'Calculating 3D at {cfg.voxel_size_render}³ … '
             f'(smooth σ={cfg.smooth_sigma:.1f}) please wait.',
             style='working',
         )
-        QApplication.processEvents()   # repaint before spawning thread
+        # repaint(), not processEvents(): show the banner without dispatching
+        # queued clicks (GUI rule, review section F).
+        self.graph.repaint()
 
-        # Run the compute in a background QThread so the GUI stays
-        # fully responsive (no beach ball on macOS).
+        # One uninterruptible numpy calculation, off the GUI thread; the
+        # runner disables Calculate 3D meanwhile and drops the result if new
+        # data arrive (review #29).
         self._calc_start_time = time.perf_counter()
-        self._calc_generation = self._data_generation
-        self._calc_worker = _CalcWorker(
-            self._engine, cfg, self._data_q, self._data_I, self._data_dI,
-            parent=self,
-        )
-        self._calc_worker.finished.connect(self._on_calc_done)
-        self._calc_worker.error.connect(self._on_calc_error)
-        self._calc_worker.start()
+        engine = self._engine
+        q, I, dI = (np.array(a) if a is not None else None
+                    for a in (self._data_q, self._data_I, self._data_dI))
+
+        def job(progress_cb, cancel_cb):
+            return engine.compute_voxelgram(cfg, q, I, dI,
+                                            voxel_size_override=cfg.voxel_size_render)
+
+        self._jobs.start(job, self._on_calc_done, on_error=self._on_calc_error,
+                         on_stale=self._on_calc_stale, button=self.btn_calc)
+
+    def _on_calc_stale(self):
+        """Calculate 3D finished after new data were loaded: drop it (review #29)."""
+        self.graph.set_status('Calculation finished for the previous data set '
+                              'and was discarded; Calculate 3D again.', style='error')
 
     def _on_calc_done(self, result):
         elapsed_s = time.perf_counter() - self._calc_start_time
-        if self._calc_generation != self._data_generation:
-            # New data arrived while this ran: the result belongs to the
-            # previous file and is dropped (review #29).
-            self.btn_calc.setEnabled(True)
-            self._calculating = False
-            self.graph.set_status('Calculation finished for the previous data set '
-                                  'and was discarded; Calculate 3D again.', style='error')
-            return
         self._last_result = result
 
         # Reflect derived value back into the read-only field
@@ -1424,15 +1393,11 @@ class SaxsMorphPanel(QWidget):
             self.phi_edit.setText(_fmt(cfg_out.volume_fraction))
 
         self._update_after_eval(result, elapsed_s=elapsed_s)
-        self.btn_calc.setEnabled(True)
-        self._calculating = False
         self.save_state()
 
     def _on_calc_error(self, msg: str):
         self.graph.set_status(f'Calculate 3D failed: {msg}', style='error')
         QMessageBox.critical(self, 'Calculate 3D failed', msg)
-        self.btn_calc.setEnabled(True)
-        self._calculating = False
 
     def _update_after_eval(self, result: SaxsMorphResult,
                            elapsed_s: Optional[float] = None):
@@ -1583,6 +1548,7 @@ class SaxsMorphPanel(QWidget):
         voxelgram into the newly loaded file (review #29).
         """
         self._data_generation += 1
+        self._jobs.invalidate()        # a running Calculate 3D belongs to the old data
         self._last_result = None
         self.btn_save.setEnabled(False)
         try:
@@ -1747,15 +1713,14 @@ class SaxsMorphPanel(QWidget):
 
         A running *Calculate 3D* cannot be interrupted (one large numpy step),
         and this panel deletes itself on close, which would destroy the
-        running QThread and abort the process. The worker is detached instead:
-        it finishes in the background and its result is discarded (review 37).
+        running QThread and abort the process. The job is abandoned instead
+        (FitJobRunner.abandon): it finishes in the background and its result
+        is discarded (review 37).
         """
-        from pyirena.gui.fit_worker import detach_thread
         try:
-            detach_thread(self._calc_worker)
+            self._jobs.abandon()
         except Exception:
             log.debug("suppressed exception", exc_info=True)
-        self._calc_worker = None
         # Then tear down the 3D viewer (PyVista + VTK)
         try:
             graph = getattr(self, 'graph', None)

@@ -72,7 +72,6 @@ from pyirena.gui._qt import (
     QSplitter,
     Qt,
     QTabWidget,
-    QThread,
     QTimer,
     QUrl,
     QVBoxLayout,
@@ -2216,108 +2215,6 @@ class ModelingGraphWindow(QWidget):
 # Background worker threads
 # ──────────────────────────────────────────────────────────────────────────────
 
-class _FitCancelled(Exception):
-    """Raised when the user cancels a fit in progress."""
-
-
-class _FitWorker(QThread):
-    """Runs ModelingEngine.fit() off the GUI thread."""
-    finished = Signal(object)   # ModelingResult
-    error    = Signal(str)
-
-    def __init__(self, engine, config, q, I, dI, parent=None):
-        super().__init__(parent)
-        self._engine = engine
-        self._config = config
-        self._q, self._I, self._dI = q, I, dI
-        self._cancelled = False
-
-    def cancel(self):
-        """Request cancellation — checked by the callback injected into the solver."""
-        self._cancelled = True
-
-    def run(self):
-        try:
-            # Inject a cancellation callback that raises on each function evaluation
-            original_residuals = self._engine._residuals
-            original_chi2 = self._engine._chi2
-            worker = self
-
-            def _checked_residuals(x, *args, **kwargs):
-                if worker._cancelled:
-                    raise _FitCancelled('Fit cancelled by user.')
-                return original_residuals(x, *args, **kwargs)
-
-            def _checked_chi2(x, *args, **kwargs):
-                if worker._cancelled:
-                    raise _FitCancelled('Fit cancelled by user.')
-                return original_chi2(x, *args, **kwargs)
-
-            self._engine._residuals = _checked_residuals
-            self._engine._chi2 = _checked_chi2
-            try:
-                # cancel_cb lets the parallel global search (workers > 1) poll
-                # for cancellation via the DE per-generation callback, since its
-                # worker processes can't see the wrapped _chi2 above.
-                result = self._engine.fit(
-                    self._config, self._q, self._I, self._dI,
-                    cancel_cb=lambda: worker._cancelled,
-                )
-                self.finished.emit(result)
-            finally:
-                # Restore original methods
-                self._engine._residuals = original_residuals
-                self._engine._chi2 = original_chi2
-        except _FitCancelled:
-            self.error.emit('Fit cancelled by user.')
-        except Exception as exc:
-            log.exception("Error traceback")
-            self.error.emit(str(exc))
-
-
-class _MCWorker(QThread):
-    """Runs ModelingEngine.calculate_uncertainty_mc() off the GUI thread."""
-    progress = Signal(int, int)  # (passes_done, total_runs)
-    finished = Signal(dict)      # stds dict
-    error    = Signal(str)
-
-    def __init__(self, engine, config, q, I, dI, n_runs, workers=None, parent=None):
-        super().__init__(parent)
-        self._engine = engine
-        self._config = config
-        self._q, self._I, self._dI = q, I, dI
-        self._n_runs = n_runs
-        self._workers = workers
-        self._cancelled = False
-
-    def cancel(self):
-        """Request cancellation — polled between MC passes.
-
-        A pass already in flight is not interrupted, so this takes effect within
-        roughly one pass; the uncertainties from completed passes are kept.
-        """
-        self._cancelled = True
-
-    @property
-    def cancelled(self) -> bool:
-        return self._cancelled
-
-    def run(self):
-        try:
-            worker = self
-            stds = self._engine.calculate_uncertainty_mc(
-                self._config, self._q, self._I, self._dI,
-                n_runs=self._n_runs,
-                progress_cb=lambda i, n: self.progress.emit(i, n),
-                cancel_cb=lambda: worker._cancelled,
-                workers=self._workers,
-            )
-            self.finished.emit(stds)
-        except Exception as exc:
-            log.exception("Error traceback")
-            self.error.emit(str(exc))
-
-
 # ──────────────────────────────────────────────────────────────────────────────
 # Main panel
 # ──────────────────────────────────────────────────────────────────────────────
@@ -2345,16 +2242,18 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self._data_dI: Optional[np.ndarray] = None
         self._file_path: Optional[Path] = None
         self._last_result: Optional[ModelingResult] = None
-        self._fit_pending = False     # fit started, result not yet delivered
         # Bumped on every set_data; a fit/MC that finishes under a different
         # generation ran on the previous data and is discarded (review #26).
         self._data_generation = 0
-        self._job_generation = 0
+        # Fit and Monte Carlo run through the shared job runner, as in every
+        # other fit tool (gui/fit_worker.py; this panel had its own threads
+        # until 26-12-2026). Created first, so signals fired while the panel
+        # is built can ask whether a job runs; controls are added below.
+        from pyirena.gui.fit_worker import FitJobRunner
+        self._jobs = FitJobRunner(self)
 
         self._engine = ModelingEngine()
         self._state = StateManager()
-        self._fit_worker: Optional[_FitWorker] = None
-        self._mc_worker: Optional[_MCWorker] = None
         self._mc_progress: tuple = (0, 0)   # (passes done, total) for the status line
         self._pre_fit_state: Optional[dict] = None   # snapshot for Revert
 
@@ -2394,6 +2293,9 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
                              splitters={'main': splitter})
         # ⌘W / Ctrl+W to close, F1 for help (GitHub issue #16).
         install_standard_shortcuts(self, on_help=self._help_btn)
+        # Locked while a fit or MC runs; the job's own button becomes Cancel.
+        self._jobs.add_lock(self.data_loader, self.btn_graph, self.btn_fit,
+                            self.btn_mc, self.btn_revert, self.btn_save)
         # Series drawer (hidden until its button on the loader row is pressed).
         attach_series_drawer(self, splitter)
 
@@ -2872,7 +2774,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             return
         if self._data_q is None:
             return
-        if self._fit_worker is not None and self._fit_worker.isRunning():
+        if self._jobs.busy:
             return
         self._auto_update_pending = True
         if not self._auto_update_timer.isActive():
@@ -2883,8 +2785,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         re-arm if more changes arrived during the (blocking) graph call."""
         self._auto_update_pending = False
         if (self.autoupdate_cb.isChecked() and self._data_q is not None
-                and not (self._fit_worker is not None
-                         and self._fit_worker.isRunning())):
+                and not self._jobs.busy):
             self.graph_model(silent=True)
         if self._auto_update_pending and not self._auto_update_timer.isActive():
             self._auto_update_timer.start()
@@ -3163,6 +3064,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self._data_dI = dI
         self._fit_data_arrays = None   # belongs to the previous data
         self._data_generation += 1
+        self._jobs.invalidate()       # a running fit/MC belongs to the old data
         self._fit_stamp = None   # no fit belongs to the new data (#27)
 
         # New data invalidate the previous fit. Without this, Store in File
@@ -3172,7 +3074,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self._last_result = None
         self._last_quality_metrics = None
         self.btn_save.setEnabled(False)
-        if self._mc_worker is None or not self._mc_worker.isRunning():
+        if not self._jobs.busy:
             self.btn_mc.setEnabled(False)
 
         self._refresh_slit_ui_from_data(slit_length, is_slit_smeared, filepath)
@@ -3215,10 +3117,6 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self.btn_fix_limits.setEnabled(not self.no_limits_cb.isChecked())
 
     # ── Series drawer hooks (see gui/series/host.py) ─────────────────────────
-
-    def series_fit_busy(self) -> bool:
-        mc_running = self._mc_worker is not None and self._mc_worker.isRunning()
-        return bool(self._fit_pending or mc_running)
 
     def series_has_data(self) -> bool:
         return self._data_q is not None
@@ -3399,10 +3297,9 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
 
     def run_fit(self):
         """Start a background fit and update GUI when done."""
-        # If already fitting, treat click as a cancel request
-        if self._fit_worker is not None and self._fit_worker.isRunning():
-            self._fit_worker.cancel()
-            self.btn_fit.setEnabled(False)
+        # A click while a fit runs cancels it (the button reads "Cancel Fit").
+        if self._jobs.busy:
+            self._jobs.cancel()
             self.graph.set_status('Cancelling fit …', 'working')
             return
 
@@ -3425,53 +3322,31 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         }
 
         self._engine.clear_cache()
-        self.btn_fit.setText('Cancel Fit')
-        set_button_role(self.btn_fit, 'stop')
-        self.btn_graph.setEnabled(False)
-        self.btn_mc.setEnabled(False)
-        self.btn_revert.setEnabled(False)
         self.graph.set_status('Fitting … please wait.', 'working')
-
+        # The shared job runner (gui/fit_worker.py, as every other fit tool):
+        # locks the controls, turns Fit into "Cancel Fit", drops the result if
+        # new data arrived meanwhile. The engine polls cancel_cb on every
+        # evaluation (core/modeling.FitCancelled).
         self._fit_data_arrays = self._fit_arrays()
-        self._fit_worker = _FitWorker(
-            self._engine, config, *self._fit_data_arrays,
-            parent=self,
-        )
-        self._fit_worker.finished.connect(self._on_fit_done)
-        self._fit_worker.error.connect(self._on_fit_error)
-        self._fit_pending = True
-        self._start_job()
-        self._fit_worker.start()
+        q, I, dI = (np.array(a) for a in self._fit_data_arrays)
+        engine = self._engine
 
-    # ── Background-job bookkeeping (review #26) ──────────────────────────────
+        def job(progress_cb, cancel_cb):
+            return engine.fit(config, q, I, dI, cancel_cb=cancel_cb)
 
-    def _start_job(self) -> None:
-        """A fit or MC starts: no new file may be loaded until it ends."""
-        self._job_generation = self._data_generation
-        self.data_loader.setEnabled(False)
+        self._jobs.start(job, self._on_fit_done, on_error=self._on_fit_error,
+                         on_stale=self._on_job_stale, button=self.btn_fit,
+                         cancellable=True, busy_text='Cancel Fit')
 
-    def _end_job(self) -> bool:
-        """A fit or MC ended. Returns False when it ran on the previous data."""
-        self.data_loader.setEnabled(True)
-        if self._job_generation == self._data_generation:
-            return True
+    def _on_job_stale(self) -> None:
+        """A fit or MC finished after new data were loaded: drop it."""
         self.graph.set_status(
             'The job started on the previous data finished after new data were '
             'loaded; its result was discarded. Fit again.', 'warning')
-        return False
-
-    def _restore_fit_button(self):
-        """Restore the Fit button to its normal appearance after fitting/cancel."""
-        self.btn_fit.setText('Fit')
-        set_button_role(self.btn_fit, 'primary')
+        self.btn_mc.setEnabled(self._last_result is not None)
+        self.btn_save.setEnabled(self._last_result is not None)
 
     def _on_fit_done(self, result):
-        self._fit_pending = False
-        self._restore_fit_button()
-        if not self._end_job():
-            self.btn_fit.setEnabled(True)
-            self.btn_graph.setEnabled(True)
-            return
         self._last_result = result
 
         try:
@@ -3554,15 +3429,12 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self._stamp_fit()
 
     def _on_fit_error(self, msg: str):
-        self._fit_pending = False
-        self._restore_fit_button()
-        if not self._end_job():
-            self.btn_fit.setEnabled(True)
-            self.btn_graph.setEnabled(True)
-            return
-        self.graph.set_status(f'Fit error: {msg}', 'error')
-        self.btn_fit.setEnabled(True)
-        self.btn_graph.setEnabled(True)
+        if 'cancelled' in msg.lower():
+            self.graph.set_status('Fit cancelled.', 'warning')
+        else:
+            self.graph.set_status(f'Fit error: {msg}', 'error')
+        self.btn_mc.setEnabled(self._last_result is not None)
+        self.btn_save.setEnabled(self._last_result is not None)
         self.btn_revert.setEnabled(self._pre_fit_state is not None)
 
     def revert_to_pre_fit(self):
@@ -3583,12 +3455,10 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
 
     def calc_uncertainty_mc(self):
         """Start Monte-Carlo uncertainty estimation in a background thread."""
-        # If MC is already running, treat the click as a cancel request — same
-        # pattern as the Fit button. Passes already in flight finish, so this
-        # takes effect within roughly one pass.
-        if self._mc_worker is not None and self._mc_worker.isRunning():
-            self._mc_worker.cancel()
-            self.btn_mc.setEnabled(False)
+        # A click while MC runs cancels it (passes in flight finish, so this
+        # takes effect within roughly one pass; finished passes are kept).
+        if self._jobs.busy:
+            self._jobs.cancel()
             self.graph.set_status(
                 'Cancelling MC — waiting for passes in flight …', 'working')
             return
@@ -3599,28 +3469,20 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
 
         n = self.n_runs_spin.value()
         self._mc_progress = (0, n)
-        self.btn_mc.setText('Cancel MC')
-        set_button_role(self.btn_mc, 'stop')
-        self.btn_fit.setEnabled(False)
         self.graph.set_status(f'Starting MC — 0 / {n} passes …', 'working')
+        config = deepcopy(self._last_result.config)
+        q, I, dI = (np.array(a) for a in self._fit_arrays())
+        engine = self._engine
+        workers = self.mc_workers_spin.value()
 
-        self._mc_worker = _MCWorker(
-            self._engine, deepcopy(self._last_result.config),
-            *self._fit_arrays(), n_runs=n,
-            workers=self.mc_workers_spin.value(),
-            parent=self,
-        )
-        self._mc_worker.progress.connect(self._on_mc_progress)
-        self._mc_worker.finished.connect(self._on_mc_done)
-        self._mc_worker.error.connect(self._on_mc_error)
-        self._start_job()
-        self._mc_worker.start()
+        def job(progress_cb, cancel_cb):
+            return engine.calculate_uncertainty_mc(
+                config, q, I, dI, n_runs=n, progress_cb=progress_cb,
+                cancel_cb=cancel_cb, workers=workers)
 
-    def _restore_mc_button(self):
-        """Restore the MC button to its normal appearance after a run/cancel."""
-        self.btn_mc.setText('Calc. Uncertainty (MC)')
-        set_button_role(self.btn_mc, 'analysis')
-        self.btn_mc.setEnabled(True)
+        self._jobs.start(job, self._on_mc_done, on_error=self._on_mc_error,
+                         on_progress=self._on_mc_progress, on_stale=self._on_job_stale,
+                         button=self.btn_mc, cancellable=True, busy_text='Cancel MC')
 
     def _on_mc_progress(self, done: int, total: int):
         # Passes complete out of order when running in parallel, so this is a
@@ -3629,18 +3491,12 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self.graph.set_status(f'MC uncertainty — {done} / {total} passes …', 'working')
 
     def _on_mc_done(self, stds: dict):
-        if not self._end_job():
-            self._restore_mc_button()
-            self.btn_mc.setEnabled(self._last_result is not None)
-            self.btn_fit.setEnabled(True)
-            return
         if self._last_result is not None:
             self._last_result.params_std = stds
 
-        cancelled = self._mc_worker is not None and self._mc_worker.cancelled
+        cancelled = self._jobs.cancelled
         done, total = getattr(self, '_mc_progress', (0, 0))
-        self._restore_mc_button()
-        self.btn_fit.setEnabled(True)
+        self.btn_save.setEnabled(self._last_result is not None)
 
         if stds:
             from pyirena.gui.fmt_utils import eng_fmt
@@ -3664,14 +3520,8 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             )
 
     def _on_mc_error(self, msg: str):
-        if not self._end_job():
-            self._restore_mc_button()
-            self.btn_mc.setEnabled(self._last_result is not None)
-            self.btn_fit.setEnabled(True)
-            return
         self.graph.set_status(f'MC error: {msg}', 'error')
-        self._restore_mc_button()
-        self.btn_fit.setEnabled(True)
+        self.btn_save.setEnabled(self._last_result is not None)
 
     # ── Save / Export ─────────────────────────────────────────────────────────
 
@@ -3957,8 +3807,13 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self.graph.set_status('Parameters reset to defaults.', 'success')
 
     def closeEvent(self, event):
-        """Save state automatically when the window is closed."""
+        """Save state when the window closes; let a running fit or MC go.
+
+        The job is cancelled and its thread detached (FitJobRunner.abandon):
+        no wait at close, and no running QThread destroyed with the panel.
+        """
         self.save_state()
+        self._jobs.abandon()
         super().closeEvent(event)
 
 

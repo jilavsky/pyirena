@@ -164,7 +164,10 @@ class FitWorker(QThread):
             result = self._job(lambda a, b: self.progress.emit(a, b),
                                lambda: self._cancelled)
         except Exception as exc:
-            log.exception("Background fit job failed")
+            if self._cancelled:              # the user asked it to stop
+                log.info("Background job cancelled: %s", exc)
+            else:
+                log.exception("Background fit job failed")
             self.failed.emit(str(exc) or exc.__class__.__name__)
             return
         self.succeeded.emit(result)
@@ -311,6 +314,23 @@ class FitJobRunner(QObject):
         self._on_done = self._on_error = self._on_progress = None
         if not worker.wait(int(timeout_s * 1000)):
             log.warning("Background fit still running after %.0f s at window close", timeout_s)
+
+    def abandon(self) -> None:
+        """Cancel the running job and let it finish on its own (non-blocking).
+
+        For a window that closes while a job runs: the job is asked to stop,
+        its callbacks are dropped, and its thread is detached
+        (:func:`detach_thread`) so neither waiting for it nor destroying it
+        blocks or aborts the GUI.
+        """
+        worker = self._worker
+        if worker is None:
+            return
+        worker.cancel()
+        self._on_done = self._on_error = self._on_progress = self._on_stale = None
+        detach_thread(worker)
+        self._worker = None
+        self._pending = False
 
     # ── delivery (GUI thread) ────────────────────────────────────────────
 

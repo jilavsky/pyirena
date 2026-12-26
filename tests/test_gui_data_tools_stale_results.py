@@ -274,27 +274,33 @@ def test_saxs_morph_new_data_drops_result_and_late_calculation(app):
     from pyirena.gui.saxs_morph_panel import SaxsMorphPanel
     from pyirena.state.state_manager import StateManager
 
+    import threading
+
+    from pyirena.gui.fit_worker import FitJobRunner
+
     stub = MagicMock()
     stub._state = StateManager()
     stub._data_generation = 0
-    stub._calc_generation = 0
     stub._last_result = None
     stub._pending_q_range = None
+    stub._jobs = FitJobRunner(None)      # Calculate 3D runs through the shared runner
     stub._invalidate_result = lambda: SaxsMorphPanel._invalidate_result(stub)
     q = np.geomspace(1e-3, 0.3, 120)
     I = 1e-3 * q ** -4 + 0.1
 
     SaxsMorphPanel.set_data(stub, q, I, 0.05 * I, "A.h5")
     stub._last_result = "result for A"
-    stub._calc_generation = stub._data_generation    # a calculation started on A
+    gate = threading.Event()
+    done, stale = [], []
+    stub._jobs.start(lambda p, c: (gate.wait(10), "A's voxelgram")[1], done.append,
+                     on_stale=lambda: stale.append(True))   # a calculation started on A
     stub.btn_save.setEnabled.reset_mock()
 
     SaxsMorphPanel.set_data(stub, q, 2 * I, 0.1 * I, "B.h5")
     assert stub._last_result is None
     stub.btn_save.setEnabled.assert_called_with(False)
 
-    stub._calc_start_time = 0.0
-    stub._update_after_eval.reset_mock()
-    SaxsMorphPanel._on_calc_done(stub, MagicMock())  # A's calculation lands late
+    gate.set()                                   # A's calculation lands late
+    assert stub._jobs.wait(10)
+    assert done == [] and stale == [True]
     assert stub._last_result is None
-    stub._update_after_eval.assert_not_called()
