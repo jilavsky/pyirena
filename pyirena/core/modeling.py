@@ -49,10 +49,12 @@ from typing import Optional
 
 import numpy as np
 from scipy.optimize import differential_evolution, least_squares, minimize
-from scipy.special import erf as _scipy_erf
 
 from pyirena.core import peak_shapes as _ps
 from pyirena.core.unified import sphere_amplitude as _sphere_amplitude
+from pyirena.core.unified import unified_K as _unified_K
+from pyirena.core.unified import unified_level_intensity as _unified_level_intensity_core
+from pyirena.core.unified import unified_level_terms as _unified_level_terms
 
 log = logging.getLogger(__name__)
 
@@ -865,20 +867,12 @@ def _hard_sphere_sf(q: np.ndarray, radius: float,
 def unified_level_intensity(
     q: np.ndarray, pop: UnifiedLevelPopulation,
 ) -> np.ndarray:
-    """Single Beaucage Unified level intensity.  Port of unified.py calculate_level_intensity."""
-    K = 1.0 if pop.P > 3.0 else 1.06
-    Rg = max(pop.Rg, 1e-10)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        erf_term = np.maximum(_scipy_erf(K * q * Rg / np.sqrt(6.0)), 1e-10)
-        Q_star   = q / (erf_term ** 3)
-        guinier  = pop.G * np.exp(-q ** 2 * Rg ** 2 / 3.0)
-        cutoff   = np.exp(-pop.RgCO ** 2 * q ** 2 / 3.0) if pop.RgCO > 0 else 1.0
-        powerlaw = pop.B / np.maximum(Q_star, 1e-100) ** pop.P * cutoff
-    I = guinier + powerlaw
-    if pop.correlations and pop.PACK > 0:
-        I /= (1.0 + pop.PACK * _sphere_amplitude(q, pop.ETA))
-    return I
+    """Single Beaucage Unified level intensity: the shared
+    :func:`pyirena.core.unified.unified_level_intensity`, with this tool's
+    input rules (Rg clamped at 1e-10, RgCO <= 0 means no cutoff)."""
+    return _unified_level_intensity_core(
+        q, pop.G, max(pop.Rg, 1e-10), pop.B, pop.P, pop.RgCO if pop.RgCO > 0 else 0.0,
+        pop.ETA, pop.PACK, pop.correlations, K=_unified_K(pop.P))
 
 
 
@@ -919,20 +913,13 @@ def _diffraction_peak_intensity(
 
 def _unified_level_derivs(q: np.ndarray, pop) -> dict:
     """∂I/∂param for a Unified Level population; keys G, Rg, B, P, RgCO, ETA, PACK."""
-    K = 1.0 if pop.P > 3.0 else 1.06
+    K = _unified_K(pop.P)
     Rg = max(pop.Rg, 1e-10)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        u = K * q * Rg / np.sqrt(6.0)
-        erf_raw = _scipy_erf(u)
-        E = np.maximum(erf_raw, 1e-10)
-        not_clamped = erf_raw > 1e-10
-        Q_star = q / (E ** 3)
-        Q_star_safe = np.maximum(Q_star, 1e-100)
-        guinier = pop.G * np.exp(-q ** 2 * Rg ** 2 / 3.0)
-        cutoff = (np.exp(-pop.RgCO ** 2 * q ** 2 / 3.0)
-                  if pop.RgCO > 0 else np.ones_like(q))
-        power_law = pop.B / Q_star_safe ** pop.P * cutoff
+    t = _unified_level_terms(q, pop.G, Rg, pop.B, pop.P,
+                             pop.RgCO if pop.RgCO > 0 else 0.0, K)
+    u, E = t["u"], t["E"]
+    not_clamped = t["erf_raw"] > 1e-10
+    guinier, power_law = t["guinier"], t["power_law"]
     bare = guinier + power_law
     derf_du = 2.0 / np.sqrt(np.pi) * np.exp(-u ** 2)
 

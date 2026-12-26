@@ -104,6 +104,3 @@ these need real work, a decision, or carry risk of breaking scripts.*
   - Cursor range on a new file: Simple Fits and Carbon keep their own rule (`gui.q_range_ui.clamp_q_range` serves the rest, WAXS since 25-12-2026).
   - Background jobs: `FitJobRunner`, Modeling's own threads, Morph's `_CalcWorker` (`fit_worker.detach_thread` serves the last when its window closes).
   - Data Merge builds its config twice (preview against batch).
-  - Single-level Unified intensity and Q*: three copies in `unified.py`, Q* again in Simple Fits and Modeling (with 16).
-  - Peak shapes: Modeling, WAXS and Carbon (with 52).
-  - Log-log interpolation: Data Merge, Data Manipulation, SAXS Morph.
