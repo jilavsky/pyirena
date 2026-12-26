@@ -82,3 +82,40 @@ def test_merge_objective_point_set_does_not_depend_on_the_trial_background():
     # by dropping points.
     chi_small = dm._objective(np.array([0.0, 0.5, 0.0]), q1, I1, dI1, q2, I2, dI2, cfg)
     assert np.isfinite(chi_small) and chi_small < 1e30
+
+
+# ── One Merge config reader / writer (26-12-2026) ────────────────────────────
+
+def test_merge_config_round_trip_keeps_fixed_values():
+    from pyirena.core.data_merge import MERGE_SETTING_KEYS, MergeConfig
+
+    cfg = MergeConfig(q_overlap_min=0.01, q_overlap_max=0.05, fit_scale=False,
+                      fixed_scale_value=2.5, fixed_qshift_value=1e-4,
+                      fixed_background_value=0.03, slit_length_ds1=0.02)
+    d = cfg.to_dict()
+    assert set(d) == set(MERGE_SETTING_KEYS) and "slit_length_ds1" not in d
+    back = MergeConfig.from_dict(d)
+    assert back.fixed_scale_value == 2.5 and back.fixed_background_value == 0.03
+    assert back.slit_length_ds1 == 0.0          # per-file, not a setting
+
+
+def test_old_merge_config_files_still_load():
+    from pyirena.core.data_merge import MergeConfig
+
+    old = {"version": "1.0", "q_overlap_min": 0.01, "q_overlap_max": 0.05,
+           "fit_scale": True, "scale_dataset": 2, "fit_qshift": False,
+           "qshift_dataset": 0, "fit_background": True, "split_at_left_cursor": False}
+    cfg = MergeConfig.from_dict(old, slit_length_ds2=0.03)
+    assert cfg.fixed_scale_value == 1.0 and cfg.method == "interpolation"
+    assert cfg.slit_length_ds2 == 0.03
+
+
+def test_auto_overlap_range_fills_each_missing_bound():
+    from pyirena.core.data_merge import auto_overlap_range
+
+    q1 = np.geomspace(0.001, 0.1, 50)
+    q2 = np.geomspace(0.02, 1.0, 50)
+    lo, hi = auto_overlap_range(q1, q2)
+    assert 0.02 < lo < hi < 0.1
+    assert auto_overlap_range(q1, q2, q_min=0.03)[0] == 0.03
+    assert auto_overlap_range(q1, np.geomspace(0.2, 1, 10)) is None

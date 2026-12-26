@@ -1096,12 +1096,16 @@ def merge_datasets(
         )
 
     if q_overlap_min is None or q_overlap_max is None:
-        # same auto-detect the batch layer uses
-        lo = max(float(q1.min()), float(q2.min()))
-        hi = min(float(q1.max()), float(q2.max()))
-        span = hi - lo
-        q_overlap_min = lo + 0.1 * span if q_overlap_min is None else float(q_overlap_min)
-        q_overlap_max = hi - 0.1 * span if q_overlap_max is None else float(q_overlap_max)
+        # the rule batch uses too (core.data_merge.auto_overlap_range)
+        from pyirena.core.data_merge import auto_overlap_range
+        rng = auto_overlap_range(q1, q2, q_overlap_min, q_overlap_max)
+        if rng is None:
+            return _error(
+                "file1 and file2 have no Q overlap.",
+                suggestion="Merge needs two curves whose Q ranges overlap.",
+                code="BAD_Q_RANGE",
+            )
+        q_overlap_min, q_overlap_max = rng
     q_overlap_min, q_overlap_max = float(q_overlap_min), float(q_overlap_max)
     if q_overlap_max <= q_overlap_min:
         return _error(

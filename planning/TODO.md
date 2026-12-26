@@ -102,4 +102,3 @@ these need real work, a decision, or carry risk of breaking scripts.*
 - **One decision, several copies** — consolidations still open from the section F table:
   - σ ≤ 0 or missing: Modeling (GUI) and SAXS Morph moved to the shared rule 26-12-2026. Simple Fits, WAXS and Carbon keep a fallback that only direct core calls reach (GUI, batch and API run `prepare_fit_arrays` first); remove when touched.
   - Background jobs: `FitJobRunner`, Modeling's own threads, Morph's `_CalcWorker` (`fit_worker.detach_thread` serves the last when its window closes).
-  - Data Merge builds its config twice (preview against batch).

@@ -70,7 +70,7 @@ def merge_data(
         Never None: a failure that leaves no result (unreadable config or data, an exception) returns ``{'success': False, 'message', 'stage', 'output_file': None}`` (``batch._common.batch_failure``; None before 1.5.0).
     """
     _ensure_console()
-    from pyirena.core.data_merge import DataMerge, MergeConfig
+    from pyirena.core.data_merge import DataMerge, MergeConfig, auto_overlap_range
 
     file1 = Path(file1)
     file2 = Path(file2)
@@ -122,17 +122,16 @@ def merge_data(
     q_overlap_min = cfg_dict.get('q_overlap_min')
     q_overlap_max = cfg_dict.get('q_overlap_max')
     if q_overlap_min is None or q_overlap_max is None:
-        # Auto-detect: 10th–90th percentile of the Q intersection
-        q_max1 = float(q1.max());  q_min2 = float(q2.min())
-        if q_max1 <= q_min2:
+        # 10–90 % of the Q intersection, each missing bound on its own (shared
+        # with the API: core.data_merge.auto_overlap_range)
+        rng = auto_overlap_range(q1, q2, q_overlap_min, q_overlap_max)
+        if rng is None:
+            q_max1 = float(q1.max());  q_min2 = float(q2.min())
             if verbose:
                 log.info(f"[merge_data] No Q overlap detected between DS1 "
                       f"(max {q_max1:.4g}) and DS2 (min {q_min2:.4g}).")
             return batch_failure(f"No Q overlap detected between DS1 (max {q_max1:.4g}) and DS2 (min {q_min2:.4g}).", 'input')
-        q_ov_lo = max(float(q1.min()), float(q2.min()))
-        q_ov_hi = min(float(q1.max()), float(q2.max()))
-        q_overlap_min = q_ov_lo + 0.1 * (q_ov_hi - q_ov_lo)
-        q_overlap_max = q_ov_hi - 0.1 * (q_ov_hi - q_ov_lo)
+        q_overlap_min, q_overlap_max = rng
         if verbose:
             log.info(f"[merge_data] Auto overlap range: "
                   f"[{q_overlap_min:.4g}, {q_overlap_max:.4g}] Å⁻¹")
@@ -142,21 +141,11 @@ def merge_data(
     sl1 = float(cfg_dict.get('slit_length_ds1', data1.get('slit_length', 0.0)) or 0.0)
     sl2 = float(cfg_dict.get('slit_length_ds2', data2.get('slit_length', 0.0)) or 0.0)
 
-    config = MergeConfig(
-        q_overlap_min=float(q_overlap_min),
-        q_overlap_max=float(q_overlap_max),
-        fit_scale=bool(cfg_dict.get('fit_scale', True)),
-        scale_dataset=int(cfg_dict.get('scale_dataset', 2)),
-        fixed_scale_value=float(cfg_dict.get('fixed_scale_value', 1.0)),
-        fit_qshift=bool(cfg_dict.get('fit_qshift', False)),
-        fixed_qshift_value=float(cfg_dict.get('fixed_qshift_value', 0.0)),
-        qshift_dataset=int(cfg_dict.get('qshift_dataset', 0)),
-        fit_background=bool(cfg_dict.get('fit_background', True)),
-        fixed_background_value=float(cfg_dict.get('fixed_background_value', 0.0)),
-        split_at_left_cursor=bool(cfg_dict.get('split_at_left_cursor', False)),
-        slit_length_ds1=sl1,
-        slit_length_ds2=sl2,
-    )
+    # The one reader of saved merge settings (core.data_merge), so a setup
+    # saved by the GUI replays here exactly, fixed values and method included.
+    config = MergeConfig.from_dict(
+        cfg_dict, q_overlap_min=float(q_overlap_min), q_overlap_max=float(q_overlap_max),
+        slit_length_ds1=sl1, slit_length_ds2=sl2)
     if not config.fit_scale and not config.fit_background:
         log.error(f"[merge_data] Nothing to optimise for '{file1.name}' + "
                   f"'{file2.name}': fit_scale and fit_background are both "

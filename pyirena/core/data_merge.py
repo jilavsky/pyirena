@@ -86,6 +86,72 @@ class MergeConfig:
     slit_length_ds1: float = 0.0
     slit_length_ds2: float = 0.0
 
+    def to_dict(self) -> dict:
+        """The settings a merge JSON config stores (:data:`MERGE_SETTING_KEYS`).
+
+        The slit lengths are left out: they are each file's own provenance,
+        read from its dQl, and would be wrong for the next pair in a batch.
+        """
+        return {k: getattr(self, k) for k in MERGE_SETTING_KEYS}
+
+    @classmethod
+    def from_dict(cls, cfg: dict, **overrides) -> "MergeConfig":
+        """A config from a saved settings dict, with a default for every field.
+
+        One reader for the GUI's *Load params*, batch and the API, so a setup
+        saved by the GUI replays exactly in batch (until 1.5.0 the export left
+        out the fixed scale / Q shift / background and the method, and batch
+        used 1.0 / 0 / 0). *overrides* (the overlap bounds, the pair's slit
+        lengths) win over *cfg*.
+        """
+        cfg = dict(cfg or {})
+        cfg.update({k: v for k, v in overrides.items() if v is not None})
+        d = cls(q_overlap_min=0.0, q_overlap_max=0.0)
+        kw = {}
+        for name, conv in _MERGE_FIELD_TYPES.items():
+            value = cfg.get(name)
+            kw[name] = conv(value) if value is not None else getattr(d, name)
+        return cls(**kw)
+
+
+#: Keys of a saved merge settings dict (MergeConfig.to_dict / from_dict).
+MERGE_SETTING_KEYS = (
+    "q_overlap_min", "q_overlap_max",
+    "fit_scale", "scale_dataset", "fixed_scale_value",
+    "fit_qshift", "fixed_qshift_value", "qshift_dataset",
+    "fit_background", "fixed_background_value",
+    "method", "split_at_left_cursor",
+)
+
+_MERGE_FIELD_TYPES = {
+    "q_overlap_min": float, "q_overlap_max": float,
+    "fit_scale": bool, "scale_dataset": int, "fixed_scale_value": float,
+    "fit_qshift": bool, "fixed_qshift_value": float, "qshift_dataset": int,
+    "fit_background": bool, "fixed_background_value": float,
+    "method": str, "split_at_left_cursor": bool,
+    "slit_length_ds1": float, "slit_length_ds2": float,
+}
+
+
+def auto_overlap_range(q1, q2, q_min=None, q_max=None):
+    """Overlap bounds for a merge: 10–90 % of the Q intersection.
+
+    Each missing bound is filled on its own (a given bound is kept). Returns
+    ``(q_min, q_max)``, or None when the two Q ranges do not overlap.
+    """
+    q1 = np.asarray(q1, dtype=float)
+    q2 = np.asarray(q2, dtype=float)
+    q1 = q1[np.isfinite(q1)]
+    q2 = q2[np.isfinite(q2)]
+    lo = max(float(q1.min()), float(q2.min()))
+    hi = min(float(q1.max()), float(q2.max()))
+    if hi <= lo:
+        return None
+    span = hi - lo
+    q_min = lo + 0.1 * span if q_min is None else float(q_min)
+    q_max = hi - 0.1 * span if q_max is None else float(q_max)
+    return q_min, q_max
+
 
 @dataclass
 class MergeResult:
