@@ -25,6 +25,7 @@ from pyirena.core.simple_fits import (
     MODEL_REGISTRY,
     SimpleFitModel,
     _resolve_model_name,
+    upgrade_legacy_params,
 )
 from pyirena.gui._qt import (
     QCheckBox,
@@ -2283,8 +2284,12 @@ class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
             state.get('invariant_porod_tail', False))
         self.model.bg_prefit = dict(state.get('bg_prefit') or {})
 
-        saved_params = state.get('params', {})
-        saved_limits = state.get('param_limits', {})
+        saved_params = dict(state.get('params', {}) or {})
+        saved_limits = dict(state.get('param_limits', {}) or {})
+        self._saved_param_fixed = dict(state.get('param_fixed', {}) or {})
+        # Pre-1.5.0 parameters (Teubner-Strey's Prefactor/A/C1/C2) → current.
+        upgrade_legacy_params(model_name, saved_params, saved_limits,
+                              self._saved_param_fixed)
         if saved_params:
             self.model.params.update(saved_params)
         if saved_limits:
@@ -2306,7 +2311,7 @@ class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
                 del self.model.limits[stale_key]
 
         # Restore "Fit?" (fixed) states — stored as {name: True if fixed}
-        self._saved_param_fixed = state.get('param_fixed', {})
+        # (self._saved_param_fixed was read, and upgraded, above.)
 
         # Update UI controls (signals blocked to avoid cascading rebuilds)
         self.model_combo.blockSignals(True)

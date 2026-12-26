@@ -18,7 +18,8 @@ From SimpleFits:
 
 From SystemSpecificModels:
   * Debye-Bueche         — Prefactor·Eta²·ξ³/(1+Q²ξ²)²
-  * Teubner-Strey        — Prefactor/(A+C1·Q²+C2·Q⁴)
+  * Teubner-Strey        — I0/(1+C1·Q²+C2·Q⁴), fitted as I0, CorrLength ξ,
+                           RepeatDist d
   * Benedetti-Ciccariello — coated-interface Porod law
   * Hermans               — lamellar structure (complex exponential form)
   * Hybrid Hermans        — Hermans at Q2* + Unified levels 2 and 3
@@ -183,10 +184,105 @@ def _debye_bueche(q: np.ndarray, Prefactor: float, Eta: float,
 
 def teubner_strey(q: np.ndarray, Prefactor: float, A: float,
                     C1: float, C2: float) -> np.ndarray:
-    """I(Q) = Prefactor/(A + C1·Q² + C2·Q⁴)"""
+    """Teubner-Strey in coefficient form, I(Q) = Prefactor/(A + C1·Q² + C2·Q⁴).
+
+    The form Igor Irena fits. Only three combinations of the four numbers
+    are determined by data; the Simple Fits model fits the physical ones
+    instead (:func:`teubner_strey_physical`). Kept for the Carbon model.
+    """
     denom = A + C1 * q**2 + C2 * q**4
     with np.errstate(divide='ignore', invalid='ignore'):
         return np.where(denom != 0.0, Prefactor / denom, 0.0)
+
+
+# ---------------------------------------------------------------------------
+# Teubner-Strey in physical parameters (decided 26-12-2026)
+#
+# Teubner & Strey, J. Chem. Phys. 87 (1987) 3195, doi:10.1063/1.453006:
+#     I(Q) = Prefactor / (A + C1·Q² + C2·Q⁴)
+#     1/ξ² = ½·√(A/C2) + C1/(4·C2)        (correlation length ξ)
+#     k²   = ½·√(A/C2) − C1/(4·C2),  d = 2π/k   (repeat distance d)
+# Multiplying Prefactor, A, C1 and C2 by one factor leaves I(Q) unchanged, so
+# a fit of the four coefficients has a free direction (Igor Irena's form).
+# Only I(0) = Prefactor/A, ξ and d are determined.  Solving the two lines
+# above with A = 1 (u = 1/ξ², v = k²):
+#     C2 = 1/(u + v)²,   C1 = 2·(u − v)·C2
+# so I(Q) = I0 / (1 + C1·Q² + C2·Q⁴).  Any ξ > 0, d > 0 gives a physically
+# valid curve: the amphiphilicity factor f_a = C1/√(4·A·C2) = (u − v)/(u + v)
+# stays inside (−1, 1) (Schubert et al., J. Chem. Phys. 101 (1994) 5343,
+# doi:10.1063/1.467387),
+# where the coefficient form could wander outside it.
+# ---------------------------------------------------------------------------
+
+def teubner_strey_coefficients(CorrLength: float,
+                               RepeatDist: float) -> tuple[float, float]:
+    """(C1, C2) of the Teubner-Strey denominator normalised to A = 1.
+
+    Args:
+        CorrLength: correlation length ξ [Å].
+        RepeatDist: repeat distance d [Å].
+
+    Returns:
+        ``(C1, C2)`` in Å² and Å⁴, for I = I0/(1 + C1·Q² + C2·Q⁴).
+    """
+    u = 1.0 / float(CorrLength) ** 2
+    v = (2.0 * np.pi / float(RepeatDist)) ** 2
+    C2 = 1.0 / (u + v) ** 2
+    return 2.0 * (u - v) * C2, C2
+
+
+def teubner_strey_physical_from_coefficients(
+        Prefactor: float, A: float, C1: float, C2: float) -> Optional[dict]:
+    """I0, CorrLength and RepeatDist of a coefficient-form Teubner-Strey curve.
+
+    Returns ``None`` when the coefficients describe no Teubner-Strey
+    structure (A ≤ 0, C2 ≤ 0, or 4·A·C2 ≤ C1², i.e. |f_a| ≥ 1), where ξ or d
+    would be imaginary.
+    """
+    Prefactor, A, C1, C2 = (float(x) for x in (Prefactor, A, C1, C2))
+    if not (A > 0.0 and C2 > 0.0 and 4.0 * A * C2 > C1 * C1):
+        return None
+    root = 0.5 * np.sqrt(A / C2)
+    u = root + C1 / (4.0 * C2)
+    v = root - C1 / (4.0 * C2)
+    return {'I0': Prefactor / A,
+            'CorrLength': float(1.0 / np.sqrt(u)),
+            'RepeatDist': float(2.0 * np.pi / np.sqrt(v))}
+
+
+def teubner_strey_derived(CorrLength: float, RepeatDist: float) -> dict:
+    """Derived Teubner-Strey quantities, for comparison with the coefficient form.
+
+    Returns ``AmphiphilicityFactor`` f_a = C1/√(4·A·C2) = (1 − k²ξ²)/(1 + k²ξ²),
+    k = 2π/d, always inside (−1, 1): −1 is the lamellar limit, I(Q) has a
+    peak only for f_a < 0 (k·ξ > 1), and +1 is the disorder line; and the
+    coefficients ``C1_norm`` = C1/A [Å²] and ``C2_norm`` = C2/A [Å⁴].
+    """
+    xi, d = abs(float(CorrLength)), abs(float(RepeatDist))
+    if not (xi > 0.0 and d > 0.0):
+        return {}
+    C1, C2 = teubner_strey_coefficients(xi, d)
+    return {'AmphiphilicityFactor': float(C1 / (2.0 * np.sqrt(C2))),
+            'C1_norm': float(C1), 'C2_norm': float(C2)}
+
+
+def teubner_strey_physical(q: np.ndarray, I0: float, CorrLength: float,
+                           RepeatDist: float) -> np.ndarray:
+    """Teubner-Strey, I(Q) = I0/(1 + C1·Q² + C2·Q⁴), from I0, ξ and d.
+
+    Args:
+        q:          Q [Å⁻¹].
+        I0:         intensity at Q = 0 [cm⁻¹].
+        CorrLength: correlation length ξ [Å].
+        RepeatDist: repeat distance (domain period) d [Å].
+
+    Reference:
+        M. Teubner, R. Strey, "Origin of the scattering peak in
+        microemulsions", J. Chem. Phys. 87 (1987) 3195,
+        https://doi.org/10.1063/1.453006.
+    """
+    C1, C2 = teubner_strey_coefficients(abs(CorrLength), abs(RepeatDist))
+    return I0 / (1.0 + C1 * q**2 + C2 * q**4)
 
 
 
@@ -620,16 +716,24 @@ def _d_debye_bueche(q, Prefactor, Eta, CorrLength):
     return np.stack([d_Pref, d_Eta, d_xi], axis=1)
 
 
-def _d_teubner_strey(q, Prefactor, A, C1, C2):
-    denom = A + C1 * q**2 + C2 * q**4
-    with np.errstate(divide='ignore', invalid='ignore'):
-        nz = denom != 0.0
-        d_Pref = np.where(nz, 1.0 / denom, 0.0)
-        base = np.where(nz, -Prefactor / denom**2, 0.0)
-        d_A = base
-        d_C1 = base * q**2
-        d_C2 = base * q**4
-    return np.stack([d_Pref, d_A, d_C1, d_C2], axis=1)
+def _d_teubner_strey_physical(q, I0, CorrLength, RepeatDist):
+    # u = 1/ξ², v = (2π/d)², S = u + v;  C2 = S⁻²,  C1 = 2(u − v)S⁻²
+    xi, d = abs(CorrLength), abs(RepeatDist)
+    u = 1.0 / xi**2
+    v = (2.0 * np.pi / d) ** 2
+    S = u + v
+    C2 = S**-2
+    C1 = 2.0 * (u - v) * C2
+    denom = 1.0 + C1 * q**2 + C2 * q**4
+    base = -I0 / denom**2
+    dC2_du = dC2_dv = -2.0 * S**-3
+    dC1_du = 2.0 * S**-2 - 4.0 * (u - v) * S**-3
+    dC1_dv = -2.0 * S**-2 - 4.0 * (u - v) * S**-3
+    du_dxi = -2.0 / xi**3
+    dv_dd = -2.0 * v / d
+    d_xi = base * (dC1_du * q**2 + dC2_du * q**4) * du_dxi
+    d_d = base * (dC1_dv * q**2 + dC2_dv * q**4) * dv_dd
+    return np.stack([1.0 / denom, d_xi, d_d], axis=1)
 
 
 # ===========================================================================
@@ -743,14 +847,16 @@ MODEL_REGISTRY: dict[str, dict] = {
         'complex_bg': True,
     },
     'Teubner-Strey': {
+        # Fitted in the quantities the data determine (decided 26-12-2026);
+        # see teubner_strey_physical.  Before 1.5.0: Prefactor, A, C1, C2,
+        # converted on read by upgrade_legacy_params.
         'params': [
-            ('Prefactor', 1.0,    1e-30, None),
-            ('A',         0.1,    1e-30, None),
-            ('C1',        -30.0,  None,  None),
-            ('C2',        5000.0, 1e-30, None),
+            ('I0',         10.0,  1e-30, None),
+            ('CorrLength', 37.0,  0.1,   100_000.0),
+            ('RepeatDist', 100.0, 0.1,   100_000.0),
         ],
-        'formula': teubner_strey,
-        'jacobian': _d_teubner_strey,
+        'formula': teubner_strey_physical,
+        'jacobian': _d_teubner_strey_physical,
         'linearization': None,
         'complex_bg': True,
     },
@@ -843,6 +949,44 @@ _LEGACY_MODEL_ALIASES: dict[str, str] = {
 def _resolve_model_name(name: str) -> str:
     """Map a legacy (misspelled) model name to its current registry key."""
     return _LEGACY_MODEL_ALIASES.get(name, name)
+
+
+#: Parameters a model had before 1.5.0, by model.  Teubner-Strey was fitted
+#: as Prefactor, A, C1, C2 (the coefficient form, one free direction).
+LEGACY_PARAMS: dict[str, tuple[str, ...]] = {
+    'Teubner-Strey': ('Prefactor', 'A', 'C1', 'C2'),
+}
+
+
+def upgrade_legacy_params(model: str, params: dict,
+                          *extra: Optional[dict]) -> bool:
+    """Convert a model's pre-1.5.0 parameters to the current ones, in place.
+
+    Teubner-Strey's Prefactor, A, C1, C2 become I0, CorrLength, RepeatDist
+    (:func:`teubner_strey_physical_from_coefficients`); coefficients that
+    describe no Teubner-Strey structure fall back to the registry defaults.
+    The old keys are removed from *params* and from every dict in *extra*
+    (limits, fixed flags, …), whose entries for them have no meaning now.
+
+    Returns:
+        True when something was converted.
+    """
+    model = _resolve_model_name(model)
+    old = LEGACY_PARAMS.get(model)
+    if not old or not any(k in params for k in old):
+        return False
+    if model == 'Teubner-Strey' and 'CorrLength' not in params:
+        defaults = {name: d for name, d, *_ in MODEL_REGISTRY[model]['params']}
+        values = [params.get(k, d) for k, d in zip(old, (1.0, 0.1, -30.0, 5000.0),
+                                                     strict=True)]
+        new = teubner_strey_physical_from_coefficients(*values)
+        params.update(new if new is not None else defaults)
+    for k in old:
+        params.pop(k, None)
+        for d in extra:
+            if d is not None:
+                d.pop(k, None)
+    return True
 
 
 # ===========================================================================
@@ -1625,17 +1769,10 @@ class SimpleFitModel:
             Rg = fitted.get('Rg', 0.0)
             derived['Thickness'] = Rg * 2.0 * np.sqrt(3.0)
         elif self.model == 'Teubner-Strey':
-            A = fitted.get('A', 1e-4)
-            C1 = fitted.get('C1', 0.0)
-            C2 = fitted.get('C2', 1e-8)
-            try:
-                xi_arg = 0.5 * np.sqrt(abs(A / C2)) + C1 / (4.0 * C2)
-                derived['CorrLength'] = 1.0 / np.sqrt(abs(xi_arg)) if xi_arg != 0 else float('nan')
-                d_arg = 0.5 * np.sqrt(abs(A / C2)) - C1 / (4.0 * C2)
-                derived['RepeatDist'] = (2.0 * np.pi / np.sqrt(abs(d_arg))
-                                         if d_arg > 0 else float('nan'))
-            except Exception:
-                log.debug("Could not derive CorrLength/RepeatDist", exc_info=True)
+            # ξ and d are fitted; for comparison with the coefficient form
+            # (Igor Irena) report C1/A, C2/A and the amphiphilicity factor.
+            derived.update(teubner_strey_derived(fitted.get('CorrLength', 37.0),
+                                                 fitted.get('RepeatDist', 100.0)))
         elif self.model == 'Unified Born Green':
             Rg1 = fitted.get('Rg1', 50.0)
             B1 = fitted.get('B1', 1e-3)
@@ -1850,6 +1987,7 @@ class SimpleFitModel:
         obj.params = dict(d.get('params', {}))
         raw_lims = d.get('limits', {})
         obj.limits = {k: tuple(v) for k, v in raw_lims.items()}
+        upgrade_legacy_params(obj.model, obj.params, obj.limits)
         obj.use_complex_bg = bool(d.get('use_complex_bg', False))
         obj.n_mc_runs = int(d.get('n_mc_runs', 50))
         obj.invariant_porod_tail = bool(d.get('invariant_porod_tail', False))

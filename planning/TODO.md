@@ -9,45 +9,6 @@ record the decision where the code will cite it and remove it here.
 
 ---
 
-## Core-shell particles: which volume does the volume fraction refer to?
-
-*Raised 24-12-2026 with the year-end code review, finding 18. Jan the same
-day.*
-
-**Today.** One convention, stated at `core/form_factors.py` ("VOLUME
-CONVENTION"): `scale` is the volume fraction of the whole particle, core plus
-all shells, and number densities divide by that volume. Finding 18 fixed the
-shapes that broke this convention (core-shell-shell, spheroids), so pyIrena
-is now consistent with itself.
-
-**Why it is a question.** Users disagree about what "the particle volume" of
-a core-shell particle is. When the core has the solvent's contrast some count
-only the shell, some the core, some core plus shell. Igor Irena let the user
-declare it for core-shell and other non-obvious shapes. pyIrena has no such
-choice.
-
-**Things to check before deciding.** How Igor offers the choice and stores it,
-which quantities it changes (volume fraction, number density, specific
-surface), and how a choice would be recorded in saved results so old files
-keep their meaning.
-
----
-
-## Scientific conventions to settle against Igor (year-end review finding 52)
-
-*Moved here 24-12-2026 from `planning/2026-year-end-code-review.md`.* All
-other items were settled on 26-12-2026 (see CHANGELOG): form-factor bin
-averaging (not needed), radius under Igor diameter names (fixed), Modeling
-pseudo-Voigt (kept), true Rg, Modeling scale = Vf, averaging rebin, Fractals
-points ∝ R³.
-
-- **Teubner-Strey has four parameters for three degrees of freedom**, as in
-  Igor. A fit started at twice the true values stays there and reports 0.3 %
-  uncertainties. The derived correlation length and spacing are correct. Left
-  for later (Jan, 26-12-2026).
-
----
-
 ## Code structure and housekeeping from the year-end review (section F)
 
 *Moved here 24-12-2026 from `planning/2026-year-end-code-review.md` section F

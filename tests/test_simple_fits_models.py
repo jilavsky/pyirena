@@ -6,7 +6,7 @@ the fit then starts from parameters perturbed by 10% and must reproduce
 the curve. For the models without parameter degeneracies the fitted
 parameters themselves must return to the defaults.
 
-Teubner-Strey, Benedetti-Ciccariello and Hybrid Hermans have (near-)
+Benedetti-Ciccariello and Hybrid Hermans have (near-)
 degenerate parameter sets — different parameter values can produce the
 same curve — so for those only curve reproduction is required.
 """
@@ -23,8 +23,9 @@ IDENTIFIABLE = [
     "Guinier", "Guinier Rod", "Guinier Sheet", "Porod", "Power Law",
     "Debye Polymer Chain", "Sphere", "Spheroid", "Debye-Bueche",
     "Hermans", "Unified Born Green",
+    "Teubner-Strey",   # fitted as I0, CorrLength, RepeatDist since 1.5.0
 ]
-DEGENERATE = ["Teubner-Strey", "Benedetti-Ciccariello", "Hybrid Hermans"]
+DEGENERATE = ["Benedetti-Ciccariello", "Hybrid Hermans"]
 
 # Calculation models: no least-squares step, no model intensity curve.
 # Tested separately in test_invariant.py.

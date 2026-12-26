@@ -29,7 +29,7 @@ _ANALYTIC_MODELS = {
     "Power Law": {"Prefactor": 0.01, "Exponent": 3.5, "Background": 0.5},
     "Debye Polymer Chain": {"Scale": 100.0, "Rg": 50.0},
     "Debye-Bueche": {"Prefactor": 1.0, "Eta": 0.05, "CorrLength": 80.0},
-    "Teubner-Strey": {"Prefactor": 1.0, "A": 0.1, "C1": -30.0, "C2": 5000.0},
+    "Teubner-Strey": {"I0": 10.0, "CorrLength": 37.0, "RepeatDist": 100.0},
 }
 
 

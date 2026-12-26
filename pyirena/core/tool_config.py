@@ -616,9 +616,25 @@ def simple_model_from_config(state: Dict) -> Tuple[Any, Dict[str, float]]:
     reads all of them. Without that translation a replay refits every
     parameter and quietly ignores the user's choices.
     """
-    from pyirena.core.simple_fits import SimpleFitModel
+    from pyirena.core.simple_fits import (
+        SimpleFitModel,
+        _resolve_model_name,
+        upgrade_legacy_params,
+    )
 
     cfg = dict(state)
+    # Pre-1.5.0 parameters (Teubner-Strey's Prefactor/A/C1/C2) → current,
+    # before the held-parameter choices are read from them.
+    cfg["params"] = dict(cfg.get("params", {}) or {})
+    for key in ("param_limits", "limits", "param_fixed"):
+        if isinstance(cfg.get(key), dict):
+            cfg[key] = dict(cfg[key])
+    if isinstance(cfg.get("fixed_params"), dict):
+        cfg["fixed_params"] = dict(cfg["fixed_params"])
+    upgrade_legacy_params(
+        _resolve_model_name(str(cfg.get("model", ""))), cfg["params"],
+        *(cfg.get(k) for k in ("param_limits", "limits", "param_fixed", "fixed_params")
+          if isinstance(cfg.get(k), dict)))
     cfg.pop("q_min", None)
     cfg.pop("q_max", None)
 
