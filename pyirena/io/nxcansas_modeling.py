@@ -244,6 +244,8 @@ def save_modeling_results(
                     pg['contrast'].attrs['fit'] = bool(pop.fit_contrast)
                     pg.create_dataset('use_number_dist', data=bool(pop.use_number_dist))
                     pg.create_dataset('n_bins', data=int(pop.n_bins))
+                    pg.create_dataset('tail_precision',
+                                      data=float(getattr(pop, 'tail_precision', 0.01)))
 
                     # Radius grid and distributions (None for non-size-dist pops)
                     if result.radius_grids[k] is not None:
@@ -364,7 +366,7 @@ def load_modeling_results(
         written before residuals were stored),
         populations: list of per-population dicts with sub-keys:
             dist_type, dist_params, form_factor, ff_params, structure_factor,
-            sf_params, scale, contrast, use_number_dist, n_bins,
+            sf_params, scale, contrast, use_number_dist, n_bins, tail_precision,
             model_I, radius_grid, volume_dist, number_dist, derived,
             uncertainties (Monte Carlo σ keyed as in :func:`_mc_param_key`,
             empty when no Monte Carlo run was saved).
@@ -486,6 +488,9 @@ def load_modeling_results(
                     'contrast':         float(pg['contrast'][()]) if 'contrast' in pg else 1.0,
                     'use_number_dist':  bool(pg['use_number_dist'][()]) if 'use_number_dist' in pg else False,
                     'n_bins':           int(pg['n_bins'][()]) if 'n_bins' in pg else 200,
+                    # Files before 1.5.0 always used 0.01.
+                    'tail_precision':   (float(pg['tail_precision'][()])
+                                         if 'tail_precision' in pg else 0.01),
                     'radius_grid':      _arr(pg, 'radius_grid'),
                     'volume_dist':      _arr(pg, 'volume_dist'),
                     'number_dist':      read_number_dist(pg, 'number_dist'),

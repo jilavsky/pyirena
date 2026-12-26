@@ -1261,7 +1261,7 @@ take over).
 | `set_population_enabled(session_id, index, enabled)` | exclude without deleting |
 | `get_population_parameters(session_id, index)` | the active names, values, fit flags, bounds |
 | `set_population_parameter(...)` / `set_population_parameter_fit(...)` / `set_population_parameter_bounds(...)` | value / fitted / bounds |
-| `set_population_option(session_id, index, option, value)` | `dist_type`, `form_factor`, `structure_factor`, `peak_type`, `correlations`, `use_porod_transition`, `use_number_dist`, `n_bins`, `label` |
+| `set_population_option(session_id, index, option, value)` | `dist_type`, `form_factor`, `structure_factor`, `peak_type`, `correlations`, `use_porod_transition`, `use_number_dist`, `n_bins`, `tail_precision` (fraction of the distribution left out at each grid end, default 0.01; 0.0001 with `n_bins` 1000 for broad or number distributions), `label` |
 | `set_modeling_background(session_id, value, fit)` | flat background |
 | `set_modeling_q_range(session_id, q_min, q_max)` | the fit Q range — the same range as the shared `set_fit_q_range` / `reset_fit_q_range`: whichever was called last wins, and the fit, `get_fit_q_range` and `export_results` all use it |
 | `get_modeling_config(session_id)` | global settings (Q range, background, fit method, slit smearing) and a summary of every population |

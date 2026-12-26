@@ -335,6 +335,16 @@ class SizeDistPopulation(SerialisableDataclass):
     use_number_dist: If True the user-supplied distribution is a number
                    distribution; otherwise it is a volume distribution.
     n_bins:        Number of radius bins for the radius grid (default 200).
+    tail_precision: Fraction of the distribution left out at each end of the
+                   radius grid (default 0.01), Igor Modeling II's "R dist
+                   neglect tails". The grid is spaced in equal steps of the
+                   distribution's cumulative probability, but the intensity
+                   weights large particles by ~R³ (volume distribution) or
+                   ~R⁶ (number distribution), so the cut upper tail can matter:
+                   at the default, a log-normal of width 0.25 is 3 % (volume)
+                   or 14 % (number) low at low Q. 1e-4 with 1000 bins brings
+                   it within ~1 %; smaller values make it worse again (wide end
+                   bins). See planning/TODO.md, "Modeling radius grid".
     """
     pop_type: str = 'size_dist'
     enabled: bool = True
@@ -378,6 +388,7 @@ class SizeDistPopulation(SerialisableDataclass):
 
     use_number_dist: bool = False
     n_bins: int = 200
+    tail_precision: float = 0.01
     label: str = ''
 
 
@@ -665,6 +676,20 @@ POPULATION_PANEL_BLOCKS = {
     'mass_fractal':     'mf',
     'surface_fractal':  'sf2',
 }
+
+
+#: Allowed range of SizeDistPopulation.tail_precision.
+TAIL_PRECISION_RANGE = (1e-8, 0.2)
+
+
+def _tail_precision(pop) -> float:
+    """The population's neglected-tail fraction, clipped to a usable range."""
+    lo, hi = TAIL_PRECISION_RANGE
+    try:
+        t = float(getattr(pop, 'tail_precision', 0.01))
+    except (TypeError, ValueError):
+        return 0.01
+    return 0.01 if not np.isfinite(t) else min(max(t, lo), hi)
 
 
 def population_from_dict(d: dict):
@@ -1512,17 +1537,19 @@ class ModelingEngine:
     def _radius_grid_and_widths(self, pop: SizeDistPopulation):
         """(radius grid, bin widths) for *pop*, memoised on their inputs.
 
-        The grid depends only on the distribution type, its parameters and the
-        bin count, so this holds a single entry and returns it whenever those
-        are unchanged. Both arrays are treated as read-only by every caller.
+        The grid depends only on the distribution type, its parameters, the
+        bin count and the neglected tails, so this holds a single entry and
+        returns it whenever those are unchanged. Both arrays are treated as
+        read-only by every caller.
         """
-        key = (pop.dist_type, tuple(sorted(pop.dist_params.items())), pop.n_bins)
+        tail = _tail_precision(pop)
+        key = (pop.dist_type, tuple(sorted(pop.dist_params.items())), pop.n_bins, tail)
         cache = self._rg_cache
         if cache.get('key') == key:
             return cache['rg'], cache['dr']
         rg = D.generate_radius_grid(
             pop.dist_type, pop.dist_params,
-            n_bins=pop.n_bins, tail_precision=0.01,
+            n_bins=pop.n_bins, tail_precision=tail,
         )
         dr = bin_widths(rg)
         cache['key'], cache['rg'], cache['dr'] = key, rg, dr
@@ -1537,7 +1564,7 @@ class ModelingEngine:
         """
         return (
             pop.dist_type, tuple(sorted(pop.dist_params.items())), pop.n_bins,
-            pop.form_factor, tuple(sorted(pop.ff_params.items())),
+            _tail_precision(pop), pop.form_factor, tuple(sorted(pop.ff_params.items())),
             pop.contrast, pop.scale, pop.use_number_dist,
             getattr(pop, 'structure_factor', 'none'),
             tuple(sorted(getattr(pop, 'sf_params', {}).items())),
@@ -1611,6 +1638,7 @@ class ModelingEngine:
             'ff_params': sorted(pop.ff_params.items()),
             'contrast': pop.contrast,
             'n_bins': pop.n_bins,
+            'tail_precision': _tail_precision(pop),
         }
         return hashlib.md5(json.dumps(data, sort_keys=True).encode()).hexdigest()
 

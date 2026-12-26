@@ -554,6 +554,22 @@ inter-particle correlations.
 | Structure factor | Inter-particle structure factor |
 | SF params | Structure factor parameters |
 | Use number dist. | Fit a number-weighted distribution instead of volume-weighted |
+| # Bins | Number of radius points in the population's grid (default 200) |
+| Neglect tails | Fraction of the distribution left out at each end of the radius grid (default 0.01, Igor's "R dist neglect tails") |
+
+> **Radius grid and broad or number distributions.** The radius grid is spaced in
+> equal steps of the distribution's cumulative probability, as in Igor, and leaves
+> out the *Neglect tails* fraction at each end. The intensity, however, weights
+> large particles by about R³ for a volume distribution and about R⁶ for a number
+> distribution, so the cut upper tail can carry a noticeable part of the
+> scattering. With the defaults, a log-normal of width 0.25 comes out about 3 %
+> low at low Q as a volume distribution and about 14 % as a number distribution;
+> at width 0.4 about 10 % and 40 %. A fit compensates by shifting the distribution
+> parameters. For broad or number distributions set *Neglect tails* to 0.0001
+> and *# Bins* to 1000: that brings the curve within about 1 % at width 0.25 and
+> 2–4 % for number distributions of width 0.4. Going further (1e-5, 2000 bins)
+> makes it worse again, because the end bins of this grid become very wide. A
+> better default grid is being looked at.
 
 % CHECK(Jan): the second table above was a continuation of the first one in the old page (the
 % quote block split it); it is shown as its own table now.

@@ -40,6 +40,7 @@ from pyirena.core.form_factors import (
 )
 from pyirena.core.modeling import (
     POPULATION_PANEL_BLOCKS,
+    TAIL_PRECISION_RANGE,
     DiffractionPeakPopulation,
     GuinierPorodPopulation,
     MassFractalPopulation,
@@ -481,6 +482,21 @@ class PopulationTab(QWidget):
         self.num_dist_rb.stateChanged.connect(self._on_num_dist_changed)
         dist_type_row.addWidget(self.num_dist_rb)
         dist_type_row.addStretch()
+        # Igor Modeling II's "R dist neglect tails": the fraction of the
+        # distribution left out at each end of the radius grid.
+        dist_type_row.addWidget(QLabel('Neglect tails:'))
+        self.tail_edit = QLineEdit('0.01')
+        self.tail_edit.setFixedWidth(65)
+        self.tail_edit.setToolTip(
+            'Fraction of the distribution left out at each end of the radius '
+            'grid (Igor: "R dist neglect tails").\n'
+            'Large particles dominate the intensity, so the cut upper tail can '
+            'matter:\nat 0.01 a log-normal of width 0.25 is ~3 % low at low Q as '
+            'a volume distribution,\n~14 % as a number distribution. For broad '
+            'or number distributions use 0.0001 with 1000 bins\n(smaller values '
+            'make it worse again: the end bins become very wide).')
+        self.tail_edit.editingFinished.connect(self._on_tail_edited)
+        dist_type_row.addWidget(self.tail_edit)
         c.addLayout(dist_type_row)
 
         c.addWidget(_sep())
@@ -1096,6 +1112,13 @@ class PopulationTab(QWidget):
             self.scale_edit, self.scale_lo_edit, self.scale_hi_edit)
         self._emit_changed()
 
+    def _on_tail_edited(self):
+        """Clip the neglected-tail fraction to its range and show the value used."""
+        lo, hi = TAIL_PRECISION_RANGE
+        value = min(max(_parse(self.tail_edit.text(), 0.01), lo), hi)
+        self.tail_edit.setText(_fmt(value))
+        self._emit_changed()
+
     def _emit_changed(self, *_):
         if not self._building:
             self.changed.emit()
@@ -1334,6 +1357,8 @@ class PopulationTab(QWidget):
         )
         pop.use_number_dist = self.num_dist_rb.isChecked()
         pop.n_bins = self.nbins_spin.value()
+        lo, hi = TAIL_PRECISION_RANGE
+        pop.tail_precision = min(max(_parse(self.tail_edit.text(), 0.01), lo), hi)
         pop.label = self.label_edit.text().strip()
         return pop
 
@@ -1458,6 +1483,7 @@ class PopulationTab(QWidget):
         self.vol_dist_rb.setChecked(not pop.use_number_dist)
         self.num_dist_rb.setChecked(pop.use_number_dist)
         self.nbins_spin.setValue(pop.n_bins)
+        self.tail_edit.setText(_fmt(getattr(pop, 'tail_precision', 0.01)))
         self._enforce_contrast_scale_exclusive()
         self._on_scale_changed()
         self.label_edit.setText(pop.label)
@@ -1783,6 +1809,7 @@ class PopulationTab(QWidget):
             'scale_limits': list(sd.scale_limits),
             'use_number_dist': sd.use_number_dist,
             'n_bins': sd.n_bins,
+            'tail_precision': sd.tail_precision,
             'uf': self._read_uf_state_dict(),
             'peak': self._read_peak_state_dict(),
             'gp': self._read_gp_state_dict(),

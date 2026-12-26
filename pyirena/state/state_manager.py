@@ -379,6 +379,7 @@ class StateManager:
                     "scale_limits": [1e-8, 1.0],
                     "use_number_dist": False,
                     "n_bins": 200,
+                    "tail_precision": 0.01,
                     "uf": {
                         "G": 1.0,    "fit_G": True,    "G_limits": [1e-10, 1e10],
                         "Rg": 10.0,  "fit_Rg": True,   "Rg_limits": [0.1, 1e6],
@@ -466,6 +467,7 @@ class StateManager:
                         "scale_limits": [1e-8, 1.0],
                         "use_number_dist": False,
                         "n_bins": 200,
+                        "tail_precision": 0.01,
                         "uf": {
                             "G": 1.0,    "fit_G": True,    "G_limits": [1e-10, 1e10],
                             "Rg": 10.0,  "fit_Rg": True,   "Rg_limits": [0.1, 1e6],

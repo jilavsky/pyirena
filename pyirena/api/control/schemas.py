@@ -1645,9 +1645,13 @@ TOOL_SCHEMAS: list[dict] = [
         "description": (
             "Set a non-numeric switch on a population: dist_type, form_factor, "
             "structure_factor, peak_type, correlations, use_porod_transition, "
-            "use_number_dist, n_bins or label. Changing one re-derives the "
-            "active parameters — switching to a core-shell form factor adds "
-            "its SLD and thickness parameters with sensible defaults."
+            "use_number_dist, n_bins, tail_precision or label. Changing one "
+            "re-derives the active parameters — switching to a core-shell form "
+            "factor adds its SLD and thickness parameters with sensible "
+            "defaults. tail_precision is the fraction of the distribution left "
+            "out at each end of the radius grid (Igor's 'R dist neglect tails', "
+            "default 0.01); for broad or number distributions, whose intensity "
+            "is dominated by the upper tail, use 0.0001 with n_bins 1000."
         ),
         "input_schema": {
             "type": "object",
