@@ -72,7 +72,8 @@ each file's data range.
 **WAXS Peak Fit:** a series always refits every file with the peaks, Q range
 and background currently in the tool. Peaks already stored in a file are
 **not** loaded, so you can re-analyse a folder with a different peak set or Q
-range. A plain **Open…** of a single file still restores its stored peaks.
+range. Opening a single file with stored peaks (Open…, drag-and-drop, Data
+Selector) asks whether to use them or keep the current setup.
 
 ## Running a selection
 

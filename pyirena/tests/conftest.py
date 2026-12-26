@@ -47,3 +47,25 @@ def isolated_pyirena_state_dir():
                 os.environ.pop(STATE_DIR_ENV_VAR, None)
             else:
                 os.environ[STATE_DIR_ENV_VAR] = previous
+
+
+@pytest.fixture(scope="session", autouse=True)
+def waxs_stored_peaks_question_keeps_setup():
+    """Answer WAXS Peak Fit's "Use stored peaks?" question without a dialog.
+
+    A plain load of a file with stored peaks into a WAXS panel that already
+    has peaks asks the user (modal), which would hang a headless run. Tests get
+    the dialog's default answer, *Keep current setup*. Tests of the question
+    itself patch ``_ask_use_stored_peaks`` on their panel instance.
+    """
+    try:   # no Qt or pyqtgraph: no GUI tests, nothing to patch
+        from pyirena.gui.waxs_peakfit_panel import WAXSPeakFitPanel
+    except Exception:
+        yield
+        return
+    original = WAXSPeakFitPanel._ask_use_stored_peaks
+    WAXSPeakFitPanel._ask_use_stored_peaks = lambda self, filepath, res: False
+    try:
+        yield
+    finally:
+        WAXSPeakFitPanel._ask_use_stored_peaks = original

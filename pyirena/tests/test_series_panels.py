@@ -146,9 +146,9 @@ TOOLS = {
         group="entry/waxs_peakfit_results",
         sources=[_WAXS, _WAXS],
         pairing=("intensity_data", "Intensity"),
-        # A plain Open… of these files restores their stored peaks and resets
-        # the Q range; a series keeps the current setup instead (decision Q5).
-        # "By hand" therefore loads the way the drawer does.
+        # These files hold stored peaks. A series keeps the current setup
+        # (decision Q5); a plain Open… asks, and conftest answers "Keep".
+        # "By hand" loads the way the drawer does, so it never depends on that.
         by_hand_load="series",
     ),
 }

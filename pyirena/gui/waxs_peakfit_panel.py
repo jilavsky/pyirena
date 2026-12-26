@@ -1221,6 +1221,9 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
         self._result_annotation: Optional[pg.TextItem] = None
         self._last_fit_result:   Optional[Dict] = None   # for std propagation to file
         self._last_fit_context:  Optional[Dict] = None   # data/range the last fit used
+        # Q range from saved state / Load Setup applied while no data were
+        # loaded; the next set_data uses it (clamped) instead of the full range.
+        self._pending_q_range: Optional[tuple] = None
 
         # ── Graph window (embedded on right side) ─────────────────────────
         self._graph = WAXSPeakFitGraphWindow()
@@ -1433,9 +1436,11 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
 
         ll.addWidget(peaks_outer)
 
-        # ── Fit controls: Graph Model | Fit | Fix Limits ──────────────────
+        # ── Fit controls: Graph Model | Fit | ··· | Fix Limits ────────────
         # Revert and Reset live in the standard output section below — matches
-        # the shared template used by the other fit panels.
+        # the shared template used by the other fit panels. Fit is large (as
+        # in Unified, Sizes, Simple Fits) and sits next to Graph Model, with
+        # the stretch between it and Fix Limits so the two are hard to confuse.
         fit_row = QHBoxLayout()
         self._graph_btn = QPushButton("Graph Model")
         set_button_role(self._graph_btn, 'graph')
@@ -1447,18 +1452,20 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
         )
         self._graph_btn.clicked.connect(self._graph_model)
         fit_row.addWidget(self._graph_btn)
-        fit_row.addStretch()
+        fit_row.addSpacing(8)
 
         self._fit_btn = QPushButton("Fit")
-        set_button_role(self._fit_btn, 'primary')
-        self._fit_btn.setMinimumHeight(28)
-        self._fit_btn.setMaximumWidth(90)
+        set_button_role(self._fit_btn, 'primary', size='large')
+        self._fit_btn.setMinimumHeight(32)
+        self._fit_btn.setMinimumWidth(120)
+        self._fit_btn.setMaximumWidth(160)
         self._fit_btn.setToolTip(
             "Fit all active peaks to the data within the Q range.\n"
             "Checked parameters per peak are varied; unchecked are held fixed."
         )
         self._fit_btn.clicked.connect(self._run_fit)
         fit_row.addWidget(self._fit_btn)
+        fit_row.addStretch()
 
         self._fix_limits_btn = QPushButton("Fix Limits")
         set_button_role(self._fix_limits_btn, 'helper')
@@ -2715,8 +2722,11 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
         # Q range — restore cursor positions when data is already loaded
         q_min = state.get("q_min")
         q_max = state.get("q_max")
-        if q_min is not None and q_max is not None and self._q is not None:
-            self._graph.set_q_range(float(q_min), float(q_max))
+        if q_min is not None and q_max is not None:
+            if self._q is not None:
+                self._graph.set_q_range(float(q_min), float(q_max))
+            else:
+                self._pending_q_range = (float(q_min), float(q_max))
 
     # ===========================================================================
     # Public data API
@@ -2748,6 +2758,14 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
         jobs = getattr(self, '_jobs', None)
         if jobs is not None:
             jobs.invalidate()
+        # The Q range is part of the setup, like the peaks: keep it across
+        # files (clamped to the new data below). First load after start-up
+        # uses the saved one. plot_data alone would reset it to the full range.
+        if self._q is not None:
+            keep_q_range = self._graph.get_q_range()
+        else:
+            keep_q_range = self._pending_q_range
+        self._pending_q_range = None
         self._q  = np.asarray(q,  float)
         self._I  = np.asarray(I,  float)
         self._dI = np.asarray(dI, float) if dI is not None else None
@@ -2767,6 +2785,12 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
 
         self._graph._itx_sample_label = label   # route ITX export into this sample's folder
         self._graph.plot_data(self._q, self._I, self._dI, label=label)
+        if keep_q_range is not None:
+            from pyirena.gui.q_range_ui import clamp_q_range
+            rng = clamp_q_range(*keep_q_range, self._q)
+            if rng is not None:
+                self._graph.set_q_range(*rng)
+                self._graph.q_range_changed.emit(*rng)
 
         # Diffraction-lines tab: pass data Q-range and (best-effort) wavelength
         try:
@@ -2782,31 +2806,15 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
         except Exception:
             log.debug("suppressed exception", exc_info=True)   # diffraction overlay is non-critical
 
-        # Load stored results if the file has them, except during a Series
-        # run, which refits every file with the current peaks (Q5).
+        # Stored results in the file: the current setup wins unless the user
+        # chooses otherwise. A Series run never asks and never restores; it
+        # refits every file with the current setup (Q5). Scripts (batch/waxs)
+        # and the control API do not read stored peaks at all.
         if (is_nxcansas and filepath is not None
                 and not getattr(self, '_series_loading', False)):
             self._try_load_stored_results(Path(filepath))
 
     # ── Series drawer hooks (see gui/series/host.py) ─────────────────────────
-
-    def series_load(self, path: str) -> bool:
-        """Load for the Series drawer, keeping the current Q range.
-
-        plot_data moves the cursors to the full data range on every load (a
-        plain Open… still does). A series refits every file with the current
-        setup (Q5), and the Q range is part of that setup, so it is put back,
-        clamped to the new file's data.
-        """
-        keep = self._graph.get_q_range() if self._q is not None else None
-        ok = super().series_load(path)
-        if ok and keep is not None and self._q is not None:
-            qv = self._q[np.isfinite(self._q)]
-            if qv.size:
-                lo, hi = max(keep[0], float(qv.min())), min(keep[1], float(qv.max()))
-                if lo < hi:
-                    self._graph.set_q_range(lo, hi)
-        return ok
 
     def _series_result_ok(self, result) -> bool:
         # _finish_fit caches failed fits too.
@@ -2819,24 +2827,70 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
         return self._status.text()
 
     def _try_load_stored_results(self, filepath: Path):
+        """Offer the file's stored peaks and Q range in place of the current setup.
+
+        Called on interactive loads only (Data Selector, Open…, drag-and-drop).
+        With no peaks set up in the panel the stored ones are restored without
+        a question, since nothing would be lost. Otherwise the user chooses;
+        the default (and Esc) keeps the current setup, which is what a Series
+        run and the scripting API always do.
+        """
         try:
             from pyirena.io.nxcansas_waxs_peakfit import load_waxs_peakfit_results
             res = load_waxs_peakfit_results(filepath)
-            # Restore only peaks and Q range from the stored result.
-            # bg_shape, bg_params, and weight_mode are user preferences — they come
-            # from state.json (applied at startup) and must not be overridden here.
-            state = {
-                "peaks": res.get("peaks", []),
+        except KeyError:
+            return   # no stored results in this file
+        except Exception as exc:
+            self._set_status(f"Could not read stored results: {exc}", error=True)
+            return
+
+        stored_peaks = res.get("peaks", []) or []
+        if not stored_peaks:
+            return
+        if self._peak_rows and not self._ask_use_stored_peaks(filepath, res):
+            self._set_status(
+                f"{filepath.name} has stored peaks; kept the current setup.")
+            return
+
+        # Restore only peaks and Q range from the stored result.
+        # bg_shape, bg_params, and weight_mode are user preferences — they come
+        # from state.json (applied at startup) and must not be overridden here.
+        try:
+            self._apply_state({
+                "peaks": stored_peaks,
                 "q_min": res.get("q_min"),
                 "q_max": res.get("q_max"),
-            }
-            self._apply_state(state)
+            })
             self._graph_model()
             self._set_status(f"Loaded stored results from {filepath.name}.")
-        except KeyError:
-            log.debug("suppressed exception", exc_info=True)   # no stored results — silently ignore
         except Exception as exc:
             self._set_status(f"Could not load stored results: {exc}", error=True)
+
+    def _ask_use_stored_peaks(self, filepath: Path, res: Dict) -> bool:
+        """Ask whether to replace the current setup with the file's stored peaks.
+
+        Returns True for "Use stored peaks". Separate method so tests can
+        replace the modal dialog.
+        """
+        n_stored = len(res.get("peaks", []) or [])
+        n_now = len(self._peak_rows)
+        q_lo, q_hi = res.get("q_min"), res.get("q_max")
+        rng = (f", Q {q_lo:.4g}–{q_hi:.4g} Å⁻¹"
+               if q_lo is not None and q_hi is not None else "")
+        box = QMessageBox(self if self.isVisible() else None)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Stored WAXS peaks")
+        box.setText(f"{filepath.name} holds stored peak-fit results "
+                    f"({n_stored} peak{'s' if n_stored != 1 else ''}{rng}).")
+        box.setInformativeText(
+            f"Use the stored peaks and Q range, or keep the current setup "
+            f"({n_now} peak{'s' if n_now != 1 else ''} and the current Q range)?")
+        use_btn = box.addButton("Use stored peaks", QMessageBox.ButtonRole.AcceptRole)
+        keep_btn = box.addButton("Keep current setup", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(keep_btn)
+        box.setEscapeButton(keep_btn)
+        box.exec()
+        return box.clickedButton() is use_btn
 
     # ===========================================================================
     # Status

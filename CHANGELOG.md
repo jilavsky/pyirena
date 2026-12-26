@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **WAXS Peak Fit: the current setup wins over peaks stored in a file.** Until now, opening a file that already held `entry/waxs_peakfit_results` replaced the peaks and Q range in the tool with the stored ones, so re-analysing a set of files with a different peak set or Q range meant re-entering the setup after every file. Scripts (`fit_waxs_peaks`, `fit_waxs_peaks_from_config`), the control API and Series runs already always fitted with the current setup, and still do. An interactive load (Open…, drag-and-drop, Data Selector) of a file with stored peaks now asks **Use stored peaks / Keep current setup** when the tool already has peaks. The default and Esc are Keep. With no peaks set up, the stored ones are loaded without a question. The Q range follows the same choice. It is also now kept across files (clamped to the new data), as in the other tools, instead of jumping to the full data range on every load, and the Q range from the saved settings is used for the first file. Decision: was the first question in `planning/TODO.md`. Tests: `pyirena/tests/test_waxs_stored_peaks_on_load.py`.
+- **WAXS Peak Fit: the Fit button is easier to find and harder to miss.** It was the smallest button in the row and sat right next to *Fix Limits*. It is now large, like Fit in Unified Fit, Size Distribution and Simple Fits, at least as big as *Graph Model*, and sits next to *Graph Model*, with the free space between it and *Fix Limits*.
+
 ## [1.4.0] - 2026-12-25
 
 ### Added
