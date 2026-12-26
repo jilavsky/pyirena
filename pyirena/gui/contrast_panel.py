@@ -191,6 +191,28 @@ def _configure_white_plot(ax: pg.PlotItem) -> None:
         axis.setTextPen(dark_text)
 
 
+# ─── Density field ────────────────────────────────────────────────────────────
+
+class _DensitySpinBox(QDoubleSpinBox):
+    """Density in g/cm³ that keeps gas densities.
+
+    A fixed 4 decimals rounded helium (0.000166 g/cm³) to 0.0002 and
+    hydrogen to 0.0001, and anything below 0.00005 to zero, which the panel
+    treats as vacuum (review 37). This box keeps 10 decimals and shows the
+    shortest text that reads back as the same value, without trailing zeros
+    and in plain (not exponent) notation, so the text always parses back.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setDecimals(10)
+
+    def textFromValue(self, value: float) -> str:  # noqa: N802 (Qt API)
+        if value == 0:
+            return "0"
+        return np.format_float_positional(float(value), trim="-")
+
+
 # ─── Energy Scan Graph Window ─────────────────────────────────────────────────
 
 class ContrastGraphWindow(QWidget):
@@ -591,9 +613,8 @@ class ContrastPanel(QWidget):
         # Density
         row = QHBoxLayout()
         row.addWidget(QLabel("Density:"))
-        dspin = QDoubleSpinBox()
+        dspin = _DensitySpinBox()
         dspin.setRange(0.0, 99.0)
-        dspin.setDecimals(4)
         dspin.setSuffix("  g/cm³")
         dspin.setValue(density)
         refs["density"] = dspin

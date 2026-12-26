@@ -198,7 +198,8 @@ def read_size_distribution(path: str, include_arrays: bool = False,
 
     result.found = True
     for key in ("method", "shape", "chi_squared", "reduced_chi_squared",
-                "volume_fraction", "rg", "n_iterations", "q_power", "contrast",
+                "volume_fraction", "rg", "r_rms_volume", "n_iterations", "q_power",
+                "contrast",
                 "rg_std", "volume_fraction_std", "peak_r_std", "mc_n_runs",
                 "mc_n_ok",
                 "aspect_ratio", "r_min", "r_max", "n_bins", "background",

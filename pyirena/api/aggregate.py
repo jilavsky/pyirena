@@ -134,6 +134,13 @@ def _extract_scalar(f: h5py.File, tool: str, parameter: str,
         rel_path = rel_path.replace("{n}", idx_str)
         alt_paths = [p.replace("{n}", idx_str) for p in alt_paths]
 
+    if group_path == "entry/sizes_results" and rel_path in ("rg", "r_rms_volume"):
+        # Files from before 1.5.0 stored the volume-weighted RMS radius as
+        # rg; read it with today's meaning, as load_sizes_results does.
+        from pyirena.io.nxcansas_sizes import read_sizes_scalar
+        std = read_sizes_scalar(grp, "rg_std") if rel_path == "rg" else None
+        return read_sizes_scalar(grp, rel_path), std, units
+
     # Try dataset first (then older names for it), then group attribute
     val = _read_scalar_dataset(grp, rel_path)
     for alt in alt_paths:

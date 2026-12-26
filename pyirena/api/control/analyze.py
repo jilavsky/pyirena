@@ -43,7 +43,7 @@ from pyirena.core.tool_config import (
 #: Which control-API fit function drives each tool, and which config keys
 #: (if any) feed its run-time arguments.
 _RUNNERS = {
-    "unified_fit":  ("run_fit", {"no_limits": "no_limits"}),
+    "unified_fit":  ("run_unified_fit", {"no_limits": "no_limits"}),
     "sizes":        ("run_sizes_fit", {}),
     "simple_fits":  ("run_simple_fit", {"no_limits": "no_limits"}),
     "modeling":     ("run_modeling_fit", {"fit_method": "fit_method",

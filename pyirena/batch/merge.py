@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-from pyirena.batch._common import _error_or_generated, _load_data
+from pyirena.batch._common import _error_or_generated, _load_data, batch_failure
 
 # ---------------------------------------------------------------------------
 # Data Merge
@@ -34,7 +34,7 @@ def merge_data(
     save_to_nexus: bool = True,
     output_folder: Optional[Union[str, Path]] = None,
     verbose: bool = True,
-) -> Optional[Dict]:
+) -> Dict:
     """Headless merge: load two SAS files, optimise merge parameters, save result.
 
     Parameters
@@ -64,9 +64,10 @@ def merge_data(
 
     Returns
     -------
-    dict or None
+    dict
         ``{'q', 'I', 'dI', 'dQ', 'scale', 'q_shift', 'background',
-        'chi_squared', 'success', 'output_path'}``  or None on failure.
+        'chi_squared', 'success', 'message', 'output_path', 'output_file'}``.
+        Never None: a failure that leaves no result (unreadable config or data, an exception) returns ``{'success': False, 'message', 'stage', 'output_file': None}`` (``batch._common.batch_failure``; None before 1.5.0).
     """
     _ensure_console()
     from pyirena.core.data_merge import DataMerge, MergeConfig
@@ -78,7 +79,7 @@ def merge_data(
     data1 = _load_data(file1)
     data2 = _load_data(file2)
     if data1 is None or data2 is None:
-        return None
+        return batch_failure(f"Could not load {file1.name if data1 is None else file2.name}.", 'load')
 
     q1 = data1['Q'];  I1 = data1['Intensity']
     dI1, gen1 = _error_or_generated(data1)
@@ -93,14 +94,14 @@ def merge_data(
         valid = np.isfinite(q) & np.isfinite(I) & (q > 0) & (I > 0)
         if not np.any(valid):
             log.error(f"[merge_data] {label} has no valid (finite, positive) data points — skipping.")
-            return None
+            return batch_failure(f"{label} has no valid (finite, positive) data points.", 'input')
         if int(np.sum(valid)) < 3:
             log.error(f"[merge_data] {label} has fewer than 3 valid data points — skipping.")
-            return None
+            return batch_failure(f"{label} has fewer than 3 valid data points.", 'input')
     if float(q1.max()) <= float(q2.min()):
         log.error(f"[merge_data] No Q overlap: DS1 ends at {q1.max():.4g}, "
               f"DS2 starts at {q2.min():.4g} — skipping.")
-        return None
+        return batch_failure(f"No Q overlap: DS1 ends at {q1.max():.4g}, DS2 starts at {q2.min():.4g}.", 'input')
 
     # ── Build MergeConfig ─────────────────────────────────────────────────────
     cfg_dict: Dict = {}
@@ -127,7 +128,7 @@ def merge_data(
             if verbose:
                 log.info(f"[merge_data] No Q overlap detected between DS1 "
                       f"(max {q_max1:.4g}) and DS2 (min {q_min2:.4g}).")
-            return None
+            return batch_failure(f"No Q overlap detected between DS1 (max {q_max1:.4g}) and DS2 (min {q_min2:.4g}).", 'input')
         q_ov_lo = max(float(q1.min()), float(q2.min()))
         q_ov_hi = min(float(q1.max()), float(q2.max()))
         q_overlap_min = q_ov_lo + 0.1 * (q_ov_hi - q_ov_lo)
@@ -160,7 +161,7 @@ def merge_data(
         log.error(f"[merge_data] Nothing to optimise for '{file1.name}' + "
                   f"'{file2.name}': fit_scale and fit_background are both "
                   "False — skipping.")
-        return None
+        return batch_failure("Nothing to optimise: fit_scale and fit_background are both False.", 'config')
 
     # ── Optimise ──────────────────────────────────────────────────────────────
     engine = DataMerge()
@@ -168,10 +169,10 @@ def merge_data(
         log.info("[merge_data] Optimising merge …")
     try:
         result = engine.optimize(q1, I1, dI1, q2, I2, dI2, config)
-    except Exception:
+    except Exception as exc:
         log.error(f"[merge_data] Merge optimisation failed for "
               f"'{file1.name}' + '{file2.name}':\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Merge optimisation failed: {exc}", 'fit')
     if verbose:
         status = "OK" if result.success else "FAILED"
         log.info(f"[merge_data] {status}  scale={result.scale:.4g}  "
@@ -183,10 +184,10 @@ def merge_data(
         q_m, I_m, dI_m, dQ_m = engine.merge(
             q1, I1, dI1, dQ1, q2, I2, dI2, dQ2, result, config
         )
-    except Exception:
+    except Exception as exc:
         log.error(f"[merge_data] Merge array assembly failed for "
               f"'{file1.name}' + '{file2.name}':\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Merge array assembly failed: {exc}", 'result')
 
     # ── Save ──────────────────────────────────────────────────────────────────
     out_path: Optional[Path] = None
@@ -219,7 +220,7 @@ def merge_data(
         if result.slit_warning and verbose:
             log.warning(f"[merge_data] {result.slit_warning}")
         if generated is not None:
-            merge_result_dict['generated_uncertainty_fraction'] = generated
+            merge_result_dict.update(generated)
         try:
             out_path = save_merged_data(
                 output_folder=Path(output_folder),
@@ -248,4 +249,7 @@ def merge_data(
         'slit_length_merged': result.slit_length_merged,
         'is_slit_smeared_merged': result.is_slit_smeared_merged,
         'output_path': str(out_path) if out_path else None,
+        # The same path under the key every batch function uses (1.5.0).
+        'output_file': str(out_path) if out_path else None,
+        'message': 'merged' if result.success else 'merge optimisation did not succeed',
     }

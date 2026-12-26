@@ -385,7 +385,7 @@ def fit_sizes(meta):
         if any(p_["name"] == "R_mean_vol" for p_ in meta["derived"]):
             row(meta["name"], meta["tool"], "volume-weighted mean R", "A",
                 truth_of(meta, "R_mean_vol"), mean, 6.0, settings)
-        row(meta["name"], meta["tool"], "RMS radius (pyIrena 'Rg')", "A",
+        row(meta["name"], meta["tool"], "volume-weighted RMS radius (Irena 'Rg')", "A",
             truth_of(meta, "R_rms"), rms, 6.0, settings)
 
     row(meta["name"], meta["tool"], "reduced chi^2", "-", 1.0,
@@ -878,7 +878,7 @@ def provenance() -> str:
     import h5py
     import scipy
 
-    # A regex rather than tomllib, which needs Python 3.11 (house floor is 3.10).
+    # A regex keeps this independent of the TOML layout; tomllib would do too (floor 3.11).
     match = re.search(r'^version\s*=\s*"([^"]+)"', (REPO / "pyproject.toml").read_text(),
                       re.MULTILINE)
     version = match.group(1) if match else "unknown"

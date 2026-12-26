@@ -1696,7 +1696,7 @@ class CarbonFitPanel(SeriesHostMixin, FitStampMixin, QWidget):
         if self._jobs.busy:
             return
         if self.data is None:
-            QMessageBox.information(self, 'Carbon model', 'Load a data file first.')
+            self._tell_user('Carbon model', 'Load a data file first.', 'information')
             return
         self._sync_q_range_into_model()
         self.model.n_mc_runs = int(n_mc_runs)
@@ -1751,7 +1751,8 @@ class CarbonFitPanel(SeriesHostMixin, FitStampMixin, QWidget):
         self.stop_btn.setEnabled(False)
         self.revert_btn.setEnabled(self._param_backup is not None)
         self._set_status(f'Fit failed: {message}')
-        QMessageBox.warning(self, 'Carbon model', message)
+        if not self.series_run_active():          # the status line says it in a run
+            QMessageBox.warning(self, 'Carbon model', message)
 
     def _finish_fit(self, result) -> None:
         """Apply a finished background fit (GUI thread)."""
@@ -2104,8 +2105,8 @@ class CarbonFitPanel(SeriesHostMixin, FitStampMixin, QWidget):
             return False
         path = (self.data or {}).get('filepath', '')
         if not path:
-            QMessageBox.information(self, 'Carbon model',
-                                    'No HDF5 file is associated with this data.')
+            self._tell_user('Carbon model',
+                            'No HDF5 file is associated with this data.', 'information')
             return False
         if self._store_blocked_by_edits():
             return False
@@ -2127,7 +2128,7 @@ class CarbonFitPanel(SeriesHostMixin, FitStampMixin, QWidget):
                                     setup_state=self._collect_state())
         except Exception as exc:
             log.error('carbon_fit: save failed', exc_info=True)
-            QMessageBox.critical(self, 'Carbon model', f'Could not save:\n{exc}')
+            self._tell_user('Carbon model', f'Could not save:\n{exc}', 'critical')
             return False
         self._set_status(f'Stored in {Path(path).name}:entry/carbon_fit_results')
         return True

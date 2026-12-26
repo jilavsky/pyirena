@@ -256,7 +256,8 @@ TOOL_REGISTRY: dict[str, dict] = {
         "scalars": [
             _scalar("chi_squared",      "chi_squared",      "",    "χ²"),
             _scalar("volume_fraction",  "volume_fraction",  "",    "Volume fraction"),
-            _scalar("rg",               "rg",               "Å",   "Rg"),
+            _scalar("rg",               "rg",               "Å",   "Rg (Guinier)"),
+            _scalar("r_rms_volume",     "r_rms_volume",     "Å",   "RMS radius (vol.)"),
             _scalar("q_power",          "q_power",          "",    "Q power"),
         ],
         "sub_groups": None,

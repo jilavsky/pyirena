@@ -26,8 +26,8 @@ outranks everything else in this codebase.
 
 ```bash
 pip install -e ".[all]"      # dev install (gui + gui3d + mcp + plotting + dev)
-pytest                       # full suite (testpaths = pyirena/tests)
-pytest pyirena/tests/api     # api/mcp layer only
+pytest                       # full suite (testpaths = tests)
+pytest tests/api     # api/mcp layer only
 ruff check pyirena/          # lint (line-length 100, config in pyproject.toml)
 pyirena-gui                  # launch the main GUI
 pyirena-mcp                  # run the MCP server (stdio)
@@ -48,7 +48,7 @@ Console entry points are declared in `pyproject.toml` under
 Test data lives in `testData/`. Synthetic data with *exactly known* parameters,
 used to validate the analysis maths and to compare pyIrena with Igor Irena,
 lives in `validationData/` — see `docs/developer/validation.md`. Tests must not require a
-display; Qt-dependent tests mock dialogs (see `pyirena/tests/api/conftest.py`).
+display; Qt-dependent tests mock dialogs (see `tests/api/conftest.py`).
 
 ---
 
@@ -80,10 +80,10 @@ Fit, Sizes, Modeling, Simple Fits, WAXS Peak Fit and the Carbon model
 in `core/unified.py` and `population_from_dict` in `core/modeling.py`, which
 own the translation from the panel's historical key names); SAXS Morph,
 Contrast, Merge, Manipulation and Fractals still serialise in their io/gui
-layers. `pyirena/tests/test_core_serialization.py` holds the round-trip and
+layers. `tests/test_core_serialization.py` holds the round-trip and
 old-file tests. Panel state methods, by contrast, are now uniform
 (`save_state`/`load_state` public, `_collect_state`/`_apply_state` private) and
-enforced by `pyirena/tests/test_gui_state_contract.py`. Follow
+enforced by `tests/test_gui_state_contract.py`. Follow
 `docs/developer/adding-features.md` for anything new. HDF5 group names are
 mostly `entry/<tool>_results` but not mechanically derived — Simple Fits writes
 `entry/simple_fit_results`. Check `pyirena/io/nxcansas_<tool>.py` rather than
@@ -114,7 +114,7 @@ save/restore), `pyirena/core/form_factors.py`, `distributions.py`,
 2. All Qt imports go through `pyirena/gui/_qt.py` — never `from PySide6 import
    ...` directly, not even inside a function. It normalises the PySide6/PyQt6
    fallback. Missing a class? Add it to `_qt.py` and its `__all__`.
-   `pyirena/tests/test_gui_qt_contract.py` fails the build on a direct binding
+   `tests/test_gui_qt_contract.py` fails the build on a direct binding
    import anywhere in the package (tests included) and on a second `_qt.py`.
 3. `pyirena.api` returns JSON-serialisable dicts only. No numpy scalars, no
    model objects, no file handles.
@@ -123,7 +123,7 @@ save/restore), `pyirena/core/form_factors.py`, `distributions.py`,
    optional.
 5. Optional dependencies (GUI, 3D, MCP, plotting) must degrade gracefully —
    importing `pyirena` with no extras installed must work. See
-   `pyirena/tests/test_optional_dep_modules.py`.
+   `tests/test_optional_dep_modules.py`.
 6. **One dialect written, every dialect read; one envelope reader; one
    translator.** A tool's settings are written as `model.to_dict()` and
    nothing else. Older shapes are read forever — never write one again.
@@ -132,7 +132,7 @@ save/restore), `pyirena/core/form_factors.py`, `distributions.py`,
    in a panel, a batch module or an api function, and do not hand-roll
    shape detection — `is_panel_level` / `unified_level_from_config` exist so
    the detection can only be half-written once.
-   `pyirena/tests/test_config_contract.py` enforces this and fails the build
+   `tests/test_config_contract.py` enforces this and fails the build
    if a setting stops round-tripping. See `docs/guides/batch-api.md` for the
    user-facing description and `planning/config-dialects/` for the history.
 
@@ -148,7 +148,7 @@ save/restore), `pyirena/core/form_factors.py`, `distributions.py`,
    HDF5 identifies an open file by its filesystem ID, and network drives
    (SSHFS-Win) give every file the same ID, so a plain `h5py.File` returns
    whichever file is already open, with no error. `open_h5` takes the same
-   arguments. `pyirena/tests/test_h5open.py` fails the build on a direct
+   arguments. `tests/test_h5open.py` fails the build on a direct
    `h5py.File(` call outside the tests.
 
 ---
@@ -195,7 +195,7 @@ These are the pages that change how you should work.
 |---|---|
 | Looking for the module that does X | `docs/developer/module-map.md` (one line per module) |
 | Adding *any* feature — start here, always | `docs/developer/adding-features.md` (master checklist of every integration surface) |
-| Adding a **whole new tool** | `docs/developer/adding-features.md` § "Adding a whole new tool" + `pyirena/tests/test_tool_registration.py` (add your row, then make it green) |
+| Adding a **whole new tool** | `docs/developer/adding-features.md` § "Adding a whole new tool" + `tests/test_tool_registration.py` (add your row, then make it green) |
 | Adding a form factor | `docs/developer/adding-form-factors.md` |
 | Adding a structure factor | `docs/developer/adding-structure-factors.md` |
 | Touching HDF5 read/write | `docs/reference/hdf5-nxcansas-structure.md` |
@@ -210,7 +210,7 @@ These are the pages that change how you should work.
 | Packaging or release work | `docs/developer/distribution.md`, `.github/workflows/publish.yml` |
 | Debugging a user's install/startup failure | `pyirena/diagnostics.py` (`pyirena-doctor`), `docs/getting-started/installation.md` |
 | Understanding a specific GUI panel | `docs/tools/<page>.md` (see tool map above) |
-| Adding a docs page, or wiring a Help button | `pyirena/_docs.py` (`HELP_TARGETS`, `docs_url()`; `tools/` page names are frozen once released), `docs/conf.py` (edit only its PER-PACKAGE block; the rest is the family template in `jilavsky-docs`), `pyirena/tests/test_help_targets.py` |
+| Adding a docs page, or wiring a Help button | `pyirena/_docs.py` (`HELP_TARGETS`, `docs_url()`; `tools/` page names are frozen once released), `docs/conf.py` (edit only its PER-PACKAGE block; the rest is the family template in `jilavsky-docs`), `tests/test_help_targets.py` |
 | Working on the HDF5 Data Explorer | `docs/tools/data-explorer.md` |
 | Reading scattering data through the stable io API | `docs/reference/scattering-io-api.md` |
 | Looking for design intent on unfinished work | `planning/` (`unfinished/`, `fit-runner/`, `feature-candidates/`, `zmq-service/`, `ai-agent/`, `series-walker/`), `planning/TODO.md` (open questions about what users expect, to decide before coding) and `PLAN.md` (open items + decisions against). `config-dialects/` and `carbon-fitting/` are finished, kept as the design records the code cites by section |
@@ -237,8 +237,8 @@ selects `E`, `F`, `W`, `I` with `E501`, `E741`, `E701`, `E702`, `E402`
 intentionally disabled (see the comments in `pyproject.toml` — read them before
 "fixing" a lint suppression). `UP` and `B` are house standard but not enabled
 here yet; enabling them is a separate reviewable pass, not a drive-by. Type
-hints where they help; `py.typed` is shipped. **Python 3.10 is the floor**
-(`requires-python = ">=3.10"`, tested on 3.10/3.11/3.13), so `match` and PEP 604
+hints where they help; `py.typed` is shipped. **Python 3.11 is the floor**
+(`requires-python = ">=3.11"`, tested on 3.11/3.12/3.13), so `match`, PEP 604
 `X | None` are fine — but existing modules use `Optional[X]`, so follow the
 convention in the file you are editing rather than converting it.
 
@@ -255,12 +255,12 @@ uses `gui/plot_export.py` (`attach_plot_export`, or `make_sas_plot` with
 `parent_widget`), text reports come from `core/reporting.py` via
 `gui/report_buttons.py`, and fits / Monte-Carlo run off the GUI thread via
 `gui/fit_worker.py` (`FitJobRunner`; never `processEvents()` in a loop). The full list is the "standard UX contract" in
-`docs/developer/adding-features.md`; `pyirena/tests/test_gui_table_contract.py`
+`docs/developer/adding-features.md`; `tests/test_gui_table_contract.py`
 and `test_gui_plot_contract.py` enforce it.
 
-**Testing.** New math needs a test in `pyirena/tests/`. New HDF5 fields need a
+**Testing.** New math needs a test in `tests/`. New HDF5 fields need a
 round-trip test in `test_nxcansas_roundtrips.py`. New api surface needs a test
-in `pyirena/tests/api/`. Tests must be headless and finish well inside the
+in `tests/api/`. Tests must be headless and finish well inside the
 300 s per-test timeout.
 
 **Versioning.** `pyproject.toml` version is authoritative and the publish
@@ -297,7 +297,7 @@ change here.
 **Update it when, and only when:**
 
 - a new analysis tool is added → add one row to §3 (and a row in
-  `pyirena/tests/test_tool_registration.py`, which is what actually enforces
+  `tests/test_tool_registration.py`, which is what actually enforces
   the wiring)
 - a new top-level package appears under `pyirena/` → add one row to §2
 - a layering invariant in §2 changes → fix the invariant list

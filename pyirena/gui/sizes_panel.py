@@ -53,7 +53,9 @@ from pyirena.gui.report_buttons import make_report_buttons
 from pyirena.gui.sas_plot import (
     RadiusAxisItem,
     add_slope_line_menu,
+    log_cursor_q,
     note_plotted_data,
+    place_log_cursor,
     reset_user_view,
     track_user_view,
     user_view_active,
@@ -327,26 +329,26 @@ class SizesFitGraphWindow(QWidget):
         )
         self.main_plot.addItem(self._cursor_a)
         self.main_plot.addItem(self._cursor_b)
+        if q_array is not None and len(q_array) > 2:
+            # The defaults sit on data points: remember them exactly.
+            place_log_cursor(self._cursor_a, float(q_array[len(q_array) // 10]))
+            place_log_cursor(self._cursor_b, float(q_array[9 * len(q_array) // 10]))
 
     def get_cursor_range(self):
         """Return (q_min, q_max) from cursors, or None if not initialized.
         Values are in linear Q space (cursors live in log10 space)."""
         if self._cursor_a is None or self._cursor_b is None:
             return None
-        a = float(self._cursor_a.value())
-        b = float(self._cursor_b.value())
-        q_min = 10 ** min(a, b)
-        q_max = 10 ** max(a, b)
-        return q_min, q_max
+        a = log_cursor_q(self._cursor_a)
+        b = log_cursor_q(self._cursor_b)
+        return min(a, b), max(a, b)
 
     def set_cursor_range(self, q_min: float, q_max: float):
         """Set cursor positions from linear Q values.
         Must be called after data has been loaded (cursors must exist)."""
         if self._cursor_a is not None and q_min > 0 and q_max > 0:
-            lo = np.log10(min(q_min, q_max))
-            hi = np.log10(max(q_min, q_max))
-            self._cursor_a.setValue(lo)
-            self._cursor_b.setValue(hi)
+            place_log_cursor(self._cursor_a, min(q_min, q_max))
+            place_log_cursor(self._cursor_b, max(q_min, q_max))
 
     # ── Plot methods ─────────────────────────────────────────────────────────
 
@@ -899,6 +901,13 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
     # the checked power-law/background pre-fits first, as batch does (fit-runner D4).
     _series_tool_key = "sizes"
     _series_fit_method = "fit_all_action"
+
+    #: Explains Rg since 1.5.0 (year-end review 52).
+    _RG_TOOLTIP = ("Guinier radius of gyration of the fitted particles: what a "
+                   "Guinier fit to the model extended to Q → 0 gives, for the "
+                   "chosen shape. Dominated by the largest particles.\n"
+                   "Before 1.5.0 (and in Igor Irena) \"Rg\" was the "
+                   "volume-weighted RMS radius, shown below after a fit.")
     _series_store_method = "store_results_to_file"
     _series_result_attr = "fit_result"
     # Not fit inputs: changing them does not change the stored fit (#27).
@@ -1242,21 +1251,27 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         err_row.addStretch()
         err_box_layout.addLayout(err_row)
 
-        # Fractional error: replace file/measured uncertainties with a fixed
-        # fraction of the intensity (e.g. 3%).  Useful when collected errors are
-        # unreliable (after merging subsets, or when error estimation failed).
+        # Which σ the fit weights by (core SizesDistribution.uncertainty_mode).
         frac_row = QHBoxLayout()
-        self.frac_error_check = QCheckBox("Fractional error")
-        self.frac_error_check.setToolTip(
-            "Ignore the uncertainties from the data file and generate them as\n"
-            "error = |I| × fraction.  Use when the collected errors are\n"
-            "unreliable (e.g. after merging subsets).  When enabled, the\n"
-            "Error scale field above is ignored."
+        frac_row.addWidget(QLabel("Uncertainty:"))
+        self.uncertainty_mode_combo = QComboBox()
+        for label, mode in (("Data σ", "data"),
+                            ("Estimated from data", "estimate"),
+                            ("Fraction of I", "fraction")):
+            self.uncertainty_mode_combo.addItem(label, mode)
+        self.uncertainty_mode_combo.setToolTip(
+            "Which uncertainty the fit weights by:\n"
+            "  Data σ — the uncertainties that came with the data, × Error scale.\n"
+            "     Data without any get them estimated (as below).\n"
+            "  Estimated from data — ignore the data's σ and estimate it from\n"
+            "     the point-to-point scatter of the fitted points, × Error scale.\n"
+            "     Random noise only: use Error scale > 1 for systematic errors.\n"
+            "  Fraction of I — σ = |I| × Fraction; Error scale is not used."
         )
-        self.frac_error_check.stateChanged.connect(self._on_frac_error_toggled)
-        self.frac_error_check.stateChanged.connect(self._on_param_changed)
-        self.frac_error_check.stateChanged.connect(self._update_error_display)
-        frac_row.addWidget(self.frac_error_check)
+        self.uncertainty_mode_combo.currentIndexChanged.connect(self._on_frac_error_toggled)
+        self.uncertainty_mode_combo.currentIndexChanged.connect(self._on_param_changed)
+        self.uncertainty_mode_combo.currentIndexChanged.connect(self._update_error_display)
+        frac_row.addWidget(self.uncertainty_mode_combo)
         frac_row.addWidget(QLabel("Fraction:"))
         self.frac_error_value_edit = ScrubbableLineEdit("0.03", step_factor=0.1)
         self.frac_error_value_edit.setValidator(QDoubleValidator(1e-6, 1.0, 6))
@@ -1267,7 +1282,6 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self.frac_error_value_edit.editingFinished.connect(self._on_param_changed)
         self.frac_error_value_edit.editingFinished.connect(self._update_error_display)
         frac_row.addWidget(self.frac_error_value_edit)
-        frac_row.addWidget(QLabel("(e.g. 0.03 = 3%)"))
         frac_row.addStretch()
         err_box_layout.addLayout(frac_row)
         # Initialise enabled/disabled state of the two fields
@@ -1622,6 +1636,7 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self.result_rg.setReadOnly(True)
         self.result_rg.setStyleSheet(
             "background-color: #ecf0f1; color: #2c3e50; font-weight: bold;")
+        self.result_rg.setToolTip(self._RG_TOOLTIP)
         rg_pr_row.addWidget(self.result_rg)
         rg_pr_row.addWidget(QLabel("Å  Peak r:"))
         self.result_peak_r = QLineEdit("—")
@@ -1845,23 +1860,32 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self.rmax_edit.setText(eng_fmt_edit(r_max, sig=4))
         self._on_param_changed()
 
+    def _uncertainty_mode(self) -> str:
+        return self.uncertainty_mode_combo.currentData() or "data"
+
+    def _set_uncertainty_mode(self, mode: str) -> None:
+        idx = self.uncertainty_mode_combo.findData(mode)
+        self.uncertainty_mode_combo.setCurrentIndex(idx if idx >= 0 else 0)
+
     def _on_frac_error_toggled(self):
         """Enable/disable the error-scale and fraction fields so only the
-        active error mode is editable.  Fractional error and error scaling are
-        mutually exclusive."""
-        frac_on = self.frac_error_check.isChecked()
+        active uncertainty mode's field is editable.  The fraction and error
+        scaling are mutually exclusive."""
+        frac_on = self._uncertainty_mode() == "fraction"
         self.error_scale_edit.setEnabled(not frac_on)
         self.frac_error_value_edit.setEnabled(frac_on)
 
     def _effective_error(self, intensity, raw_err, s):
         """Return the error array used for fitting/display given the current
-        error mode, mirroring :meth:`SizesDistribution.fit`.
+        uncertainty mode, mirroring :meth:`SizesDistribution.fit`.
 
-        Fractional error → ``|I| × fraction`` (file/measured error ignored).
-        Otherwise → ``raw_err × error_scale`` (or ``raw_err`` unscaled).
-        The rule lives in :meth:`SizesDistribution.effective_error`.
+        The rule lives in :meth:`SizesDistribution.effective_error`.  The
+        display estimates from the full curve; the fit from its Q range.
         """
-        return s.effective_error(intensity, raw_err)
+        q = None
+        if self.data is not None and len(self.data['Q']) == len(intensity):
+            q = self.data['Q']
+        return s.effective_error(intensity, raw_err, q)
 
     def _update_error_display(self):
         """Redraw error bars on I(Q) plot immediately when the error settings
@@ -1997,7 +2021,7 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             s.shape_params = {}
         s.background = float(self.background_edit.text() or 0.0)
         s.error_scale = float(self.error_scale_edit.text() or 1.0)
-        s.fractional_error = self.frac_error_check.isChecked()
+        s.uncertainty_mode = self._uncertainty_mode()
         s.fractional_error_value = float(self.frac_error_value_edit.text() or 0.03)
         s.power_law_B = float(self.power_law_B_edit.text() or 0.0)
         s.power_law_P = float(self.power_law_P_edit.text() or 4.0)
@@ -2247,6 +2271,9 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             self.result_chi2_target.setText(f"(target: {n_data})")
             self.result_vf.setText(_fmt(vf, sig=4))
             self.result_rg.setText(_fmt(rg))
+            self.result_rg.setToolTip(
+                f"{self._RG_TOOLTIP}\n\nVolume-weighted RMS radius (Igor Irena's "
+                f"\"Rg\"): {_fmt(result.get('r_rms_volume', float('nan')))} Å")
             self.result_peak_r.setText(_fmt(peak_r))
 
             # ── Plots ─────────────────────────────────────────────────────────
@@ -2341,7 +2368,14 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
                 self.graph_window.show_message(msg, '#e67e22')
             else:
                 self.graph_window.show_success_message(msg)
-            self.status_label.setText(f"Fit done: χ²={chi2:.4g}, Vf={vf:.4g}")
+            src = result.get('uncertainty_source')
+            unc = result.get('uncertainty') or {}
+            how = (" | σ estimated from data" if src == 'estimated' else
+                   " | σ = fraction of I (fallback)" if src == 'fraction'
+                   and s.uncertainty_mode != 'fraction' else "")
+            if unc.get('correlated'):
+                how += " — noise looks correlated, σ may be too small"
+            self.status_label.setText(f"Fit done: χ²={chi2:.4g}, Vf={vf:.4g}{how}")
             # Remember the setup this fit belongs to; Store refuses after any
             # change to it (review #27).
             self._stamp_fit()
@@ -2404,11 +2438,15 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
                     q_full[fit_mask], I_corrected[fit_mask], 'I−bg'
                 )
 
-    def fit_power_law_action(self):
-        """Fit B·q^(-P) to data using the Q range in the Background tab."""
+    def fit_power_law_action(self) -> bool:
+        """Fit B·q^(-P) to data using the Q range in the Background tab.
+
+        Returns True when the fit succeeded and its values are in the fields
+        (Fit All goes on to the size fit only then).
+        """
         if self.data is None:
             self.graph_window.show_error_message("No data loaded.")
-            return
+            return False
         fit_B = self.fit_B_check.isChecked()
         fit_P = self.fit_P_check.isChecked()
         if not fit_B and not fit_P:
@@ -2416,7 +2454,7 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             self.graph_window.show_error_message(msg)
             self.status_label.setStyleSheet("color: #c0392b; font-weight: bold; padding: 5px;")
             self.status_label.setText(f"⚠ {msg}")
-            return
+            return False
         try:
             s = self._collect_params()
             q_min, q_max = self._get_bg_fit_q_range(self.pl_q_min_edit, self.pl_q_max_edit)
@@ -2433,17 +2471,23 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
                 )
                 self.status_label.setText(f"P/B fit: B={result['B']:.4g}, P={result['P']:.4g}")
                 self._replot_background_preview()
-            else:
-                self.graph_window.show_error_message(result['message'])
+                return True
+            self.graph_window.show_error_message(result['message'])
+            self.status_label.setText(f"P/B fit failed: {result['message']}")
         except Exception as exc:
             self.graph_window.show_error_message(f"Error fitting P/B: {exc}")
+            self.status_label.setText(f"P/B fit failed: {exc}")
             log.exception("Error traceback")
+        return False
 
-    def fit_background_action(self):
-        """Fit flat background by averaging I − B·q^(-P) in the Q range."""
+    def fit_background_action(self) -> bool:
+        """Fit flat background by averaging I − B·q^(-P) in the Q range.
+
+        Returns True when the fit succeeded and its value is in the field.
+        """
         if self.data is None:
             self.graph_window.show_error_message("No data loaded.")
-            return
+            return False
         try:
             s = self._collect_params()
             q_min, q_max = self._get_bg_fit_q_range(self.bg_q_min_edit, self.bg_q_max_edit)
@@ -2455,11 +2499,14 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
                 self.graph_window.show_success_message(result['message'])
                 self.status_label.setText(f"Background fit: {result['background']:.4g}")
                 self._replot_background_preview()
-            else:
-                self.graph_window.show_error_message(result['message'])
+                return True
+            self.graph_window.show_error_message(result['message'])
+            self.status_label.setText(f"Background fit failed: {result['message']}")
         except Exception as exc:
             self.graph_window.show_error_message(f"Error fitting background: {exc}")
+            self.status_label.setText(f"Background fit failed: {exc}")
             log.exception("Error traceback")
+        return False
 
     def fit_all_action(self):
         """Fit power law (if checked), then background (if Q range specified), then sizes."""
@@ -2468,19 +2515,19 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             return
         fit_B = self.fit_B_check.isChecked()
         fit_P = self.fit_P_check.isChecked()
+        # Each pre-fit step reports its own success; a failed one stops here so
+        # the size fit never runs on the old background values (review 37:
+        # this used to search the status label for "Error"/"failed", which a
+        # failed pre-fit did not always write).  Series runs this method for
+        # Sizes and sees the stop as an unchanged fit result.
         # Step 1: Fit power law if at least one parameter is selected
-        if fit_B or fit_P:
-            self.fit_power_law_action()
-            # Check for failure
-            if "Error" in self.status_label.text() or "failed" in self.status_label.text().lower():
-                return
+        if (fit_B or fit_P) and not self.fit_power_law_action():
+            return
         # Step 2: Fit flat background if a Q range is specified
         bg_qmin = self.bg_q_min_edit.text().strip()
         bg_qmax = self.bg_q_max_edit.text().strip()
-        if bg_qmin and bg_qmax:
-            self.fit_background_action()
-            if "Error" in self.status_label.text() or "failed" in self.status_label.text().lower():
-                return
+        if bg_qmin and bg_qmax and not self.fit_background_action():
+            return
         # Step 3: Fit size distribution
         self.run_fit()
 
@@ -2753,7 +2800,7 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self.tnnls_approach_edit.setText(str(s.tnnls_approach_param))
         self.tnnls_maxiter_spin.setValue(s.tnnls_max_iter)
         self.error_scale_edit.setText(str(s.error_scale))
-        self.frac_error_check.setChecked(bool(s.fractional_error))
+        self._set_uncertainty_mode(s.uncertainty_mode)
         self.frac_error_value_edit.setText(str(s.fractional_error_value))
         self._on_frac_error_toggled()
 
@@ -2783,6 +2830,7 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             'unc_n_runs': self.unc_n_runs_spin.value(),
             'montecarlo_max_iter': s.montecarlo_max_iter,
             'error_scale': s.error_scale,
+            'uncertainty_mode': s.uncertainty_mode,
             'fractional_error': s.fractional_error,
             'fractional_error_value': s.fractional_error_value,
             'power_law_B': s.power_law_B,
@@ -2853,7 +2901,10 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             state.get('montecarlo_max_iter') or state.get('mcsas_max_iter', 100000)))
         self.unc_n_runs_spin.setValue(int(state.get('unc_n_runs', 10)))
         self.error_scale_edit.setText(str(state.get('error_scale', 1.0)))
-        self.frac_error_check.setChecked(bool(state.get('fractional_error', False)))
+        mode = state.get('uncertainty_mode')
+        if mode not in ('data', 'estimate', 'fraction'):     # before 1.5.0
+            mode = 'fraction' if state.get('fractional_error', False) else 'data'
+        self._set_uncertainty_mode(mode)
         self.frac_error_value_edit.setText(str(state.get('fractional_error_value', 0.03)))
         self._on_frac_error_toggled()
         self.power_law_B_edit.setText(str(state.get('power_law_B', 0.0)))
@@ -3092,6 +3143,7 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             'chi_squared':     result.get('chi_squared'),
             'volume_fraction': result.get('volume_fraction'),
             'rg':              result.get('rg'),
+            'r_rms_volume':    result.get('r_rms_volume'),
             'n_iterations':    result.get('n_iterations'),
             'slit_length':     float(result.get('slit_length', 0.0) or 0.0),
             'fit_quality':     getattr(self, '_last_quality_metrics', None),
@@ -3187,7 +3239,10 @@ class SizesFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             params['chi_squared'] = result.get('chi_squared')
             params['volume_fraction'] = result.get('volume_fraction')
             params['rg'] = result.get('rg')
+            params['r_rms_volume'] = result.get('r_rms_volume')
             params['n_iterations'] = result.get('n_iterations')
+            params.update(self.sizes.uncertainty_record(result)
+                          if self.sizes is not None else {})
             # Slit-smearing provenance (stored as attrs via the params whitelist).
             params['slit_length'] = float(result.get('slit_length', 0.0) or 0.0)
             params['data_is_slit_smeared'] = bool(result.get('data_is_slit_smeared', False))

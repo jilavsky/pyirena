@@ -80,6 +80,60 @@ def _tell_panel(panel, message: str) -> None:
         label.setText(message)
 
 
+#: Threads let go by a closing window, kept alive until they end (detach_thread).
+_DETACHED: list = []
+_DETACHED_JOIN_HOOKED = False
+
+
+def _join_detached(timeout_ms: int = 30000) -> None:
+    """Wait for detached threads at application exit.
+
+    A QThread still running when Python finalises it aborts the process, so
+    quitting right after closing a window that left work behind waits for that
+    work (bounded) instead of crashing.
+    """
+    for thread in list(_DETACHED):
+        try:
+            if thread.isRunning():
+                thread.wait(timeout_ms)
+        except RuntimeError:            # C++ object already gone
+            pass
+    _DETACHED.clear()
+
+
+def detach_thread(thread) -> None:
+    """Let a running QThread finish after the window that owns it closes.
+
+    A QThread destroyed while running aborts the whole process ("QThread:
+    Destroyed while thread is still running"), and some work cannot be
+    interrupted: one large numpy call (SAXS Morph 3D), a blocking HTTP request
+    (AI advisor). Waiting for it freezes the GUI. Instead the thread's signals
+    are blocked, so its result reaches no widget; it loses its parent, so the
+    window's deletion does not take it along; and a module-level reference
+    keeps it alive until it ends. Its result is discarded. Finished threads
+    are dropped from the list on the next call.
+    """
+    global _DETACHED_JOIN_HOOKED
+    _DETACHED[:] = [t for t in _DETACHED if _still_running(t)]
+    if thread is None or not _still_running(thread):
+        return
+    thread.blockSignals(True)
+    thread.setParent(None)
+    _DETACHED.append(thread)
+    if not _DETACHED_JOIN_HOOKED:
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(_join_detached)
+            _DETACHED_JOIN_HOOKED = True
+
+
+def _still_running(thread) -> bool:
+    try:
+        return bool(thread.isRunning())
+    except RuntimeError:                # C++ object already gone
+        return False
+
+
 class FitWorker(QThread):
     """Runs one ``job(progress_cb, cancel_cb)`` on a worker thread.
 

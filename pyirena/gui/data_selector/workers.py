@@ -69,8 +69,6 @@ class BatchWorker(QThread):
             self.progress.emit(f"Working: {i + 1}/{total} — {fname}")
             try:
                 result = fit_fn(fp, self.config_file, save_to_nexus=True, **mc_kwargs)
-                if result is None:
-                    result = {'success': False, 'message': 'fit returned None'}
                 if result.get('success', False):
                     n_ok += 1
                     messages.append(f"✓ {fname}")

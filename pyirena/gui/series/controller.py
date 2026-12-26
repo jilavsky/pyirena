@@ -273,4 +273,10 @@ class SeriesWalker(QObject):
     def _set_busy(self, busy: bool) -> None:
         if self._busy != busy:
             self._busy = busy
+            # Tells the panel to put messages on its status line instead of
+            # in modal boxes while files are processed (review 37).
+            try:
+                self._host._series_running = busy
+            except Exception:
+                log.debug("Series: could not flag the host", exc_info=True)
             self.busy_changed.emit(busy)

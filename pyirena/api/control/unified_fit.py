@@ -23,14 +23,12 @@ and are lost when the process exits.
 """
 from __future__ import annotations
 
-import os
 from typing import Optional
 
 import numpy as np
 
-from pyirena.api._json import decimate_for_json as _decimated  # shared helper (#38)
-from pyirena.api._json import json_float as _json_float
 from pyirena.api.control._images import render_png
+from pyirena.api.control._quality import _quality_scalars, _serialize_quality  # noqa: F401
 from pyirena.api.control._save import resolve_save_target
 
 # Session lifecycle, fit Q range, local estimators and feature detection serve
@@ -177,7 +175,7 @@ def _find_param(model, param_name: str):
 
 
 # Per-level boolean flags that materially change the level's intensity formula.
-# These are *not* numeric parameters and cannot be set with set_parameter_value.
+# These are *not* numeric parameters and cannot be set with set_unified_parameter.
 _LEVEL_OPTIONS = ("correlations", "mass_fractal", "link_B", "link_RGCO")
 
 
@@ -288,40 +286,11 @@ def _render_fit_image(
 # Category B — Model selection and inspection
 # ---------------------------------------------------------------------------
 
-AVAILABLE_MODELS = ["unified_fit", "sizes"]
+def select_unified_model(session_id: str, nlevels: int = 1) -> dict:
+    """Start a Unified Fit model on the session (replaces any model and fit).
 
-
-def list_available_models() -> dict:
-    """List the fitting models available in this version of the control API."""
-    return {
-        "models": AVAILABLE_MODELS,
-        "details": {
-            "unified_fit": (
-                "Beaucage multi-level Unified Fit. Use select_model() and the "
-                "parameter/level tools (set_parameter_value, fix_all_except, "
-                "add_unified_level, …)."
-            ),
-            "sizes": (
-                "Particle size-distribution inversion (MaxEnt / Regularization / "
-                "TNNLS / Monte Carlo). Use select_sizes_model() and the sizes "
-                "tools (set_size_grid, set_shape, set_method, set_error_handling, "
-                "fit_power_law_background, fit_flat_background, run_sizes_fit, …). "
-                "Best for dilute samples with a single identifiable particle "
-                "population; call suggest_sizes_setup() first."
-            ),
-        },
-    }
-
-
-def select_model(
-    session_id: str,
-    model_name: str = "unified_fit",
-    nlevels: int = 1,
-) -> dict:
-    """Select and initialise a fitting model for the session.
-
-    For unified_fit, nlevels sets the number of structural levels (1-5).
-    Calling select_model() again replaces the model and clears any prior fit.
+    Called by the shared ``select_model(model_name="unified_fit", nlevels=…)``
+    (``api/control/common.py``), which was this function's name before 1.5.0.
 
     Parameters
     ----------
@@ -332,29 +301,20 @@ def select_model(
     s = get_session(session_id)
     if s is None:
         return no_session(session_id)
-
-    if model_name not in AVAILABLE_MODELS:
+    if not (1 <= nlevels <= 5):
         return make_error(
-            f"Unknown model '{model_name}'.",
-            suggestion=f"Available models: {AVAILABLE_MODELS}",
-            code="UNKNOWN_MODEL",
+            f"nlevels must be between 1 and 5, got {nlevels}.",
+            code="BAD_NLEVELS",
         )
-
-    if model_name == "unified_fit":
-        if not (1 <= nlevels <= 5):
-            return make_error(
-                f"nlevels must be between 1 and 5, got {nlevels}.",
-                code="BAD_NLEVELS",
-            )
-        from pyirena.core.unified import UnifiedFitModel
-        s.model = UnifiedFitModel(num_levels=nlevels)
-        s.model_name = "unified_fit"
-        s.last_fit_result = None
-        # Auto-enable slit smearing when the session's data are slit smeared
-        # (SasView-style: slit-length presence drives model smearing).
-        if s.is_slit_smeared and s.slit_length > 0:
-            s.model.use_slit_smearing = True
-            s.model.slit_length = s.slit_length
+    from pyirena.core.unified import UnifiedFitModel
+    s.model = UnifiedFitModel(num_levels=nlevels)
+    s.model_name = "unified_fit"
+    s.last_fit_result = None
+    # Auto-enable slit smearing when the session's data are slit smeared
+    # (SasView-style: slit-length presence drives model smearing).
+    if s.is_slit_smeared and s.slit_length > 0:
+        s.model.use_slit_smearing = True
+        s.model.slit_length = s.slit_length
 
     return {
         "ok":            True,
@@ -365,7 +325,7 @@ def select_model(
     }
 
 
-def get_model_parameters(session_id: str) -> dict:
+def get_unified_parameters(session_id: str) -> dict:
     """Return the current parameter table for the session's model.
 
     Returns
@@ -378,7 +338,7 @@ def get_model_parameters(session_id: str) -> dict:
     The numeric parameters live in `parameters`; the per-level boolean flags
     (which switch entire intensity-formula features on/off) live in
     `level_options`.  Use set_level_option() to toggle the booleans —
-    set_parameter_value() only works on numeric parameters.
+    set_unified_parameter() only works on numeric parameters.
     """
     s, err = _require_unified(session_id)
     if err:
@@ -392,7 +352,7 @@ def get_model_parameters(session_id: str) -> dict:
     }
 
 
-def get_model_description(session_id: str) -> dict:
+def get_unified_model_description(session_id: str) -> dict:
     """Return a text description of the Unified Fit model and its parameters.
 
     Useful as context for a system prompt or to understand what each parameter
@@ -424,9 +384,9 @@ def get_model_description(session_id: str) -> dict:
             "_note": (
                 "Per-level boolean flags that switch entire features of the "
                 "intensity formula on or off.  These are NOT numeric parameters "
-                "and cannot be changed with set_parameter_value() — use "
+                "and cannot be changed with set_unified_parameter() — use "
                 "set_level_option(session_id, level, option, enabled) instead.  "
-                "Read the current state from get_model_parameters()['level_options']."
+                "Read the current state from get_unified_parameters()['level_options']."
             ),
             "correlations": (
                 "Enable the Born-Green liquid-like-ordering correction for this level. "
@@ -465,7 +425,7 @@ def get_model_description(session_id: str) -> dict:
 # Category C — Parameter control
 # ---------------------------------------------------------------------------
 
-def set_parameter_value(session_id: str, param_name: str, value: float) -> dict:
+def set_unified_parameter(session_id: str, param_name: str, value: float) -> dict:
     """Set the starting/current value of a parameter.
 
     The change takes effect at the next run_fit() call.  If the new value lies
@@ -498,7 +458,7 @@ def set_parameter_value(session_id: str, param_name: str, value: float) -> dict:
     return {"ok": True, "param": param_name, "value": v}
 
 
-def set_parameter_bounds(
+def set_unified_parameter_bounds(
     session_id: str, param_name: str, lo: float, hi: float
 ) -> dict:
     """Set the lower and upper bounds for a parameter during fitting."""
@@ -527,7 +487,7 @@ def set_parameter_bounds(
     return {"ok": True, "param": param_name, "lo": lo_f, "hi": hi_f}
 
 
-def fix_parameter(session_id: str, param_name: str) -> dict:
+def fix_unified_parameter(session_id: str, param_name: str) -> dict:
     """Hold a parameter fixed at its current value during fitting."""
     s, err = _require_unified(session_id)
     if err:
@@ -547,7 +507,7 @@ def fix_parameter(session_id: str, param_name: str) -> dict:
     return {"ok": True, "param": param_name, "fixed": True}
 
 
-def free_parameter(session_id: str, param_name: str) -> dict:
+def free_unified_parameter(session_id: str, param_name: str) -> dict:
     """Allow a parameter to vary during fitting."""
     s, err = _require_unified(session_id)
     if err:
@@ -567,7 +527,7 @@ def free_parameter(session_id: str, param_name: str) -> dict:
     return {"ok": True, "param": param_name, "fixed": False}
 
 
-def fix_all_except(session_id: str, free_list: list[str]) -> dict:
+def fix_all_unified_except(session_id: str, free_list: list[str]) -> dict:
     """Fix every parameter except those in free_list.
 
     Useful for staged fitting: fix everything, then release parameters one
@@ -612,7 +572,7 @@ def fix_all_except(session_id: str, free_list: list[str]) -> dict:
     }
 
 
-def reset_parameters_to_defaults(session_id: str) -> dict:
+def reset_unified_parameters(session_id: str) -> dict:
     """Reset all parameters to their dataclass defaults and re-select the model.
 
     Equivalent to calling select_model() again with the same nlevels.
@@ -622,7 +582,7 @@ def reset_parameters_to_defaults(session_id: str) -> dict:
         return err
 
     nlevels = s.model.num_levels
-    return select_model(session_id, model_name=s.model_name, nlevels=nlevels)
+    return select_unified_model(session_id, model_name=s.model_name, nlevels=nlevels)
 
 
 # ---------------------------------------------------------------------------
@@ -764,7 +724,7 @@ def set_level_option(
     """Toggle a per-level boolean flag.
 
     These flags switch entire features of the intensity formula on or off.
-    They are NOT numeric parameters and cannot be set with set_parameter_value().
+    They are NOT numeric parameters and cannot be set with set_unified_parameter().
 
     Parameters
     ----------
@@ -865,7 +825,7 @@ def check_level_feasibility(
 # Category D — Fit execution
 # ---------------------------------------------------------------------------
 
-def run_fit(
+def run_unified_fit(
     session_id: str,
     max_iter: Optional[int] = None,
     tolerance: Optional[float] = None,
@@ -896,7 +856,7 @@ def run_fit(
         a limit, the limits are recentred on the fitted value
         (``panel_auto_limits``) and the fit rerun, so an optimum far outside
         the current limits window is still reached in one call.  Pass False
-        to treat the current bounds (e.g. from set_parameter_bounds) as hard
+        to treat the current bounds (e.g. from set_unified_parameter_bounds) as hard
         constraints; the fit then stops at the bound and reports the
         parameter in ``pinned_parameters``.
     no_limits : bool, optional
@@ -966,6 +926,7 @@ def run_fit(
     result["random_seed"] = random_seed  # None if not supplied; stored for audit trail
     result["no_limits"] = bool(no_limits)  # what the fit ran with, for the saved setup
     s.last_fit_result = result
+    s.last_fit_data = run.data
     s.last_uncertainty = None
 
     mc_block = None
@@ -1046,61 +1007,6 @@ def run_fit(
 # Category E — Quality assessment
 # ---------------------------------------------------------------------------
 
-def get_chi_squared(session_id: str) -> dict:
-    """Return χ² and reduced χ² from the last fit."""
-    s, err = _require_unified(session_id, need_fit=True)
-    if err:
-        return err
-    # json_float: a missing value is null, never NaN (not valid JSON).
-    return {
-        "chi_squared":         _json_float(s.last_fit_result.get("chi_squared")),
-        "reduced_chi_squared": _json_float(s.last_fit_result.get("reduced_chi_squared")),
-    }
-
-
-def get_residuals(session_id: str) -> dict:
-    """Return residuals array and summary statistics from the last fit."""
-    s, err = _require_unified(session_id, need_fit=True)
-    if err:
-        return err
-
-    model = s.model
-    if model.fit_intensity is None:
-        return no_fit(session_id)
-
-    resid = model.I_data - model.fit_intensity
-    if model.error_data is not None and np.any(model.error_data > 0):
-        norm_resid = resid / model.error_data
-    else:
-        norm_resid = resid
-
-    # Robust scale and alternative residual views (additive — the legacy
-    # "residuals" key is unchanged).  See get_fit_quality() for the full set.
-    metrics = _compute_quality(model)
-    s = metrics["robust_scale_s"] if metrics else None
-    has_s = s is not None and np.isfinite(s) and s > 0
-
-    # Rescaled residual r' = r / s : compares scatter to the data's own robust
-    # noise floor rather than to the (possibly mis-scaled) reported σ.
-    rescaled = norm_resid / s if has_s else None
-    # Fractional misfit (I−M)/I in %, σ-independent; guard |I| ~ 0.
-    with np.errstate(divide="ignore", invalid="ignore"):
-        frac_pct = np.where(np.abs(model.I_data) > 0, resid / model.I_data * 100.0, np.nan)
-
-    max_pts = int(os.environ.get("PYIRENA_MAX_ARRAY_POINTS", 500))
-    return {
-        "q":          _decimated(model.q_data, max_pts),
-        "residuals":  _decimated(norm_resid, max_pts),
-        "rescaled_residual":   None if rescaled is None else _decimated(rescaled, max_pts),
-        "frac_misfit_percent": _decimated(frac_pct, max_pts),
-        "summary": {
-            "rms":     float(np.sqrt(np.mean(norm_resid ** 2))),
-            "max_abs": float(np.max(np.abs(norm_resid))),
-            "mean":    float(np.mean(norm_resid)),
-            "robust_scale_s": float(s) if has_s else None,
-        },
-        "normalised": model.error_data is not None,
-    }
 
 
 def _n_free_params(model) -> int:
@@ -1130,130 +1036,10 @@ def _compute_quality(model, n_bands: int = 4) -> Optional[dict]:
     )
 
 
-def _quality_scalars(metrics: Optional[dict]) -> dict:
-    """The decision-relevant scalar subset, JSON-safe, for embedding in run_fit.
-
-    Returns an empty dict if metrics could not be computed. None values are kept
-    (they carry meaning: e.g. robust_scale_s is None when sigma is unavailable).
-    """
-    if not metrics:
-        return {}
-
-    def _f(x):
-        return float(x) if x is not None and np.isfinite(x) else None
-
-    return {
-        "sigma_available":              bool(metrics["sigma_available"]),
-        "robust_scale_s":               _f(metrics["robust_scale_s"]),
-        "realistic_reduced_chi2_floor": _f(metrics["realistic_reduced_chi2_floor"]),
-        "max_abs_frac_misfit":          _f(metrics["max_abs_frac_misfit"]),
-        "q_at_max_frac_misfit":         _f(metrics["q_at_max_frac_misfit"]),
-        "median_frac_uncertainty":      _f(metrics["median_frac_uncertainty"]),
-        "n_outliers_3s":                metrics["n_outliers_3s"],
-        "longest_same_sign_run":        int(metrics["longest_same_sign_run"]),
-        "sign_autocorr_lag1":           _f(metrics["sign_autocorr_lag1"]),
-    }
 
 
-def _serialize_quality(metrics: Optional[dict], max_pts: int) -> Optional[dict]:
-    """Convert a fit_quality_metrics dict to a fully JSON-serialisable form.
 
-    Arrays are decimated to max_pts (NaN/inf -> None). Scalar None values are
-    preserved. Returns None if metrics is None.
-    """
-    if metrics is None:
-        return None
-
-    def _f(x):
-        return float(x) if x is not None and np.isfinite(x) else None
-
-    def _arr(a):
-        return None if a is None else _decimated(np.asarray(a, dtype=float), max_pts)
-
-    bands = [
-        {
-            "q_lo":                float(b["q_lo"]),
-            "q_hi":                float(b["q_hi"]),
-            "n":                   int(b["n"]),
-            "reduced_chi2":        _f(b["reduced_chi2"]),
-            "robust_scale_s":      _f(b["robust_scale_s"]),
-            "max_abs_frac_misfit": _f(b["max_abs_frac_misfit"]),
-        }
-        for b in metrics["bands"]
-    ]
-
-    return {
-        "sigma_available":              bool(metrics["sigma_available"]),
-        "n_valid":                      int(metrics["n_valid"]),
-        "n_params":                     int(metrics["n_params"]),
-        "dof":                          metrics["dof"],
-        # per-point arrays (aligned to q_valid)
-        "q":                            _arr(metrics["q_valid"]),
-        "norm_residual":                _arr(metrics["norm_residual"]),
-        "frac_residual":                _arr(metrics["frac_residual"]),
-        "frac_uncertainty":             _arr(metrics["frac_uncertainty"]),
-        # global scalars
-        "reduced_chi2":                 _f(metrics["reduced_chi2"]),
-        "robust_scale_s":               _f(metrics["robust_scale_s"]),
-        "sigma_misscale_factor":        _f(metrics["sigma_misscale_factor"]),
-        "realistic_reduced_chi2_floor": _f(metrics["realistic_reduced_chi2_floor"]),
-        "median_frac_uncertainty":      _f(metrics["median_frac_uncertainty"]),
-        "max_abs_frac_misfit":          _f(metrics["max_abs_frac_misfit"]),
-        "q_at_max_frac_misfit":         _f(metrics["q_at_max_frac_misfit"]),
-        "n_outliers_3s":                metrics["n_outliers_3s"],
-        "frac_outliers_3s":             _f(metrics["frac_outliers_3s"]),
-        # structure scalars
-        "longest_same_sign_run":        int(metrics["longest_same_sign_run"]),
-        "sign_autocorr_lag1":           _f(metrics["sign_autocorr_lag1"]),
-        # per-band
-        "n_bands_used":                 int(metrics["n_bands_used"]),
-        "bands":                        bands,
-    }
-
-
-def get_fit_quality(session_id: str, n_bands: int = 4) -> dict:
-    """Return robust, sigma-scale-independent fit-quality diagnostics.
-
-    Complements get_chi_squared / get_residuals with metrics that stay
-    informative when the reported uncertainties are mis-scaled — a common SAXS
-    situation where chasing reduced χ² ≈ 1 is misleading.
-
-    Key fields to read:
-      - ``robust_scale_s``: MAD-based estimate of how many times the *actual*
-        scatter exceeds the reported σ. s ≈ 1 → σ honest; s ≈ 3 → σ ~3× too
-        small, so the realistic reduced-χ² floor is ~9 (``realistic_reduced_chi2_floor``).
-      - ``max_abs_frac_misfit`` (+ ``q_at_max_frac_misfit``): the largest
-        |(I−M)/I|, a σ-independent backstop. ≳ 0.3 means a gross local misfit no
-        matter how unreliable σ is.
-      - ``n_outliers_3s``: points beyond 3·robust_scale_s — genuine outliers
-        even after accounting for a mis-scaled σ.
-      - ``longest_same_sign_run`` / ``sign_autocorr_lag1``: structure that
-        signals a wrong functional form (systematic), distinct from a pure
-        σ-scale problem.
-      - ``bands``: the same metrics per Q-decade; an uneven per-band χ² is itself
-        a misfit signal.
-
-    This function returns *facts only* — no good/bad verdict. Interpretation/
-    thresholds belong to the caller.
-
-    Returns
-    -------
-    dict
-        The serialised metrics (see fields above), or an error dict if there is
-        no session or no fit yet.
-    """
-    s, err = _require_unified(session_id, need_fit=True)
-    if err:
-        return err
-    if s.model.fit_intensity is None:
-        return no_fit(session_id)
-
-    max_pts = int(os.environ.get("PYIRENA_MAX_ARRAY_POINTS", 500))
-    metrics = _compute_quality(s.model, n_bands=int(n_bands))
-    return _serialize_quality(metrics, max_pts)
-
-
-def get_fit_image(
+def get_unified_fit_image(
     session_id: str,
     width: int = 1024,
     height: int = 768,
@@ -1296,7 +1082,7 @@ def get_fit_image(
     }
 
 
-def get_residuals_image(
+def get_unified_residuals_image(
     session_id: str,
     width: int = 1024,
     height: int = 768,
@@ -1309,7 +1095,7 @@ def get_residuals_image(
     s, err = _require_unified(session_id, need_fit=True)
     if err:
         return err
-    return get_fit_image(session_id, width=width, height=height)
+    return get_unified_fit_image(session_id, width=width, height=height)
 
 
 # ---------------------------------------------------------------------------
@@ -1339,7 +1125,7 @@ def _session_to_gui_state(session: Session) -> dict:
         no_limits=bool(last.get("no_limits", False)))
 
 
-def save_fit(session_id: str, output_path: Optional[str] = None) -> dict:
+def save_unified_fit(session_id: str, output_path: Optional[str] = None) -> dict:
     """Save the fitted result back to NXcanSAS HDF5.
 
     Parameters
@@ -1468,7 +1254,7 @@ def _report_results_dict(s, chi_sq, quality) -> dict:
     }
 
 
-def export_fit_report(session_id: str, format: str = "json") -> dict:
+def export_unified_fit_report(session_id: str, format: str = "json") -> dict:
     """Export a human-readable or machine-readable fit report.
 
     Parameters

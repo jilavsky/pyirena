@@ -288,7 +288,7 @@ Without the helper client, each of those is one `send_string` of
 |---|---|
 | `q` | **required** — Q in Å⁻¹. Need not be sorted; the session sorts it |
 | `intensity` | **required** — I, cm⁻¹ where the data is on an absolute scale |
-| `error` | uncertainty on I. Omitted, none are stored or reported, and each tool weights as for a file without them: Size Distribution, Simple Fits and Modeling use 5 % of \|I\| (`error_fraction`), Unified Fit and WAXS fit unweighted, Carbon uses relative weighting. Values ≤ 0 you send are repaired with `error_fraction` × \|I\| |
+| `error` | uncertainty on I. Omitted, none are stored on the session, and every fit estimates σ from the point-to-point scatter of the data (since 1.5.0; the fit's notes say how). Values ≤ 0 you send are repaired with `error_fraction` × \|I\| |
 | `dq` | Q resolution; stored for provenance, not yet used in fitting |
 | `label` | name for the curve, used in reports |
 | `is_slit_smeared`, `slit_length` | slit-smeared data; `slit_length` in Å⁻¹ |

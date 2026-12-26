@@ -155,6 +155,55 @@ def sibling_rebuild_prompt(parent):
     return confirm
 
 
+def correlated_noise_prompt(parent, state_manager=None):
+    """``on_correlated_noise`` callback for ``ensure_nxcansas_sibling`` in the GUI.
+
+    Called when uncertainties estimated for a file without them look
+    correlated between neighbouring points (rebinned, desmeared or smoothed
+    data, so σ is probably too small). A choice remembered in the Data
+    Selector setting (*Configure → Text File Options*) is applied without
+    asking; otherwise the user picks **Use estimate** or **Use fraction of
+    I**, and may tick *Remember* to store it — batch, api and scripts follow
+    the same setting.
+    """
+    from pyirena.gui._qt import QCheckBox, QMessageBox
+    from pyirena.state.state_manager import StateManager, text_import_settings
+
+    def ask(estimate, name) -> str:
+        sm = state_manager if state_manager is not None else StateManager()
+        settings = text_import_settings(sm)
+        if settings["correlated_noise"] in ("estimate", "fraction"):
+            return settings["correlated_noise"]
+        frac = settings["error_fraction"]
+        box = QMessageBox(parent)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Uncertainties may be too small")
+        box.setText(f"{name} has no uncertainties, so pyIrena estimated them from "
+                    "the point-to-point scatter of the data. The scatter of "
+                    "neighbouring points is correlated.")
+        box.setInformativeText(
+            "This usually means the data were rebinned by interpolation, desmeared "
+            "or smoothed, and the estimated uncertainties are too small (often 2-3x). "
+            "It can also mean the curve has features narrower than the point "
+            "spacing.\n\n"
+            "Use estimate: keep the estimated uncertainties (a warning is recorded "
+            f"in the file).\nUse {frac:g} x I: use the fallback fraction "
+            "(Configure → Text File Options).")
+        use_est = box.addButton("Use estimate", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(f"Use {frac:g} x I", QMessageBox.ButtonRole.ActionRole)
+        remember = QCheckBox("Remember my choice (also used by batch and scripts)")
+        box.setCheckBox(remember)
+        box.setDefaultButton(use_est)
+        box.exec()
+        choice = "estimate" if box.clickedButton() is use_est else "fraction"
+        if remember.isChecked():
+            sm.set('data_selector', 'correlated_noise', choice)
+            sm.save()
+        return choice
+
+    return ask
+
+
 def load_data_file(
     parent: QWidget,
     file_path: str,
@@ -172,7 +221,8 @@ def load_data_file(
     ----------
     parent         : QWidget to use as dialog parent for error messages.
     file_path      : Path to the data file (text or HDF5).
-    error_fraction : Fractional uncertainty to synthesize when absent.
+    error_fraction : Fallback fractional uncertainty (data without uncertainties
+                     get them estimated from the data).
     q_unit         : Assumed Q unit of text files; converted to 1/Å on load.
     choose_dataset : Optional replacement for the multi-dataset picker dialog
                      (see :func:`read_nxcansas_with_picker`).
@@ -192,7 +242,8 @@ def load_data_file(
         if fp.suffix.lower() in ('.txt', '.dat', '.csv'):
             h5_path = ensure_nxcansas_sibling(
                 fp, error_fraction=error_fraction, q_unit=q_unit,
-                confirm_rebuild=sibling_rebuild_prompt(parent))
+                confirm_rebuild=sibling_rebuild_prompt(parent),
+                on_correlated_noise=correlated_noise_prompt(parent))
             data = read_nxcansas_with_picker(
                 parent, str(h5_path.parent), h5_path.name,
                 choose_dataset=choose_dataset,

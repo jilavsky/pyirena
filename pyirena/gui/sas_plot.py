@@ -1155,6 +1155,30 @@ def make_cursors(
     return cursor_a, cursor_b
 
 
+def place_log_cursor(line, q: float) -> None:
+    """Put a cursor on a log-x plot at linear *q*, remembering *q* exactly.
+
+    The line lives at ``log10(q)``; reading it back as ``10 ** pos`` need not
+    give *q* again to the last bit (it does with macOS's libm, not
+    necessarily elsewhere), so a cursor placed on a data point, as the
+    default full range and a clamped saved range both are, could exclude
+    that point from the fit (review 37). :func:`log_cursor_q` returns the
+    remembered *q* for as long as the line has not moved.
+    """
+    pos = float(np.log10(q))
+    line.setValue(pos)
+    line._pyirena_exact_q = (pos, float(q))
+
+
+def log_cursor_q(line) -> float:
+    """Linear Q of a log-x cursor (see :func:`place_log_cursor`)."""
+    pos = float(line.value())
+    exact = getattr(line, "_pyirena_exact_q", None)
+    if exact is not None and exact[0] == pos:
+        return exact[1]
+    return 10.0 ** pos
+
+
 def get_cursor_q_range(
     cursor_a: _SafeInfiniteLine | None,
     cursor_b: _SafeInfiniteLine | None,
@@ -1174,8 +1198,8 @@ def get_cursor_q_range(
     """
     if cursor_a is None or cursor_b is None:
         return None, None
-    a = 10.0 ** cursor_a.getPos()[0]
-    b = 10.0 ** cursor_b.getPos()[0]
+    a = log_cursor_q(cursor_a)
+    b = log_cursor_q(cursor_b)
     return (min(a, b), max(a, b))
 
 
@@ -1213,8 +1237,8 @@ def set_cursor_q_range(
         # default for a *new* pair but not what this function promises.  On a
         # five-decade Carbon model plot that inset is half a decade at each
         # end, enough to drop the (100) reflection out of the fit range.
-        cursor_a.setPos(np.log10(q_min))
-        cursor_b.setPos(np.log10(q_max))
+        place_log_cursor(cursor_a, q_min)
+        place_log_cursor(cursor_b, q_max)
     return cursor_a, cursor_b
 
 

@@ -459,6 +459,7 @@ def run_simple_fit(session_id: str, no_limits: bool = False,
     # Fitted values become the new starting point, as in the GUI.
     s.model.params.update(result.get("params", {}))
     s.last_fit_result = result
+    s.last_fit_data = run.data
     s.last_uncertainty = None
 
     mc_block = None

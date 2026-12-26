@@ -149,14 +149,14 @@ setup restore or the agent surface.
 
 ### Start with the test, not the checklist
 
-`pyirena/tests/test_tool_registration.py` holds the canonical tool table: one
+`tests/test_tool_registration.py` holds the canonical tool table: one
 row per tool, one column per surface, either the key that registers it there or
 a written reason why it is deliberately absent.
 
 **Add your row first.**  Then run
 
 ```bash
-pytest pyirena/tests/test_tool_registration.py
+pytest tests/test_tool_registration.py
 ```
 
 and work the failures.  That converts the list below from something you have to
@@ -208,7 +208,7 @@ pyirena/batch/<tool>.py             headless fit_<tool>(data, config)
 pyirena/gui/<tool>_panel.py         thin Qt panel + graph window
 pyirena/api/control/<tool>.py       agent control surface (if agent-drivable)
 docs/<tool>_gui.md                  user documentation + scripting example
-pyirena/tests/test_<tool>.py        math vs analytic ground truth
+tests/test_<tool>.py        math vs analytic ground truth
 ```
 
 Then the registry keys above, then the master checklist for everything else.
@@ -256,7 +256,7 @@ def from_dict(cls, d: dict):    # a default for *every* field
 
 `from_dict` supplying a default for every field is not politeness, it is the
 backwards-compatibility guarantee: a file written before a field existed has to
-open with that field at its default.  `pyirena/tests/test_core_serialization.py`
+open with that field at its default.  `tests/test_core_serialization.py`
 tests both directions for every tool that has the pair, through
 `json.dumps`/`loads` — which is where tuples silently become lists.  Bounds are
 tuples in the model and lists in the file; restore them, because the fitter
@@ -296,7 +296,7 @@ plausible wrong number rather than an error.  Sharing the builder
    `schema_version` so the next reader is told rather than left to sniff.
    Sniffing is what produced the worst of these bugs.
 4. **A new setting is not done until the contract test covers it.**
-   `pyirena/tests/test_config_contract.py` loops over all six tools and
+   `tests/test_config_contract.py` loops over all six tools and
    requires every scalar setting to be serialised or named in the class's
    `_NOT_SERIALISED` allowlist *with a reason*; that a rebuilt model can run
    a fit; and that **every fit flag inverted and every bound narrowed**
@@ -324,7 +324,7 @@ If a class is missing, add it to `pyirena/gui/_qt.py` (and to its `__all__`) —
 do **not** write a local `try: from PySide6 … except ImportError: …` block, not
 even inside a function, and not in a test.  Those blocks are how the project
 ended up with three shims and a stale PyQt5 branch that would have failed on a
-PyQt6-only install.  `pyirena/tests/test_gui_qt_contract.py` enforces this: it
+PyQt6-only install.  `tests/test_gui_qt_contract.py` enforces this: it
 fails on any direct binding import in the package, on a second `_qt.py`
 appearing in a subpackage, on a name imported from `_qt.py` that it does not
 define, and on a name defined there but missing from `__all__`.
@@ -353,7 +353,7 @@ Build numeric cells with `make_numeric_item()` so columns sort numerically, and
 fill the table inside `with populating(my_table):` so an active sort cannot
 scramble half-built rows.  Write CSV with `rows_to_csv_text()` /
 `save_rows_as_csv()` rather than `",".join(...)` — quoting and precision are
-then identical everywhere.  `pyirena/tests/test_gui_table_contract.py` fails
+then identical everywhere.  `tests/test_gui_table_contract.py` fails
 the build if a new module constructs a table without the helper.
 
 **Every plot** (`pg.PlotItem`)
@@ -370,7 +370,7 @@ Plots built with `make_sas_plot(..., parent_widget=...)` get this for free.
 The menu is clipboard copy, image (PNG/JPEG/SVG), whole-window image, curve
 CSV and Igor ITX — never add your own image-export action, and never import
 `ImageExporter` outside `plot_export.py`; save dialogs must default to
-`export_folder()`, not `Path.home()`.  `pyirena/tests/test_gui_plot_contract.py`
+`export_folder()`, not `Path.home()`.  `tests/test_gui_plot_contract.py`
 enforces all of this.
 
 Two things the exporters cannot infer, so the panel must say them:
@@ -431,7 +431,7 @@ baseline stylesheet, so pyIrena looks the same on every platform regardless of
 the system setting, and so unstyled controls (combo boxes, spin boxes, list
 views) cannot be rendered unreadably either.  Never call `app.setStyle('Fusion')`
 directly; `PYIRENA_NATIVE_THEME=1` is the escape hatch for debugging.
-`pyirena/tests/test_gui_theme_contract.py` fails the build on a new inline
+`tests/test_gui_theme_contract.py` fails the build on a new inline
 style that sets a background without a colour.
 
 **Every cursor-driven Q range** — one shared, editable control:
@@ -479,7 +479,7 @@ and never write your own `os.listdir` loop — `files_in_folder()` (or
 `files_with_extensions()`, when your dropdown is not `FILE_TYPES`) already
 decides how sub-directories, letter case and an unreadable folder are handled,
 and the four browsers disagreed about all three before it was shared.
-`pyirena/tests/test_gui_browser_contract.py` fails the build on each of these.
+`tests/test_gui_browser_contract.py` fails the build on each of these.
 
 There is deliberately **no** shared `FileBrowserWidget`. The logic is shared —
 filtering, sorting, the file-type table, listing, drag-and-drop — while the
@@ -541,7 +541,7 @@ Panels are constructed once and reused, so the reset gesture cannot live in
 the constructor: `install_window_state` records the window's coded default
 before applying anything saved, and `reset_window()` restores *that*.  Adding a
 tool without the launch-site line is caught by
-`pyirena/tests/test_window_state.py`, which reads the Data Selector's
+`tests/test_window_state.py`, which reads the Data Selector's
 launchers.  Set `GEOMETRY_PERSISTENCE_ENABLED = False` in that module to switch
 the whole feature off.
 
@@ -590,7 +590,7 @@ anything the GUI may redraw from meanwhile, and apply the result in `on_done`
 `self._jobs.wait()`. Never pump the event loop with
 `QApplication.processEvents()` from inside a long computation — it lets a
 second click start a second fit inside the first.
-`pyirena/tests/test_gui_fit_worker_contract.py` enforces both rules.
+`tests/test_gui_fit_worker_contract.py` enforces both rules.
 
 **Every fit panel** — can be driven by the Series drawer (`gui/series/`):
 
@@ -611,9 +611,9 @@ clears the result attribute (a new dataset invalidates the old fit), and only
 a successful fit sets it. The drawer loads through the panel's
 `DataFileLoaderRow.load_path`, so loading needs nothing. Override a hook
 (`series_fit_busy`, `series_restore`, `_series_result_ok`, …) only where the
-panel differs; see `gui/series/host.py`. `pyirena/tests/test_gui_series_contract.py`
+panel differs; see `gui/series/host.py`. `tests/test_gui_series_contract.py`
 enforces the wiring; add the panel there and to `TOOLS` in
-`pyirena/tests/test_series_panels.py`, which checks that a Series run stores
+`tests/test_series_panels.py`, which checks that a Series run stores
 exactly what Fit + Store by hand stores.
 
 **Every panel** — state methods use one naming convention, so a helper can call
@@ -627,7 +627,7 @@ them and a reader of one panel knows the next:
 | `_apply_state(state)` | private | apply a state dict to the widgets |
 
 The private halves are optional for small panels, the public pair is not —
-`pyirena/tests/test_gui_state_contract.py` fails the build if a panel is
+`tests/test_gui_state_contract.py` fails the build if a panel is
 missing it or brings back one of the retired names (`_save_state`,
 `_load_state`, `_restore_state`, `_get_current_state`).  An **embedded
 component** whose parent owns the persistence lifecycle (the Diffraction Lines
@@ -816,5 +816,5 @@ Minimum for a new model/method (see `tests/test_invariant.py` as template):
 3. **HDF5 round-trip** — save → load → compare scalars and arrays.
 4. **Batch config path** — `fit_simple(file, config_dict)` end-to-end on a
    temp NXcanSAS file, including re-loading the stored result.
-5. Run the **whole** suite: `python -m pytest pyirena/tests` — registry-
+5. Run the **whole** suite: `python -m pytest tests` — registry-
    parametrised tests in other files will pick up your model.

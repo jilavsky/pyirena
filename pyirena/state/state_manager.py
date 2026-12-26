@@ -101,7 +101,15 @@ class StateManager:
         },
         "data_selector": {
             "last_folder": "",
-            "error_fraction": 0.05,   # uncertainty = I × error_fraction when file has no error column
+            # Fallback σ = I × error_fraction: for single points with σ <= 0, for
+            # curves too short to estimate σ from, and for correlated noise when
+            # chosen. Data without uncertainties get them estimated (1.5.0).
+            "error_fraction": 0.05,
+            # Estimated σ that looks correlated between neighbouring points
+            # (rebinned/desmeared/smoothed data; σ probably too small):
+            # "ask" (GUI asks; batch/api/scripts use the estimate), "estimate",
+            # or "fraction" (I × error_fraction). New in 1.5.0.
+            "correlated_noise": "ask",
             "q_unit": "1/A",   # assumed Q unit in .dat/.txt/.csv files; converted to 1/A on import
             "check_for_updates": True,   # weekly GitHub release check, see pyirena.version_check
             "last_update_check": "",     # ISO timestamp of last check attempt (success or failure)
@@ -150,7 +158,7 @@ class StateManager:
         "sizes": {
             # schema_version is bumped whenever a default value changes so that
             # old saved states can be migrated automatically on load.
-            "schema_version": 5,
+            "schema_version": 6,
             "r_min": 10.0,
             "r_max": 1000.0,
             "n_bins": 200,           # was 50 in schema_version 1
@@ -160,8 +168,10 @@ class StateManager:
             "aspect_ratio": 1.0,           # used when shape == 'spheroid'
             "background": 0.0,
             "error_scale": 1.0,            # new in schema_version 2
-            "fractional_error": False,     # new in schema_version 5
-            "fractional_error_value": 0.03,  # |I| × this when fractional_error
+            "fractional_error": False,     # new in schema_version 5; derived
+                                           # from uncertainty_mode since 6
+            "fractional_error_value": 0.03,  # |I| × this when mode is 'fraction'
+            "uncertainty_mode": "data",    # 'data' | 'estimate' | 'fraction' (6)
             "method": "regularization",    # 'maxent' | 'regularization' | 'tnnls' | 'montecarlo'
             "maxent_sky_background": 1e-6,
             "maxent_stability": 0.01,
@@ -940,6 +950,14 @@ class StateManager:
             sizes['schema_version'] = 5
             self.state['sizes'] = sizes
 
+        if stored_version < 6 <= target_version:
+            # schema_version 5 → 6: the fractional-error switch becomes one
+            # three-way uncertainty_mode ('data' | 'estimate' | 'fraction').
+            sizes['uncertainty_mode'] = (
+                'fraction' if sizes.get('fractional_error') else 'data')
+            sizes['schema_version'] = 6
+            self.state['sizes'] = sizes
+
         # ------------------------------------------------------------------
         # ai_advisor migrations
         # ------------------------------------------------------------------
@@ -1083,9 +1101,12 @@ def _update_in_place(target: Dict[str, Any], source: Dict[str, Any]) -> None:
 def text_import_settings(state_manager: Optional["StateManager"] = None) -> Dict[str, Any]:
     """The Data Selector's text-import choices, as ``ensure_nxcansas_sibling`` kwargs.
 
-    ``{"error_fraction": …, "q_unit": …}`` from *Configure → Text File
-    Options*: the fraction of I used as the uncertainty when a file has none
-    ("Generated uncertainty fraction"), and the Q unit assumed in text files.
+    ``{"error_fraction": …, "q_unit": …, "correlated_noise": …}`` from
+    *Configure → Text File Options*: the fraction of I used as the fallback
+    uncertainty ("Generated uncertainty fraction"; data without uncertainties
+    get them estimated from the data since 1.5.0), the Q unit assumed in text
+    files, and what to do when the estimate looks correlated ("ask" counts as
+    "estimate" wherever nobody can be asked).
     GUI, batch, api and plotting all convert text files through this, so a
     file gets the same uncertainties whichever path opens it (batch used to
     honour the Q unit but always generate 5 %).
@@ -1101,22 +1122,32 @@ def text_import_settings(state_manager: Optional["StateManager"] = None) -> Dict
         frac = 0.05
     if not frac > 0:
         frac = 0.05
+    corr = sm.get('data_selector', 'correlated_noise', 'ask')
+    if corr not in ('ask', 'estimate', 'fraction'):
+        corr = 'ask'
     return {
         "error_fraction": frac,
         "q_unit": sm.get('data_selector', 'q_unit', '1/A') or '1/A',
+        "correlated_noise": corr,
     }
 
 
 def generated_noise_sigma(intensity, error=None,
-                          state_manager: Optional["StateManager"] = None):
+                          state_manager: Optional["StateManager"] = None, q=None):
     """σ for Monte-Carlo when the data have no uncertainties, else None.
 
-    I × the Data Selector's "Generated uncertainty fraction" — the user's
-    stated σ for such data (issue #38). Returns None when *error* is given,
-    so measured uncertainties always win.
+    Estimated from the data when *q* is given (1.5.0, the same σ the fit
+    uses); otherwise I × the Data Selector's "Generated uncertainty
+    fraction" (issue #38). Returns None when *error* is given, so measured
+    uncertainties always win. Data loaded through pyIrena's readers and
+    ``core.fit_data.prepare_fit_arrays`` already carry an estimate, so this
+    is a fallback for arrays that bypassed both.
     """
     if error is not None:
         return None
     import numpy as np
     frac = text_import_settings(state_manager)["error_fraction"]
+    if q is not None:
+        from pyirena.core.uncertainty_estimate import estimate_uncertainty
+        return estimate_uncertainty(q, intensity, fallback_fraction=frac).sigma
     return np.abs(np.asarray(intensity, dtype=float)) * frac

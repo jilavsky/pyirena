@@ -200,10 +200,13 @@ class DataSelectorConfigDialog(QDialog):
         {
             'group':    'Text File Options',
             'key':      'error_fraction',
-            'label':    'Generated uncertainty fraction',
+            'label':    'Fallback uncertainty fraction',
             'tooltip':  (
-                'When a text file has only two columns (Q and I) and no uncertainty\n'
-                'column, the uncertainty is generated as:  σ = I × this_value\n'
+                'Data without uncertainties (e.g. two-column text files) get them\n'
+                'estimated from the point-to-point scatter of the data. This fraction,\n'
+                'σ = I × this_value, is the fallback: for curves too short to estimate\n'
+                'from (< 20 points), for correlated noise when chosen below, and for\n'
+                'single points whose uncertainty is zero or negative.\n'
                 'Default: 0.05  (5 % of intensity)'
             ),
             'type':     'float',
@@ -232,6 +235,26 @@ class DataSelectorConfigDialog(QDialog):
                 ('1/mm (millimeter⁻¹)',         '1/mm'),
             ],
             'default': '1/A',
+        },
+        {
+            'group':   'Text File Options',
+            'key':     'correlated_noise',
+            'label':   'If estimated noise is correlated',
+            'tooltip': (
+                'Estimated uncertainties are checked for correlation between\n'
+                'neighbouring points. Correlated scatter usually means rebinned,\n'
+                'desmeared or smoothed data, and the estimate is then too small.\n'
+                'Ask: the GUI asks each time (batch and scripts use the estimate).\n'
+                'Use estimate: keep it, with a warning recorded in the file.\n'
+                'Use fraction: σ = I × the fallback fraction above.'
+            ),
+            'type':    'choice',
+            'choices': [
+                ('Ask (GUI); estimate elsewhere — default', 'ask'),
+                ('Use estimate',                           'estimate'),
+                ('Use fallback fraction',                  'fraction'),
+            ],
+            'default': 'ask',
         },
         {
             'group':   'Graph Options',

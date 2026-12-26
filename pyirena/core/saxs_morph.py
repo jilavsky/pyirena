@@ -875,16 +875,21 @@ def derive_phi_from_invariant(
 # Engine
 # ---------------------------------------------------------------------------
 
-def repair_sigma(I, dI=None, error_fraction: float = 0.05) -> np.ndarray:
+def repair_sigma(I, dI=None, error_fraction: float = 0.05, q=None) -> np.ndarray:
     """σ for SAXS Morph's χ²: measured where valid, else |I| × error_fraction.
 
-    Used for data without uncertainties and for σ <= 0 / non-finite points,
-    the same rule as ``core/fit_data.prepare_fit_arrays`` (issue #38). A
-    point with I = 0 and no valid σ keeps the 1e-30 floor applied later.
+    Used for σ <= 0 / non-finite points, the same rule as
+    ``core/fit_data.prepare_fit_arrays`` (issue #38). Data without any
+    uncertainties get them estimated from the data when *q* is given (1.5.0),
+    else |I| × error_fraction. A point with I = 0 and no valid σ keeps the
+    1e-30 floor applied later.
     """
     I = np.asarray(I, dtype=float)
     gen = np.abs(I) * float(error_fraction)
     if dI is None:
+        if q is not None:
+            from pyirena.core.uncertainty_estimate import estimate_uncertainty
+            return estimate_uncertainty(q, I, fallback_fraction=error_fraction).sigma
         return gen
     dI = np.array(dI, dtype=float)
     bad = ~np.isfinite(dI) | (dI <= 0)
@@ -925,7 +930,7 @@ class SaxsMorphEngine:
         """
         q = np.asarray(q, dtype=float)
         I = np.asarray(I, dtype=float)
-        dI = repair_sigma(I, dI, error_fraction)
+        dI = repair_sigma(I, dI, error_fraction, q=q)
 
         # Crop to fit window
         q_min = config.q_min if config.q_min is not None else float(q.min())

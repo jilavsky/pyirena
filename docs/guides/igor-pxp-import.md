@@ -79,15 +79,17 @@ fit uses:
 
 - points with non-finite Q or I, or Q ≤ 0, are dropped;
 - an uncertainty that is ≤ 0 or non-finite becomes `|I| × fraction`;
-- a folder with Q and I waves but **no error wave** is imported with
-  `|I| × fraction` as its uncertainty (it used to be skipped);
+- a folder with Q and I waves but **no error wave** is imported with σ
+  estimated from the data (since 1.5.0; before, `|I| × fraction`; see
+  [Data without uncertainties](uncertainty-estimate.md)). How is written as
+  attributes on `Idev` (`uncertainty_source`, `uncertainty_note`, …);
 - points with I ≤ 0 are **kept**. Igor folders often hold
   background-subtracted data, where negative intensities at high Q are
   real; dropping only the negative half of the noise biases a fitted
   background. (Text import drops I ≤ 0 because there it is mostly
   beamstop zeros.)
 
-`fraction` is *Data Selector → Configure → Text File Options → Generated
+`fraction` is *Data Selector → Configure → Text File Options → Fallback
 uncertainty fraction*, the same setting text import uses
 (`igor_to_nexus(error_fraction=…)` in scripts). What was done is written to
 the file (`source.conversion_notes`, and `source.error_fraction` when

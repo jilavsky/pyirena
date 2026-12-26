@@ -11,7 +11,7 @@ GUI tools for fitting, modeling, data merging, and visualization of SAXS/SANS/US
 **Paper (open access):** [Irena and pyIrena, *J. Appl. Cryst.* (2026)](https://doi.org/10.1107/S1600576726009647) — please cite it if pyIrena helps your work (see [Citing pyIrena](#citing-pyirena)).
 
 [![PyPI version](https://img.shields.io/pypi/v/pyirena.svg)](https://pypi.org/project/pyirena/)
-[![Python Version](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![Python Version](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 ---
@@ -71,7 +71,7 @@ conda activate pyirena
 
 `environment.yml` uses conda for Python + scientific stack and pip (inside
 conda) for the entire Qt6/GUI stack — this split is deliberate. Do **not**
-run `conda install pyside6` in this env, and use Python 3.10 – 3.13
+run `conda install pyside6` in this env, and use Python 3.11 – 3.13
 (Python 3.14 wheels are still flaky for compiled bindings).
 
 See [docs/getting-started/installation.md](docs/getting-started/installation.md) for full details, troubleshooting, and platform notes.

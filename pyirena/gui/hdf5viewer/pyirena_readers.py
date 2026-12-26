@@ -568,10 +568,13 @@ def _collect_unified(filepath, item: str, level: int) -> float | tuple | None:
 
 
 def _collect_sizes(filepath, item: str) -> float | None:
+    # read_sizes_scalar gives files from before 1.5.0 today's meaning of
+    # rg (Guinier) and r_rms_volume, like load_sizes_results (review 52).
+    from pyirena.io.nxcansas_sizes import read_sizes_scalar
     try:
         with _opened(filepath) as f:
             grp = f["entry/sizes_results"]
-            return _read_scalar_value(grp, item)
+            return read_sizes_scalar(grp, item)
     except Exception:
         return None
 

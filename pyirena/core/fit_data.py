@@ -17,8 +17,11 @@ audit found every path doing something different:
 * A point whose σ cannot be repaired (I = 0 and no valid σ) is dropped and
   counted — the alternative is an infinite weight.
 * Non-finite Q or I, and Q ≤ 0, are dropped (nothing can be fitted there).
-* ``err=None`` (no uncertainties at all) stays None: each tool keeps its own
-  weighting for that case, and Monte-Carlo uses the generated fraction.
+* ``err=None`` (no uncertainties at all): **σ is estimated from the data**
+  (:mod:`pyirena.core.uncertainty_estimate`, 1.5.0) from all usable points,
+  before the Q range is applied, and recorded in ``FitArrays.uncertainty``.
+  The fit, its Monte-Carlo refits and the residuals then all use that σ.
+  (Until 1.5.0 it stayed None and each tool chose its own weighting.)
 * **The kept points are returned sorted by Q, and points at exactly the same
   Q are merged into one** (inverse-variance weighted mean of I, combined σ;
   plain mean when there is no σ). Least squares finds the same optimum either
@@ -26,7 +29,7 @@ audit found every path doing something different:
   duplicated Q used to raise from inside the fit (Size Distribution: an
   uncaught exception). Both are counted in :meth:`FitArrays.notes`.
 
-numpy only.
+numpy (and core.uncertainty_estimate) only.
 """
 
 from __future__ import annotations
@@ -57,9 +60,16 @@ class FitArrays:
     was_reordered: bool = False
     #: Input points absorbed into another point at the same Q.
     n_duplicates_merged: int = 0
+    #: When the input had no uncertainties: how ``error`` was estimated
+    #: (:meth:`UncertaintyEstimate.info` dict), else None.
+    uncertainty: Optional[dict] = None
 
     def notes(self) -> list:
         out = []
+        if self.uncertainty is not None:
+            out.append("The data have no uncertainties; " + self.uncertainty["note"])
+            out.extend(f"Warning: {w}." for w in self.uncertainty.get("warnings", [])
+                       if self.uncertainty.get("source") == "estimated")
         if self.n_sigma_repaired:
             out.append(f"{self.n_sigma_repaired} point(s) with uncertainty <= 0 "
                        "were given σ = I × the generated-uncertainty fraction.")
@@ -91,7 +101,8 @@ def prepare_fit_arrays(q, intensity, error=None, error_fraction: float = 0.05,
 
     Args:
         q, intensity, error: Input arrays (error may be None).
-        error_fraction: Fraction of |I| used for σ ≤ 0 points.
+        error_fraction: Fraction of |I| used for σ ≤ 0 points, and the fallback
+            when σ must be estimated and the data are too short for it.
         base_mask: Optional extra selection (e.g. the fit Q range), ANDed in.
     """
     q = np.asarray(q, dtype=float)
@@ -101,6 +112,14 @@ def prepare_fit_arrays(q, intensity, error=None, error_fraction: float = 0.05,
         mask &= np.asarray(base_mask, dtype=bool)
     n_repaired = 0
     err_out = None
+    uncertainty = None
+    if error is None:
+        from pyirena.core.uncertainty_estimate import estimate_uncertainty
+        usable = np.isfinite(q) & (q > 0) & np.isfinite(I)
+        est = estimate_uncertainty(np.where(usable, q, np.nan), I,
+                                   fallback_fraction=error_fraction)
+        uncertainty = est.info()
+        error = est.sigma
     if error is not None:
         e = np.array(error, dtype=float)          # copy: never edit the caller's
         bad = ~_usable_sigma(e)
@@ -129,7 +148,7 @@ def prepare_fit_arrays(q, intensity, error=None, error_fraction: float = 0.05,
     return FitArrays(q=q_out, intensity=I_out, error=err_out, mask=mask,
                      n_sigma_repaired=n_repaired, n_dropped=n_dropped,
                      index=index, was_reordered=was_reordered,
-                     n_duplicates_merged=n_merged)
+                     n_duplicates_merged=n_merged, uncertainty=uncertainty)
 
 
 def _merge_equal_q(q, I, err, index):
@@ -161,18 +180,21 @@ def q_range_mask(q, q_min=None, q_max=None) -> np.ndarray:
     return m
 
 
-def residual_sigma(intensity, error, error_fraction: float = 0.05):
+def residual_sigma(intensity, error, error_fraction: float = 0.05, q=None):
     """σ for full-range residual curves, repaired exactly as for the fit.
 
     Points with σ ≤ 0 or non-finite σ get ``|I| × error_fraction`` (the rule
     of :func:`prepare_fit_arrays`); where that is still not positive (I = 0)
     the σ is NaN, so that point shows no residual rather than an infinite
-    one. Returns ``None`` when the data carry no uncertainties: the fit then
-    used unit weights, and the matching residual is the unscaled
-    ``I − model``.
+    one. Without uncertainties, σ is estimated from the data as
+    :func:`prepare_fit_arrays` does, which needs *q*; with neither, returns
+    ``None`` and the matching residual is the unscaled ``I − model``.
     """
     if error is None:
-        return None
+        if q is None:
+            return None
+        from pyirena.core.uncertainty_estimate import estimate_uncertainty
+        error = estimate_uncertainty(q, intensity, fallback_fraction=error_fraction).sigma
     I = np.asarray(intensity, dtype=float)
     sig = np.array(error, dtype=float)
     bad = ~_usable_sigma(sig)
@@ -181,7 +203,7 @@ def residual_sigma(intensity, error, error_fraction: float = 0.05):
     return sig
 
 
-def fit_residuals(intensity, model, error, error_fraction: float = 0.05):
+def fit_residuals(intensity, model, error, error_fraction: float = 0.05, q=None):
     """Residuals with the fit's own weighting: ``(I − M)/σ``, or ``I − M``.
 
     The convention every Unified writer stores. With uncertainties it is
@@ -190,6 +212,6 @@ def fit_residuals(intensity, model, error, error_fraction: float = 0.05):
     """
     I = np.asarray(intensity, dtype=float)
     resid = I - np.asarray(model, dtype=float)
-    sig = residual_sigma(I, error, error_fraction)
+    sig = residual_sigma(I, error, error_fraction, q)
     return resid if sig is None else resid / sig
 

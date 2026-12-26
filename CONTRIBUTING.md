@@ -135,7 +135,7 @@ Feature requests are welcome! Please:
 - Write tests for new features
 - Maintain or improve code coverage
 - Use pytest framework
-- Place tests in `pyirena/tests/`
+- Place tests in `tests/`
 - Name test files `test_*.py`
 
 ### Commit Messages
@@ -165,7 +165,7 @@ pytest
 pytest --cov=pyirena
 
 # Run specific test file
-pytest pyirena/tests/test_unified.py
+pytest tests/test_unified.py
 
 # Run with verbose output
 pytest -v

@@ -42,7 +42,9 @@ from scipy.optimize import curve_fit, nnls
 from pyirena.core.form_factors import (
     bin_widths,
     build_g_matrix,
+    ensemble_rg,
     make_r_grid,
+    volume_rms_radius,
 )
 
 log = logging.getLogger(__name__)
@@ -123,7 +125,11 @@ class SizesDistribution:
     volume_fraction : float or None
         Total volume fraction  ∫ P(r) dr.
     rg : float or None
-        Volume-weighted radius of gyration [Å].
+        Guinier radius of gyration of the fitted particles [Å]
+        (:func:`~pyirena.core.form_factors.ensemble_rg`; before 1.5.0 the
+        volume-weighted RMS radius, now ``r_rms_volume``).
+    r_rms_volume : float or None
+        Volume-weighted RMS radius √(∫r²P dr / ∫P dr) [Å], Igor Irena's "Rg".
     n_iterations : int or None
         Number of iterations used by the fitting method.
     """
@@ -169,14 +175,37 @@ class SizesDistribution:
     montecarlo_max_iter: int = 100000
 
     # ── Error scaling ─────────────────────────────────────────────────────────
-    error_scale: float = 1.0   # Multiply measurement errors by this factor before fitting
-    # When True, ignore the measured/file uncertainties entirely and use a
-    # fractional error err = |I| × fractional_error_value (e.g. 0.03 = 3%).
-    # Useful when collected uncertainties are unreliable (e.g. after merging
-    # subsets or when error estimation failed).  Mutually exclusive with
-    # error_scale (error_scale is not applied in this mode).
-    fractional_error: bool = False
+    error_scale: float = 1.0   # Multiply the σ by this factor before fitting
+    # Which σ the fit weights by (1.5.0; replaces the ``fractional_error``
+    # switch, which is kept as a property and still read from old configs):
+    #   'data'     — the uncertainties that came with the data, × error_scale.
+    #                Data without any are estimated from the data (as 'estimate').
+    #   'estimate' — ignore the data's σ; estimate it from the point-to-point
+    #                scatter of the fitted points
+    #                (core/uncertainty_estimate.py), × error_scale.
+    #   'fraction' — σ = |I| × fractional_error_value (e.g. 0.03 = 3 %);
+    #                error_scale is not applied.
+    uncertainty_mode: str = 'data'
     fractional_error_value: float = 0.03
+
+    #: Accepted values of :attr:`uncertainty_mode`.
+    UNCERTAINTY_MODES = ('data', 'estimate', 'fraction')
+
+    @property
+    def fractional_error(self) -> bool:
+        """True when σ is a fraction of I (``uncertainty_mode == 'fraction'``).
+
+        The pre-1.5.0 switch, kept so configs, scripts and the api that set
+        it keep working. Setting it False leaves 'estimate' alone.
+        """
+        return self.uncertainty_mode == 'fraction'
+
+    @fractional_error.setter
+    def fractional_error(self, on) -> None:
+        if bool(on):
+            self.uncertainty_mode = 'fraction'
+        elif self.uncertainty_mode == 'fraction':
+            self.uncertainty_mode = 'data'
 
     # ── Power-law background ───────────────────────────────────────────────────
     power_law_B: float = 0.0   # Amplitude of B·q^(-P) term  [same units as I]
@@ -191,6 +220,7 @@ class SizesDistribution:
     chi_squared: Optional[float]
     volume_fraction: Optional[float]
     rg: Optional[float]
+    r_rms_volume: Optional[float]
     n_iterations: Optional[int]
 
     def __init__(self):
@@ -203,6 +233,7 @@ class SizesDistribution:
         self.chi_squared = None
         self.volume_fraction = None
         self.rg = None
+        self.r_rms_volume = None
         self.n_iterations = None
 
         # Slit smearing.  When active, the whole G matrix is smeared once
@@ -227,7 +258,8 @@ class SizesDistribution:
 
         Steps:
           1. Subtract background.
-          2. Generate synthetic errors if none provided (I × 0.05).
+          2. Choose σ by :attr:`uncertainty_mode`; data without σ get it
+             estimated from the data.
           3. Build G matrix from the current shape settings.
           4. Apply Q-weighting if ``q_power > 0`` and no user errors.
           5. Run the selected fitting method.
@@ -236,8 +268,9 @@ class SizesDistribution:
         Args:
             q:         Q vector [Å^-1], 1-D.
             intensity: Measured I(Q) [cm^-1], 1-D.
-            error:     Measurement uncertainty [cm^-1], 1-D.
-                       If None, generated as ``intensity × 0.05``.
+            error:     Measurement uncertainty [cm^-1], 1-D.  If None, estimated
+                       from the point-to-point scatter of the data
+                       (:mod:`pyirena.core.uncertainty_estimate`).
             rng:       Random source for the stochastic Monte Carlo method —
                        a ``numpy.random.Generator`` or anything
                        ``default_rng`` accepts (an int seed).  None = fresh
@@ -255,11 +288,13 @@ class SizesDistribution:
 
         # Remove NaN / non-finite points
         mask = np.isfinite(q) & np.isfinite(I) & (q > 0) & (I > 0)
-        if error is not None:
+        mode = self.uncertainty_mode if self.uncertainty_mode in self.UNCERTAINTY_MODES \
+            else 'data'
+        if error is not None and mode == 'data':
             err = np.asarray(error, dtype=float)
             mask &= np.isfinite(err) & (err > 0)
         else:
-            err = None
+            err = None      # not used: estimated, or a fraction of I
 
         q, I = q[mask], I[mask]
         err = err[mask] if err is not None else None
@@ -292,16 +327,20 @@ class SizesDistribution:
         # user-chosen fraction of the observed intensity.  Based on the observed
         # (pre-background-subtraction) intensity so the bars match what callers
         # plot, consistent with the ASCII-import fractional-error path.
-        if self.fractional_error:
+        estimate = None
+        if mode == 'fraction':
             frac = float(self.fractional_error_value)
             err = np.abs(I_observed) * frac
             err = np.maximum(err, 1e-300)
         else:
-            # Generate errors if absent
-            no_user_errors = err is None
-            if no_user_errors:
-                err = I * 0.05
-                err[err <= 0] = np.abs(I[err <= 0]) * 0.05 + 1e-20
+            # 'estimate', or data without uncertainties: estimate σ from the
+            # point-to-point scatter of the observed (pre-background) points.
+            # Until 1.5.0 missing σ was 5 % of the background-subtracted I,
+            # which collapses where the signal is small against background.
+            if err is None:
+                from pyirena.core.uncertainty_estimate import estimate_uncertainty
+                estimate = estimate_uncertainty(q, I_observed)
+                err = np.maximum(estimate.sigma, 1e-300)
 
             # Apply user-specified error scaling (default 1.0 = no change)
             if self.error_scale != 1.0:
@@ -423,6 +462,11 @@ class SizesDistribution:
         result['q']      = q
         result['I_data'] = I_observed   # raw observed I, post-mask, pre-bg-subtraction
         result['err']    = err
+        # Where σ came from: 'data', 'estimated' or 'fraction' (1.5.0).
+        result['uncertainty_source'] = (
+            'fraction' if mode == 'fraction' else
+            'data' if estimate is None else estimate.source)
+        result['uncertainty'] = None if estimate is None else estimate.info()
         if _sky_note:
             log.info("MaxEnt sky_background auto-adjusted: %s", _sky_note)
         # 'success' = the inversion completed and produced a distribution (the
@@ -453,7 +497,8 @@ class SizesDistribution:
 
         # Store results on self
         for k in ('distribution', 'distribution_std', 'r_grid', 'model_intensity',
-                  'residuals', 'chi_squared', 'volume_fraction', 'rg', 'n_iterations'):
+                  'residuals', 'chi_squared', 'volume_fraction', 'rg', 'r_rms_volume',
+                  'n_iterations'):
             setattr(self, k, result.get(k))
         self.r_grid = r_grid
 
@@ -1361,12 +1406,16 @@ class SizesDistribution:
 
         vol_fraction = float(np.sum(bin_integrals(distribution, r_grid)))
 
-        # Volume-weighted Rg:  Rg = √(Σr²P(r)Δr / ΣP(r)Δr)
+        # Rg is the Guinier radius of gyration of the fitted particles
+        # (shape-aware, scattering-weighted); r_rms_volume is the
+        # volume-weighted RMS radius √(Σr²PΔr / ΣPΔr) that Igor Irena calls
+        # "Rg" and Size Distribution reported as rg before 1.5.0 (year-end
+        # review 52, decided 26-12-2026).
         if vol_fraction > 0:
-            rg = float(np.sqrt(np.sum(bin_integrals(r_grid ** 2 * distribution, r_grid))
-                               / vol_fraction))
+            rg = ensemble_rg(self.shape, r_grid, distribution, **self.shape_params)
+            r_rms_volume = volume_rms_radius(r_grid, distribution)
         else:
-            rg = 0.0
+            rg = r_rms_volume = 0.0
 
         return {
             'distribution':  distribution,
@@ -1376,6 +1425,7 @@ class SizesDistribution:
             'chi_squared':   chi_squared,
             'volume_fraction': vol_fraction,
             'rg':            rg,
+            'r_rms_volume':  r_rms_volume,
         }
 
     # ── Utilities ─────────────────────────────────────────────────────────────
@@ -1387,37 +1437,61 @@ class SizesDistribution:
         return float(np.sum(bin_integrals(self.distribution, self.r_grid)))
 
     def calculate_rg(self) -> float:
-        """
-        Volume-weighted radius of gyration [Å].
+        """Guinier radius of gyration of the current distribution [Å].
 
-        Rg = √( ∫r² P(r) dr / ∫ P(r) dr )
+        See :func:`pyirena.core.form_factors.ensemble_rg`. Before 1.5.0 this
+        returned the volume-weighted RMS radius, now
+        :meth:`calculate_r_rms_volume`.
         """
         if self.distribution is None or self.r_grid is None:
             return 0.0
-        vf = self.calculate_volume_fraction()
-        if vf <= 0:
+        return ensemble_rg(self.shape, self.r_grid, self.distribution, **self.shape_params)
+
+    def calculate_r_rms_volume(self) -> float:
+        """Volume-weighted RMS radius √(∫r² P dr / ∫P dr) [Å] (Igor Irena's "Rg")."""
+        if self.distribution is None or self.r_grid is None:
             return 0.0
-        return float(np.sqrt(
-            np.sum(bin_integrals(self.r_grid ** 2 * self.distribution, self.r_grid)) / vf))
+        return volume_rms_radius(self.r_grid, self.distribution)
 
     # ── Error model and Monte-Carlo uncertainty ──────────────────────────────
 
-    def effective_error(self, intensity, error):
+    def effective_error(self, intensity, error, q=None):
         """The 1σ the fit weights by, given this model's error settings.
 
-        Mirrors :meth:`fit`: with ``fractional_error`` on, ``|I| × fraction``
-        (any measured error is ignored); otherwise the measured error times
-        ``error_scale``.  Returns None when there is no measured error and
-        fractional error is off — :meth:`fit` then invents 5 % of I for its
-        weights, but that is not a σ anyone measured or chose.
+        Mirrors :meth:`fit`: ``'fraction'`` → ``|I| × fraction`` (any
+        measured error ignored); ``'estimate'``, or no measured error → σ
+        estimated from the data (needs *q*) times ``error_scale``; otherwise
+        the measured error times ``error_scale``. Returns None only when σ
+        would have to be estimated and *q* is not given.
         """
         I = np.asarray(intensity, dtype=float)
-        if self.fractional_error:
+        if self.uncertainty_mode == 'fraction':
             return np.abs(I) * float(self.fractional_error_value)
-        if error is None:
-            return None
-        err = np.asarray(error, dtype=float)
+        if self.uncertainty_mode == 'estimate' or error is None:
+            if q is None:
+                return None
+            from pyirena.core.uncertainty_estimate import estimate_uncertainty
+            err = estimate_uncertainty(q, I).sigma
+        else:
+            err = np.asarray(error, dtype=float)
         return err * float(self.error_scale) if self.error_scale != 1.0 else err
+
+    def uncertainty_record(self, result) -> dict:
+        """What to store about the fit's σ: mode, source and a sentence.
+
+        ``{'uncertainty_mode', 'uncertainty_source', 'uncertainty_note'}``
+        for the results group (GUI, batch and api save the same keys).
+        """
+        result = result or {}
+        src = result.get('uncertainty_source') or (
+            'fraction' if self.uncertainty_mode == 'fraction' else 'data')
+        note = (result.get('uncertainty') or {}).get('note') or ''
+        if not note and src == 'fraction':
+            note = f"Uncertainties set to |I| x {float(self.fractional_error_value):g}"
+        if note and self.error_scale != 1.0 and src != 'fraction':
+            note += f" Multiplied by error scale {float(self.error_scale):g}."
+        return {'uncertainty_mode': self.uncertainty_mode,
+                'uncertainty_source': src, 'uncertainty_note': note}
 
     def calculate_uncertainty_mc(self, q, intensity, error, n_runs: int = 10,
                                  seed=None, progress_cb=None,
@@ -1433,8 +1507,8 @@ class SizesDistribution:
         single internal repetition, as before.
 
         Args:
-            q, intensity, error: The fitted Q range and its measured σ (may be
-                None only when ``fractional_error`` is on).
+            q, intensity, error: The fitted Q range and its measured σ (None:
+                estimated from the data, as the fit does).
             n_runs: Number of perturbed refits.
             seed: Seed for the perturbations and for any stochastic refit
                 (Monte Carlo method); None = nondeterministic.
@@ -1460,15 +1534,23 @@ class SizesDistribution:
             return mcu.not_available(
                 f"n_runs must be at least {mcu.MIN_SUCCESSFUL_RUNS}", n_runs, 0, seed)
         sigma, source, why = mcu.resolve_noise_sigma(
-            self.effective_error(I, error), noise_sigma, len(I))
+            self.effective_error(I, error, q), noise_sigma, len(I))
         if why:
             return mcu.not_available(why, n_runs, 0, seed)
-        if self.fractional_error:
+        if self.uncertainty_mode == 'fraction':
             source = "fractional_error"
+        elif self.uncertainty_mode == 'estimate' or error is None:
+            source = "estimated"
 
         trial = copy.deepcopy(self)
         if trial.method == 'montecarlo':
             trial.montecarlo_n_repetitions = 1
+        refit_error = error
+        if source == "estimated":
+            # Refits weight by the main fit's estimate. Re-estimating from
+            # perturbed data (√2 more scatter) would change the weights.
+            trial.uncertainty_mode = 'data'
+            refit_error = sigma / float(self.error_scale) if self.error_scale else sigma
 
         # Independent streams for the noise and for the (stochastic) refits.
         noise_seed, refit_seed = mcu.child_seeds(seed, 2)
@@ -1482,7 +1564,7 @@ class SizesDistribution:
             if mcu.cancelled(cancel_cb):
                 break
             try:
-                res = trial.fit(q, I_k, error, rng=s_k)
+                res = trial.fit(q, I_k, refit_error, rng=s_k)
             except Exception:
                 res = None
             n_done += 1
@@ -1545,6 +1627,9 @@ class SizesDistribution:
             'montecarlo_convergence':   self.montecarlo_convergence,
             'montecarlo_max_iter':      self.montecarlo_max_iter,
             'error_scale':              self.error_scale,
+            'uncertainty_mode':         self.uncertainty_mode,
+            # Derived from uncertainty_mode; still written for readers older
+            # than 1.5.0. from_dict lets uncertainty_mode win.
             'fractional_error':         self.fractional_error,
             'fractional_error_value':   self.fractional_error_value,
             'power_law_B':              self.power_law_B,
@@ -1561,9 +1646,13 @@ class SizesDistribution:
     def from_dict(cls, d: dict) -> 'SizesDistribution':
         """Reconstruct a ``SizesDistribution`` from a serialised dict."""
         obj = cls()
-        for key, val in d.items():
+        d = dict(d)
+        mode = d.pop('uncertainty_mode', None)   # applied last: it wins over
+        for key, val in d.items():               # the old fractional_error
             if hasattr(obj, key):
                 setattr(obj, key, val)
+        if mode in cls.UNCERTAINTY_MODES:
+            obj.uncertainty_mode = mode
         return obj
 
     # ── Private helpers ───────────────────────────────────────────────────────
@@ -1581,6 +1670,7 @@ class SizesDistribution:
             'chi_squared':       None,
             'volume_fraction':   None,
             'rg':                None,
+            'r_rms_volume':      None,
             'n_iterations':      None,
         }
 

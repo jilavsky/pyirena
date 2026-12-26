@@ -304,8 +304,8 @@ def main() -> None:
             })
             continue
 
-        if result is None:
-            print("  ERROR: merge_data returned None (check messages above)")
+        if 'scale' not in result:          # failed before merging (since 1.5.0)
+            print(f"  ERROR: {result['message']}")
             summary_rows.append({
                 'file1':   f1.name,
                 'success': False,
@@ -313,7 +313,7 @@ def main() -> None:
                 'bg':      None,
                 'chi2':    None,
                 'output':  None,
-                'error':   'merge_data returned None',
+                'error':   result['message'],
             })
         else:
             status = 'OK' if result['success'] else 'NOT CONVERGED'

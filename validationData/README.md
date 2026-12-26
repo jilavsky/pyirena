@@ -120,7 +120,7 @@ Derived (not fitted):
 |---|---|---|---|
 | `R_mode` | 93.9413 | A | median*exp(-sigma^2) |
 | `R_mean_vol` | 103.174 | A | median*exp(sigma^2/2) |
-| `R_rms` | 106.449 | A | reported by pyIrena as 'Rg' |
+| `R_rms` | 106.449 | A | Irena's 'Rg'; pyIrena r_rms_volume |
 
 Noise: κ = 63358.3, seed = 3027962536, median relative error 1.00 %, max 11.08 %.
 

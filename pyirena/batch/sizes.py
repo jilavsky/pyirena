@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-from pyirena.batch._common import _load_config, _load_data
+from pyirena.batch._common import _load_config, _load_data, batch_failure
 
 
 def _mc_uncertainty_sizes(
@@ -53,7 +53,7 @@ def fit_sizes(
     save_to_nexus: bool = True,
     with_uncertainty: bool = False,
     n_mc_runs: Optional[int] = None,
-) -> Optional[Dict]:
+) -> Dict:
     """Fit a Size Distribution model to a data file using a pyIrena config file.
 
     Parameters
@@ -79,7 +79,7 @@ def fit_sizes(
 
     Returns
     -------
-    dict or None
+    dict
         On success, a dictionary with::
 
             ``'success'``           bool — True if the inversion completed (an
@@ -95,7 +95,7 @@ def fit_sizes(
             ``'config_file'``       Path
             ``'message'``           str — human-readable summary.
 
-        Returns None if loading, configuration, or fitting fails fatally.
+        Never None: a failure that leaves no result (unreadable config or data, an exception) returns ``{'success': False, 'message', 'stage', 'output_file': None}`` (``batch._common.batch_failure``; None before 1.5.0).
 
     Examples
     --------
@@ -126,14 +126,14 @@ def fit_sizes(
     try:
         config = _load_config(config_file)
         if config is None:
-            return None
+            return batch_failure(f"Could not read the config file {config_file!r}.", 'config')
         _, sizes_state, _ = unwrap_config(config, 'sizes', allow_bare=False)
     except ConfigError as exc:
         log.info(f"[pyirena.batch] Config file '{config_file}': {exc}")
-        return None
-    except Exception:
+        return batch_failure(f"Config file {config_file!r}: {exc}", 'config')
+    except Exception as exc:
         log.error(f"[pyirena.batch] Unexpected error reading config:\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Unexpected error reading the config: {exc}", 'config')
 
     # --- Load data ---
     # JSON keys (canonical): "load_slit_smeared" picks the file's _SMR dataset;
@@ -142,10 +142,10 @@ def fit_sizes(
     try:
         data = _load_data(data_file, load_slit_smeared=load_slit_smeared)
         if data is None:
-            return None
-    except Exception:
+            return batch_failure(f"Could not load the data file {data_file!r}.", 'load')
+    except Exception as exc:
         log.error(f"[pyirena.batch] Unexpected error loading data:\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Unexpected error loading the data: {exc}", 'load')
 
     # --- Build SizesDistribution + run settings (shared with analyze) ---
     try:
@@ -157,10 +157,10 @@ def fit_sizes(
         if s.use_slit_smearing:
             log.info(f"[pyirena.batch] Sizes slit smearing enabled "
                      f"(SL={s.slit_length:.4g} 1/A).")
-    except Exception:
+    except Exception as exc:
         log.error(f"[pyirena.batch] Error building Sizes model from config:\n"
                   f"{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Could not build the model from the config: {exc}", 'config')
 
     Q = data['Q']
     Intensity = data['Intensity']
@@ -195,9 +195,9 @@ def fit_sizes(
         q_fit = run.data.q
         for note in run.notes:
             log.info(f"[pyirena.batch] {note}")
-    except Exception:
+    except Exception as exc:
         log.error(f"[pyirena.batch] Fitting failed for '{data_file}':\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Fit failed for {str(data_file)!r}: {exc}", 'fit')
 
     # --- MC uncertainty (computed by the runner) ---
     distribution_std = None
@@ -231,6 +231,7 @@ def fit_sizes(
             'chi_squared':     chi2,
             'volume_fraction': vf,
             'rg':              rg,
+            'r_rms_volume':    fit_result.get('r_rms_volume', float('nan')),
             'n_iterations':    fit_result.get('n_iterations', 0),
             # Slit-smearing provenance
             'slit_length':          float(s.slit_length) if s.use_slit_smearing else 0.0,
@@ -248,6 +249,7 @@ def fit_sizes(
             'error_scale':     s.error_scale,
             'fractional_error':       s.fractional_error,
             'fractional_error_value': s.fractional_error_value,
+            **s.uncertainty_record(fit_result),
             'power_law_B':     s.power_law_B,
             'power_law_P':     s.power_law_P,
             # Method-specific parameters
@@ -300,9 +302,9 @@ def fit_sizes(
                 f"success={success}"
             ),
         }
-    except Exception:
+    except Exception as exc:
         log.error(f"[pyirena.batch] Error building result structure:\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Could not assemble the result: {exc}", 'result')
 
     # --- Save to NXcanSAS ---
     if save_to_nexus and success:

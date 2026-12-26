@@ -2144,7 +2144,12 @@ class DataMergePanel(QWidget):
         When *quiet* is True (batch context) errors are printed to stdout
         rather than shown as a modal dialog, so the batch loop is not blocked.
         """
-        from pyirena.io.hdf5 import readGenericNXcanSAS, readSimpleHDF5, readTextFile
+        from pyirena.io.hdf5 import (
+            complete_uncertainty,
+            readGenericNXcanSAS,
+            readSimpleHDF5,
+            readTextFile,
+        )
         from pyirena.io.text_import import clean_sas_arrays
         from pyirena.state.state_manager import text_import_settings
         fp = Path(filepath)
@@ -2166,7 +2171,7 @@ class DataMergePanel(QWidget):
                     data['dQ'] = dQ
                 data['is_nxcansas'] = False
             elif file_type == "HDF5 Generic":
-                data = readSimpleHDF5(str(fp.parent), fp.name)
+                data = complete_uncertainty(readSimpleHDF5(str(fp.parent), fp.name), fp.name)
                 data['is_nxcansas'] = False
             else:  # HDF5 Nexus
                 data = readGenericNXcanSAS(str(fp.parent), fp.name)

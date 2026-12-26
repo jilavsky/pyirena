@@ -821,8 +821,15 @@ class CarbonFitModel:
         porosity = float(np.clip(porosity, 0.0, 0.999))
 
         rho_sample = _cd.rho_sample(rho_struc, porosity)
-        sld_struc = _cd.xray_sld(mat.formula, rho_struc)
-        sld_sample = _cd.xray_sld(mat.formula, rho_sample)
+        try:
+            sld_struc = _cd.xray_sld(mat.formula, rho_struc)
+            sld_sample = _cd.xray_sld(mat.formula, rho_sample)
+        except ImportError:
+            # Manual contrasts need no contrast libraries; the SLDs are then
+            # only informational. In 'auto' mode the error stands (1.5.0).
+            if mat.contrast_mode != 'manual':
+                raise
+            sld_struc = sld_sample = float('nan')
 
         if mat.contrast_mode == 'manual':
             c_porod = float(mat.contrast_porod_manual)

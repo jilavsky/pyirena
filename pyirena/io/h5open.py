@@ -20,7 +20,7 @@ with a *different* file that is already open; then it opens through a Python
 file object, which HDF5 cannot confuse with anything else.  With no other HDF5
 file open -- the usual case -- it costs nothing.
 
-All of pyIrena's HDF5 opens go through here.  ``pyirena/tests/test_h5open.py``
+All of pyIrena's HDF5 opens go through here.  ``tests/test_h5open.py``
 fails the build if a direct ``h5py.File(`` call appears in the package.
 """
 

@@ -715,6 +715,7 @@ def run_waxs_fit(session_id: str, weight_mode: str = "standard",
 
     # Fitted values become the new state (the runner updated the model).
     s.last_fit_result = result
+    s.last_fit_data = run.data
 
     peaks_std = result.get("peaks_std") or []
     return {

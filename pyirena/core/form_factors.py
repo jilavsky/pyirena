@@ -920,6 +920,11 @@ def particle_geometry(shape: str, r_grid: np.ndarray, **shape_params) -> dict:
     * ``sv``      — surface-to-volume ratio S/V [Å⁻¹]; outer surface only for
       core-shell shapes.
     * ``r_outer`` — outer equatorial radius [Å].
+    * ``i0_weight`` — forward intensity per unit volume fraction, up to the
+      population's common contrast factor: ``V`` for uniform shapes,
+      ``(Σ Δρ_k V_k)² / V`` for core-shell shapes (number density =
+      φ / V, the module's volume convention). Weights the per-particle Rg² in
+      :func:`ensemble_rg`.
 
     Raises:
         ValueError: unknown *shape*.
@@ -929,13 +934,16 @@ def particle_geometry(shape: str, r_grid: np.ndarray, **shape_params) -> dict:
     with np.errstate(divide='ignore', invalid='ignore'):
         safe_r = np.maximum(r, 1e-30)
         if shape == 'sphere':
-            return {'volume': (4.0 / 3.0) * np.pi * r ** 3, 'rg2': 0.6 * r ** 2,
-                    'sv': 3.0 / safe_r, 'r_outer': r}
+            V = (4.0 / 3.0) * np.pi * r ** 3
+            return {'volume': V, 'rg2': 0.6 * r ** 2,
+                    'sv': 3.0 / safe_r, 'r_outer': r, 'i0_weight': V}
         if shape == 'spheroid':
             AR = _param(p, 'aspect_ratio')
-            return {'volume': (4.0 / 3.0) * np.pi * r ** 3 * AR,
+            V = (4.0 / 3.0) * np.pi * r ** 3 * AR
+            return {'volume': V,
                     'rg2': (2.0 + AR ** 2) / 5.0 * r ** 2,
-                    'sv': spheroid_sv_factor(AR) / safe_r, 'r_outer': r}
+                    'sv': spheroid_sv_factor(AR) / safe_r, 'r_outer': r,
+                    'i0_weight': V}
         if shape in ('cylinder_ar', 'cylinder_length'):
             # Total height H: 2·AR·r (half-length AR·r) or the fixed length.
             if shape == 'cylinder_ar':
@@ -943,10 +951,11 @@ def particle_geometry(shape: str, r_grid: np.ndarray, **shape_params) -> dict:
             else:
                 H = np.full_like(r, _param(p, 'length'))
             safe_H = np.maximum(H, 1e-30)
-            return {'volume': np.pi * r ** 2 * H,
+            V = np.pi * r ** 2 * H
+            return {'volume': V,
                     'rg2': r ** 2 / 2.0 + H ** 2 / 12.0,
                     'sv': 2.0 / safe_r + 2.0 / safe_H,      # side + two end caps
-                    'r_outer': r}
+                    'r_outer': r, 'i0_weight': V}
         if shape in _CORE_SHELL_SHAPES:
             interfaces, AR = core_shell_interfaces(shape, r, **p)
             r_out = interfaces[-1][0]
@@ -957,11 +966,72 @@ def particle_geometry(shape: str, r_grid: np.ndarray, **shape_params) -> dict:
             scale = sum(np.abs(w) for w in weights)
             matched = np.abs(den) <= 1e-12 * np.maximum(scale, 1e-300)
             rg2 = np.where(matched, g * r_out ** 2, num / np.where(matched, 1.0, den))
-            return {'volume': (4.0 / 3.0) * np.pi * r_out ** 3 * AR,
+            V = (4.0 / 3.0) * np.pi * r_out ** 3 * AR
+            # Forward amplitude Σ Δρ_k V_k (weights carry AR through R_k³ only,
+            # so multiply it in here); I(0) per volume fraction = A0² / V.
+            A0 = den * AR
+            return {'volume': V,
                     'rg2': rg2,
                     'sv': spheroid_sv_factor(AR) / np.maximum(r_out, 1e-30),
-                    'r_outer': r_out}
+                    'r_outer': r_out,
+                    'i0_weight': A0 ** 2 / np.maximum(V, 1e-300)}
     raise ValueError(f"Unknown shape '{shape}'. Supported: {sorted(_G_BUILDERS)}")
+
+
+def ensemble_rg(shape: str, r_grid: np.ndarray, distribution: np.ndarray,
+                **shape_params) -> float:
+    """Radius of gyration of a size distribution of *shape* particles [Å].
+
+    The Guinier Rg of the population's form-factor scattering, i.e. what a
+    Guinier fit to the model curve extended to Q → 0 gives:
+
+        Rg² = Σ w_k Rg_k² / Σ w_k,    w_k = P(r_k) Δr_k · i0_weight_k
+
+    with ``Rg_k`` and ``i0_weight_k`` from :func:`particle_geometry` (for
+    uniform particles w_k ∝ φ_k V_k, the familiar ⟨R⁸⟩/⟨R⁶⟩ number
+    weighting for spheres). Structure factors are not included.
+
+    This replaces the volume-weighted RMS radius √(∫r²P dr / ∫P dr) that
+    Igor Irena reports as "Rg" (``IR2L_CalculateRg``, which notes it is
+    "valid for spheres only"); that quantity is still available as
+    :func:`volume_rms_radius` (decided 26-12-2026, year-end review 52).
+
+    Note: the weight grows as R³ times the volume fraction, so Rg is
+    dominated by the largest particles and by any spurious weight in the
+    largest bins of an inversion.
+
+    Args:
+        shape: Particle shape (see :func:`particle_geometry`).
+        r_grid: Bin-centre radii [Å].
+        distribution: Volume distribution P(r) [volume fraction / Å].
+        **shape_params: Shape parameters (aspect ratio, length, SLDs …).
+
+    Returns:
+        Rg in Å; 0.0 when the distribution carries no scattering weight.
+    """
+    r = np.asarray(r_grid, dtype=float)
+    P = np.asarray(distribution, dtype=float)
+    geom = particle_geometry(shape, r, **shape_params)
+    w = P * geom["i0_weight"] * bin_widths(r)          # per-bin amounts × I(0) weight
+    den = float(np.sum(w))
+    if not np.isfinite(den) or den <= 0:
+        return 0.0
+    return float(np.sqrt(max(float(np.sum(w * geom['rg2'])) / den, 0.0)))
+
+
+def volume_rms_radius(r_grid: np.ndarray, distribution: np.ndarray) -> float:
+    """Volume-weighted RMS radius √(∫r² P dr / ∫P dr) [Å].
+
+    What Size Distribution reported as "Rg" before 1.5.0, and what Igor Irena
+    reports as "Rg"; kept under its own name for comparison with Igor.
+    """
+    r = np.asarray(r_grid, dtype=float)
+    P = np.asarray(distribution, dtype=float)
+    dr = bin_widths(r)
+    vf = float(np.sum(P * dr))
+    if not np.isfinite(vf) or vf <= 0:
+        return 0.0
+    return float(np.sqrt(np.sum(r ** 2 * P * dr) / vf))
 
 
 def form_factor_volume(shape: str, r_grid: np.ndarray, **shape_params) -> np.ndarray:
@@ -997,6 +1067,14 @@ def build_g_matrix(
     G[i, j] = FF²(q[i], r[j]) × contrast × 1e-4   [cm^-1 per unit vol-frac]
 
     Fully vectorised — no Python loop over radius bins.
+
+    The form factor is sampled at the bin centre, not averaged over the bin
+    (decided 26-12-2026, year-end review 52). Irena once averaged it, with an
+    adaptive number of points per bin; that is not needed with the default
+    200 bins: on a lognormal test (σ = 0.25, true φ = 0.02) MaxEnt and
+    Regularization recover φ within 0.5–1.7 % at χ²/M ≈ 1 with 200–300 log
+    bins. At 40 bins the error is about 6 % with χ²/M ≈ 31, which reflects
+    a grid too coarse for the size range, not a missing average.
 
     Args:
         q:           1-D array of Q values [Å^-1], shape (M,)

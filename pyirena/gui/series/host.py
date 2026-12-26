@@ -36,7 +36,13 @@ from pyirena.gui.theme import set_button_role
 log = logging.getLogger(__name__)
 
 __all__ = ["SeriesHostMixin", "attach_series_drawer", "result_summary",
-           "SERIES_STATE_SECTION"]
+           "SERIES_STATE_SECTION", "NOT_CONVERGED_NOTE"]
+
+#: Appended to a file's summary when its fit was accepted (``success``) but
+#: the optimiser did not report convergence (``converged`` False, usually the
+#: evaluation budget). Such a fit is kept and stored, as the Fit button would
+#: (decided 26-12-2026, review 37); the drawer counts them.
+NOT_CONVERGED_NOTE = "not converged"
 
 #: StateManager section holding one sub-dict of drawer options per tool.
 SERIES_STATE_SECTION = "series"
@@ -61,17 +67,34 @@ def _number(result, *names) -> Optional[float]:
     return None
 
 
+def _not_converged(result) -> bool:
+    """True when the result says explicitly that the optimiser did not converge."""
+    if isinstance(result, dict):
+        flag = result.get("converged", True)
+    else:
+        flag = getattr(result, "converged", True)
+    return flag is not None and not bool(flag)
+
+
 def result_summary(result) -> str:
-    """Short text for the file list: reduced χ² when the result has one."""
+    """Short text for the file list: reduced χ² when the result has one.
+
+    A fit that was accepted but did not converge gets
+    :data:`NOT_CONVERGED_NOTE` appended.
+    """
     from pyirena.gui.fmt_utils import eng_fmt
 
     red = _number(result, "reduced_chi_squared", "reduced_chi2")
-    if red is not None:
-        return f"χ²ᵣ {eng_fmt(red, sig=3)}"
     chi = _number(result, "chi_squared", "chi2")
-    if chi is not None:
-        return f"χ² {eng_fmt(chi, sig=3)}"
-    return "done"
+    if red is not None:
+        text = f"χ²ᵣ {eng_fmt(red, sig=3)}"
+    elif chi is not None:
+        text = f"χ² {eng_fmt(chi, sig=3)}"
+    else:
+        text = "done"
+    if _not_converged(result):
+        text += f" — {NOT_CONVERGED_NOTE}"
+    return text
 
 
 class SeriesHostMixin:
@@ -159,6 +182,44 @@ class SeriesHostMixin:
             return label.text() if label is not None else ""
         except RuntimeError:            # widget already deleted
             return ""
+
+    def _series_set_status(self, text: str) -> None:
+        """Write *text* where :meth:`_series_status_text` reads it."""
+        label = getattr(self, "status_label", None)
+        try:
+            if label is not None:
+                label.setText(text)
+        except RuntimeError:            # widget already deleted
+            pass
+
+    # ── messages that must not stop an unattended run ───────────────────
+
+    def series_run_active(self) -> bool:
+        """True while the Series walker is working through files."""
+        return bool(getattr(self, "_series_running", False))
+
+    def _tell_user(self, title: str, text: str, level: str = "warning") -> None:
+        """Show a message box, or during a Series run only the status line.
+
+        A modal box inside a fit or store path stopped an unattended Series
+        run until someone clicked it (review 37). During a run the text goes
+        to the status line instead, which is also where the walker reads the
+        reason a file failed, and to the log.
+
+        Args:
+            title: Box title (logged with the text during a run).
+            text: The message.
+            level: ``"information"``, ``"warning"`` or ``"critical"``.
+        """
+        if self.series_run_active():
+            log.info("%s: %s", title, text)
+            self._series_set_status(text.replace("\n", " ").strip())
+            return
+        from pyirena.gui._qt import QMessageBox
+
+        show = {"information": QMessageBox.information,
+                "critical": QMessageBox.critical}.get(level, QMessageBox.warning)
+        show(self, title, text)
 
     # ── helpers ─────────────────────────────────────────────────────────
 

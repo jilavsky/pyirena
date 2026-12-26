@@ -88,6 +88,8 @@ from pyirena.gui.sas_plot import (
     RadiusAxisItem,
     add_plot_annotation,
     add_slope_line_menu,
+    log_cursor_q,
+    place_log_cursor,
     plot_iq_data,
     reset_user_view,
     set_robust_y_range,
@@ -563,7 +565,9 @@ class PopulationTab(QWidget):
         self.contrast_hi_edit.editingFinished.connect(self._emit_changed)
         phys_lay.addWidget(self.contrast_hi_edit, 0, 4)
 
-        phys_lay.addWidget(QLabel('Scale [= Vf(1−Vf)]:'), 1, 0)
+        # The scale is the volume fraction φ (1.5.0; it was labelled
+        # Vf(1−Vf) and a separate row showed the root). Year-end review 52.
+        phys_lay.addWidget(QLabel('Volume fraction (Vf):'), 1, 0)
         self.scale_edit = ScrubbableLineEdit()
         self.scale_edit.setText('0.001')
         self.scale_edit.setFixedWidth(90)
@@ -572,8 +576,8 @@ class PopulationTab(QWidget):
         self.scale_fit_cb = QCheckBox('Fit')
         self.scale_fit_cb.setChecked(True)
         self.scale_fit_cb.setToolTip(
-            'Fit the scale [= Vf(1−Vf)].\n'
-            'Scale and Contrast have the same effect on the model, so only one\n'
+            'Fit the volume fraction Vf of this population.\n'
+            'Vf and Contrast have the same effect on the model, so only one\n'
             'of the two can be fitted — checking this unchecks Contrast.')
         self.scale_fit_cb.stateChanged.connect(self._on_scale_fit_changed)
         phys_lay.addWidget(self.scale_fit_cb, 1, 2)
@@ -593,12 +597,6 @@ class PopulationTab(QWidget):
         self._hard_bounds[id(self.contrast_lo_edit)] = (0.0, 1e10)
         self._hard_bounds[id(self.scale_lo_edit)]    = (1e-8, 1.0)
 
-        phys_lay.addWidget(QLabel('Volume fraction (Vf):'), 2, 0)
-        self.vf_label = QLabel('0.001')
-        self.vf_label.setStyleSheet(
-            'color: #555; background: #f5f5f5; padding: 2px 4px; border-radius: 2px;'
-        )
-        phys_lay.addWidget(self.vf_label, 2, 1)
 
         c.addWidget(phys_group)
 
@@ -1095,12 +1093,6 @@ class PopulationTab(QWidget):
             self._building = was_building
 
     def _on_scale_changed(self):
-        scale = _parse(self.scale_edit.text(), 0.001)
-        scale = max(0.0, min(1.0, scale))
-        # Compute Vf from scale = Vf*(1-Vf) → quadratic
-        disc = max(1.0 - 4.0 * scale, 0.0)
-        vf = 0.5 * (1.0 - disc ** 0.5)
-        self.vf_label.setText(f'{vf:.5f}')
         self._update_single_row_limits(
             self.scale_edit, self.scale_lo_edit, self.scale_hi_edit)
         self._emit_changed()
@@ -2043,15 +2035,15 @@ class ModelingGraphWindow(QWidget):
         """Return current cursor Q range (linear Å⁻¹)."""
         if self._cursor_left_line is None:
             return (0.001, 1.0)
-        lo = 10 ** self._cursor_left_line.getPos()[0]
-        hi = 10 ** self._cursor_right_line.getPos()[0]
+        lo = log_cursor_q(self._cursor_left_line)
+        hi = log_cursor_q(self._cursor_right_line)
         return (min(lo, hi), max(lo, hi))
 
     def set_q_range(self, q_min: float, q_max: float):
         """Set cursor positions from linear Q values."""
         if self._cursor_left_line is not None and q_min > 0 and q_max > 0:
-            self._cursor_left_line.setPos(np.log10(q_min))
-            self._cursor_right_line.setPos(np.log10(q_max))
+            place_log_cursor(self._cursor_left_line, q_min)
+            place_log_cursor(self._cursor_right_line, q_max)
 
     # ── Data plotting ─────────────────────────────────────────────────────────
 
@@ -3178,6 +3170,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self.graph.plot_data(q, I, dI)
         set_robust_y_range(self.graph.iq_plot, I)
         self.graph.add_cursors(np.log10(q_min), np.log10(q_max))
+        self.graph.set_q_range(q_min, q_max)   # exact data ends (review 37)
 
         # Restore the saved Q range, each bound clamped to this file's data by
         # the shared rule (#32). It used to fall back to the full range when
@@ -3220,7 +3213,12 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self.load_state()
 
     def _series_status_text(self) -> str:
-        return self.status_lbl.text()
+        # The status label belongs to the graph window; reading
+        # ``self.status_lbl`` raised AttributeError on a failed Series fit.
+        return self.graph.status_lbl.text()
+
+    def _series_set_status(self, text: str) -> None:
+        self.graph.set_status(text, 'error')
 
     def load_file(self, file_path: Path):
         """Load SAS data from a file (HDF5 or text). Used by __main__."""
@@ -3391,14 +3389,14 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             return
 
         if self._data_q is None:
-            QMessageBox.information(self, 'No data', 'Please open an HDF5 file first.')
+            self._tell_user('No data', 'Please open an HDF5 file first.', 'information')
             return
 
         config = self._build_config()
         active = [p for p in config.populations if p.enabled]
         if not active:
-            QMessageBox.information(self, 'No populations',
-                                    'Enable at least one population tab.')
+            self._tell_user('No populations', 'Enable at least one population tab.',
+                            'information')
             return
 
         # Snapshot current parameters so user can revert if fit is poor
@@ -3673,12 +3671,17 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         )
 
     def _data_info_for_report(self):
-        """Q/I/error arrays for the report's data-summary section."""
-        q = getattr(self, '_q', None)
-        intensity = getattr(self, '_I', None)
+        """Q/I/error arrays for the report's data-summary section.
+
+        The panel keeps its data in ``_data_q`` / ``_data_I`` / ``_data_dI``;
+        ``_q`` / ``_I`` / ``_dI`` exist only on the worker threads, so reading
+        those left the report without its data summary (review 37).
+        """
+        q = self._data_q
+        intensity = self._data_I
         if q is None or intensity is None:
             return None
-        return {'Q': q, 'I': intensity, 'I_error': getattr(self, '_dI', None)}
+        return {'Q': q, 'I': intensity, 'I_error': self._data_dI}
 
     def _fit_stamp_extra(self) -> dict:
         """The fit Q range, which the setup dict leaves empty (#27)."""
@@ -3715,7 +3718,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             self.graph.set_status(f'Results saved to {self._file_path.name}', 'success')
             return True
         except Exception as e:
-            QMessageBox.critical(self, 'Save error', str(e))
+            self._tell_user('Save error', str(e), 'critical')
         return False
 
     def _get_data_folder(self) -> str:
@@ -3907,14 +3910,9 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
                 if val is None:
                     continue
                 std = pop_stds.get(name)
-                # volume_fraction is derived from the fitted 'scale' param —
-                # propagate scale's uncertainty:  vf = 0.5(1 - sqrt(1-4·scale)),
-                # dvf/dscale = 1/sqrt(1-4·scale).
+                # volume_fraction is the fitted 'scale' itself (1.5.0).
                 if std is None and name == 'volume_fraction':
-                    scale_std = pop_stds.get('scale')
-                    scale_val = getattr(pop, 'scale', None)
-                    if _valid(scale_std) and scale_val is not None and (1.0 - 4.0 * scale_val) > 0:
-                        std = scale_std / np.sqrt(1.0 - 4.0 * scale_val)
+                    std = pop_stds.get('scale')
                 if _valid(std):
                     lines.append(f'{pop_label}: {name} = {eng_fmt(val)} ± {eng_fmt(std, sig=3)}')
                 else:

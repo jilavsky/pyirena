@@ -96,6 +96,10 @@ def save_modeling_results(
             grp.attrs['analysis_type'] = 'Modeling'
             grp.attrs['program'] = 'pyirena'
             grp.attrs['timestamp'] = timestamp
+            # Meaning of the derived size-distribution quantities (1.5.0):
+            # Rg is the Guinier radius of gyration and volume_fraction equals
+            # the scale. Files without it are converted on load.
+            grp.attrs['derived_definition'] = DERIVED_DEFINITION
 
             # ── Global scalars ────────────────────────────────────────────────
             grp.create_dataset('chi_squared', data=float(result.chi_squared))
@@ -310,6 +314,41 @@ def _mc_param_key(group: str, name: str) -> str:
         return f'sf_{name}'
     return name
 
+#: ``derived_definition`` attribute written since 1.5.0 (year-end review 52).
+DERIVED_DEFINITION = 'rg_guinier;volume_fraction_is_scale'
+
+
+def _convert_legacy_derived(pop_dict: dict) -> None:
+    """Give a size-distribution population from a file before 1.5.0 today's meaning.
+
+    Those files stored as ``Rg`` the volume-weighted mean of the per-particle
+    Rg² (now ``Rg_volume``) and as ``volume_fraction`` the root of
+    scale = φ(1−φ) (now the scale itself). ``Rg`` is recomputed from the
+    stored distribution as the Guinier radius of gyration, or None when that
+    is not possible.
+    """
+    from pyirena.core.form_factors import ensemble_rg
+
+    derived = pop_dict.setdefault('derived', {})
+    if 'Rg' in derived and 'Rg_volume' not in derived:
+        derived['Rg_volume'] = derived['Rg']
+    if pop_dict.get('scale') is not None and 'volume_fraction' in derived:
+        derived['volume_fraction'] = float(pop_dict['scale'])
+    r, P = pop_dict.get('radius_grid'), pop_dict.get('volume_dist')
+    new_rg = None
+    if r is not None and P is not None:
+        try:
+            new_rg = ensemble_rg(pop_dict.get('form_factor', 'sphere'), r, P,
+                                 **(pop_dict.get('ff_params') or {}))
+        except Exception:
+            new_rg = None
+    if 'Rg' in derived:
+        if new_rg is None:
+            derived.pop('Rg')
+        else:
+            derived['Rg'] = new_rg
+
+
 def load_modeling_results(
     filepath: Path,
     group_name: str = 'modeling_results',
@@ -342,6 +381,7 @@ def load_modeling_results(
             return None
 
         grp = f[full_path]
+        legacy_derived = grp.attrs.get('derived_definition') is None
 
         def _scalar(name, default=None):
             if name in grp:
@@ -455,6 +495,8 @@ def load_modeling_results(
             if dervg is not None:
                 for dn in dervg:
                     pop_dict['derived'][dn] = float(dervg[dn][()])
+            if legacy_derived and pop_dict.get('pop_type', 'size_dist') == 'size_dist':
+                _convert_legacy_derived(pop_dict)
 
             # Monte Carlo uncertainties of this population (see above).
             pop_dict['uncertainties'] = {}

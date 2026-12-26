@@ -395,6 +395,21 @@ def _extract_unified_fit(grp: h5py.Group, h5xp: h5py.File,
     return True
 
 
+def _per_diameter(r_grid: np.ndarray, y: np.ndarray,
+                  is_density: bool = True) -> tuple[np.ndarray, np.ndarray]:
+    """Radius-based distribution → the diameter-based one Igor's wave names hold.
+
+    pyIrena stores distributions against radius (per Å of radius). Igor's
+    ``SizesDistDiameter`` / ``ModelingDia_Pop{n}`` hold D = 2r, and its
+    distributions are per Å of diameter (Irena divides by the bin width in
+    diameter), so ∫ y dD is still the volume fraction. With dD = 2 dr a
+    density halves. Cumulative values (``is_density=False``) do not change.
+    """
+    x = 2.0 * np.asarray(r_grid, dtype=float)
+    y = np.asarray(y, dtype=float)
+    return x, (0.5 * y if is_density else y)
+
+
 def _extract_size_distribution(grp: h5py.Group, h5xp: h5py.File,
                                  folder: str, category: str) -> bool:
     """Write SizesFitIntensity, SizesVolumeDistribution, SizesNumberDistribution."""
@@ -404,8 +419,14 @@ def _extract_size_distribution(grp: h5py.Group, h5xp: h5py.File,
         "chi_squared":     _scalar(grp, "chi_squared"),
         "volume_fraction": _scalar(grp, "volume_fraction"),
         "Rg":              _scalar(grp, "rg"),
+        # Igor Irena's own "Rg" is this volume-weighted RMS radius.
+        "RmsRadiusVol":    _scalar(grp, "r_rms_volume"),
         "q_power":         _scalar(grp, "q_power"),
     }
+    if "rg_definition" not in grp.attrs:
+        # File before 1.5.0: its 'rg' is the volume-weighted RMS radius.
+        params["RmsRadiusVol"] = params["Rg"]
+        params["Rg"] = float("nan")
     sp_surf = _scalar(grp, "specific_surface")
     if not np.isnan(sp_surf):
         params["specific_surface_invA"] = sp_surf
@@ -427,8 +448,12 @@ def _extract_size_distribution(grp: h5py.Group, h5xp: h5py.File,
             y = (read_number_dist(grp, ds_name) if ds_name == "number_dist"
                  else _array(grp, ds_name))
             if y is not None:
+                # Igor's waves are per diameter (review 52: radius was
+                # written under SizesDistDiameter, so sizes were off by 2).
+                x_d, y_d = _per_diameter(r_grid, y,
+                                         is_density=(ds_name != "cumul_vol_dist"))
                 write_result_wave(h5xp, folder, igor_name,
-                                  r_grid, y, params, category)
+                                  x_d, y_d, params, category)
                 wrote_any = True
 
     return wrote_any
@@ -633,8 +658,10 @@ def _extract_modeling(grp: h5py.Group, h5xp: h5py.File,
                         pp: dict[str, Any] = dict(params_global)
                         pp["pop_n"] = n
                         pp["pop_type"] = pop_type
+                        # ModelingDia_Pop{n} holds diameters in Igor (review 52).
+                        x_d, y_d = _per_diameter(r_grid, y)
                         write_result_wave(h5xp, folder, igor_name,
-                                          r_grid, y, pp, category)
+                                          x_d, y_d, pp, category)
                         wrote_any = True
 
     return wrote_any

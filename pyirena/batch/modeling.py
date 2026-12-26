@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-from pyirena.batch._common import _load_config, _load_data, _result_file
+from pyirena.batch._common import _load_config, _load_data, _result_file, batch_failure
 
 # ---------------------------------------------------------------------------
 # fit_modeling — headless Modeling (parametric size distribution) API
@@ -34,7 +34,7 @@ def fit_modeling(
     n_mc_runs: Optional[int] = None,
     mc_workers: Optional[int] = None,
     random_seed: Optional[int] = None,
-) -> Optional[Dict]:
+) -> Dict:
     """Fit a Modeling (parametric size distribution) model using a pyIrena config file.
 
     Reads the ``'modeling'`` section from *config_file*, builds a
@@ -77,7 +77,7 @@ def fit_modeling(
 
     Returns
     -------
-    dict or None
+    dict
         On success::
 
             {
@@ -87,7 +87,7 @@ def fit_modeling(
                 'output_file':  Path or None,
             }
 
-        Returns None if data loading or config reading fails fatally.
+        Never None: a failure that leaves no result (unreadable config or data, an exception) returns ``{'success': False, 'message', 'stage', 'output_file': None}`` (``batch._common.batch_failure``; None before 1.5.0).
     """
     _ensure_console()
     from pyirena.io.nxcansas_modeling import save_modeling_results
@@ -100,14 +100,14 @@ def fit_modeling(
     try:
         config = _load_config(config_file)
         if config is None:
-            return None
+            return batch_failure(f"Could not read the config file {config_file!r}.", 'config')
         _, mod_cfg, _ = unwrap_config(config, 'modeling', allow_bare=False)
     except ConfigError as exc:
         log.info(f"[pyirena.batch.fit_modeling] {exc}")
-        return {'success': False, 'message': str(exc)}
-    except Exception:
+        return batch_failure(str(exc), 'config')
+    except Exception as exc:
         log.error(f"[pyirena.batch.fit_modeling] Error reading config:\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Unexpected error reading the config: {exc}", 'config')
 
     # --- Load data ---
     # "load_slit_smeared" picks the file's _SMR dataset; smearing is then
@@ -116,10 +116,10 @@ def fit_modeling(
     try:
         data = _load_data(data_file, load_slit_smeared=load_slit_smeared)
         if data is None:
-            return None
-    except Exception:
+            return batch_failure(f"Could not load the data file {data_file!r}.", 'load')
+    except Exception as exc:
         log.error(f"[pyirena.batch.fit_modeling] Error loading data:\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Unexpected error loading the data: {exc}", 'load')
 
     q  = np.asarray(data['Q'],         dtype=float)
     I  = np.asarray(data['Intensity'],  dtype=float)
@@ -134,10 +134,10 @@ def fit_modeling(
         modeling_config = setup.model
         if mc_workers is not None:
             modeling_config.mc_workers = int(mc_workers)
-    except Exception:
+    except Exception as exc:
         log.error(f"[pyirena.batch.fit_modeling] Error building ModelingConfig:\n"
                   f"{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Could not build the model from the config: {exc}", 'config')
     if modeling_config.use_slit_smearing:
         log.info(f"[pyirena.batch.fit_modeling] Slit smearing enabled "
                  f"(SL={modeling_config.slit_length:.4g} 1/A).")
@@ -163,9 +163,9 @@ def fit_modeling(
         fit_result = run.result
         for w in (getattr(fit_result, 'fit_warnings', None) or []) + run.notes:
             log.warning(f"[pyirena.batch.fit_modeling] {w}")
-    except Exception:
+    except Exception as exc:
         log.error(f"[pyirena.batch.fit_modeling] Fit error:\n{traceback.format_exc()}")
-        return {'success': False, 'message': 'Modeling fit failed (see console for details)'}
+        return batch_failure(f"Modeling fit failed: {exc}", 'fit')
     dI = run.data.error if run.data.error is not None else np.abs(run.data.intensity) * frac
     q, I = run.data.q, run.data.intensity
 

@@ -1002,6 +1002,7 @@ def run_modeling_fit(session_id: str, fit_method: str = "local",
     s.model = result.config
     s.model.no_limits = previous_no_limits
     s.last_fit_result = result
+    s.last_fit_data = run.data
     s.last_uncertainty = None
 
     mc_block = None

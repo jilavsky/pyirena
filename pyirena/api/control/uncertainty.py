@@ -104,7 +104,7 @@ def _not_computed(tool: str) -> dict:
 
 
 _RUNNER = {
-    "unified_fit": "run_fit",
+    "unified_fit": "run_unified_fit",
     "sizes": "run_sizes_fit",
     "simple_fits": "run_simple_fit",
     "modeling": "run_modeling_fit",

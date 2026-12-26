@@ -71,6 +71,9 @@ SESSION_LIFECYCLE_NAMES = frozenset(
 )
 
 _CATEGORY_BY_MODULE = {
+    # select_model, run_fit, save_fit, get_fit_image, get_chi_squared,
+    # get_residuals, get_fit_quality, export_fit_report: every model (1.5.0).
+    "common": "shared",
     "unified_fit": "unified",
     # Q range, local estimators and feature detection moved out of
     # unified_fit.py (#38) but stay listed where agents already look for them.
@@ -86,6 +89,12 @@ _CATEGORY_BY_MODULE = {
 }
 
 _CATEGORY_BLURBS = {
+    "shared": (
+        "Shared — choose a model and run, save, picture and judge its fit, "
+        "whichever model the session holds (select_model, run_fit, save_fit, "
+        "get_fit_image, get_chi_squared, get_residuals, get_fit_quality, "
+        "export_fit_report)."
+    ),
     "unified": "Unified Fit — Beaucage multi-level model for a whole multi-level SAXS/USAXS curve.",
     "sizes": "Size Distribution — invert a dilute single population to a size histogram P(r).",
     "simple": "Simple Fits — one analytical model (Guinier, Porod, Sphere, ...) over a Q sub-range.",
@@ -168,7 +177,7 @@ def resolve_profile(profile: ProfileArg = None) -> Profile:
 # service. Classified per source module rather than per schema so that a new
 # tool is covered the day it is added: every data operation reads and writes
 # data files, and in the control API the convention is that `save_*` writes
-# one and `open_dataset` reads one. `pyirena/tests/api/test_dispatch_profiles.py`
+# one and `open_dataset` reads one. `tests/api/test_dispatch_profiles.py`
 # fails if a schema grows a path-like argument that these rules miss.
 _FILE_TOOL_CATEGORIES = frozenset({"data"})
 
@@ -282,8 +291,14 @@ def _unknown_tool_error(name: str, profile: Profile) -> dict:
     }
 
 
+def _resolve_alias(name: str) -> str:
+    """Today's name for a pre-1.5.0 Unified tool name (not listed, still callable)."""
+    return _ctrl.LEGACY_ALIASES.get(name, name)
+
+
 def tool_flags(name: str) -> dict:
     """Return ``{category, touches_files, returns_image}`` for *name*, or an error dict."""
+    name = _resolve_alias(name)
     entry = _REGISTRY.get(name)
     if entry is None:
         return _unknown_tool_error(name, PROFILE_ALL)
@@ -334,6 +349,7 @@ def list_tools(category: str, profile: ProfileArg = None) -> dict:
 def describe_tool(name: str, profile: ProfileArg = None) -> dict:
     """Return the full Anthropic-style tool schema for *name*, plus its category."""
     prof = resolve_profile(profile)
+    name = _resolve_alias(name)
     entry = _REGISTRY.get(name)
     if entry is None:
         return _unknown_tool_error(name, prof)
@@ -363,6 +379,7 @@ def call_tool(
     reported as bad arguments, and anything else escaped to the transport.
     """
     prof = resolve_profile(profile)
+    name = _resolve_alias(name)
     entry = _REGISTRY.get(name)
     if entry is None:
         return _unknown_tool_error(name, prof)

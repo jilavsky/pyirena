@@ -75,6 +75,7 @@ shared ones** — those are what gets reimplemented by accident.
 | `distributions.py` | 630 | Parametric size distributions for Modeling |
 | `smearing.py` | 463 | Slit-smearing engine |
 | `fit_metrics.py` | 361 | Robust, σ-scale-independent fit diagnostics |
+| `uncertainty_estimate.py` | 455 | σ estimated from the data for curves without uncertainties (pseudo-residuals + noise model; correlation check). Used by text/Igor import, the readers, `fit_data.prepare_fit_arrays`, Sizes |
 | `mc_uncertainty.py` | 159 | Shared Monte-Carlo plumbing (no invented σ, seeded noise, n_ok) for the tools' `calculate_uncertainty_mc` |
 | `feature_detect.py` | 684 | Feature detection in I(Q) — drives the Feature Identifier |
 | `similarity.py` | 307 | Outlier / radiation-damage detection across datasets |

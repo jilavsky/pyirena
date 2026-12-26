@@ -532,6 +532,8 @@ def sizes_model_from_config(state: Dict, *, data_is_slit_smeared: bool = False,
     s.background         = float(state.get("background", 0.0))
     s.error_scale        = float(state.get("error_scale", 1.0))
     s.fractional_error   = bool(state.get("fractional_error", False))
+    if state.get("uncertainty_mode") in s.UNCERTAINTY_MODES:   # 1.5.0; wins
+        s.uncertainty_mode = state["uncertainty_mode"]
     s.fractional_error_value = float(state.get("fractional_error_value", 0.03))
     s.power_law_B        = float(state.get("power_law_B", 0.0))
     s.power_law_P        = float(state.get("power_law_P", 4.0))

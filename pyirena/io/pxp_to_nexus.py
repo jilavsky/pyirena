@@ -867,8 +867,10 @@ def _clean_igor_curve(q, intensity, err, dq, error_fraction: float):
 
     The rule is the one every fit applies (:mod:`pyirena.core.fit_data`)
     and the part of text import's cleaning that agrees with it: points with
-    non-finite Q or I, or Q <= 0, are dropped; σ that is missing,
-    non-finite or <= 0 becomes ``|I| × error_fraction`` (the Data
+    non-finite Q or I, or Q <= 0, are dropped; a curve with no error wave
+    gets σ estimated from the data (:mod:`pyirena.core.uncertainty_estimate`,
+    1.5.0; *error_fraction* is its fallback for very short curves); single
+    σ that are non-finite or <= 0 become ``|I| × error_fraction`` (the Data
     Selector's "Generated uncertainty fraction"); a point whose σ is still
     not positive (I = 0) is dropped. Points with I <= 0 are **kept**:
     Igor folders commonly hold background-subtracted data, where negative
@@ -877,13 +879,19 @@ def _clean_igor_curve(q, intensity, err, dq, error_fraction: float):
     Returns:
         tuple: ``(q, intensity, err, dq, report)`` where *report* counts
         ``n_dropped``, ``n_sigma_generated`` (all points when *err* was
-        None) and ``n_nonpositive_kept``.
+        None), ``n_nonpositive_kept`` and ``uncertainty`` (the
+        :class:`~pyirena.core.uncertainty_estimate.UncertaintyEstimate`
+        when *err* was None, else None).
     """
     q = np.asarray(q, dtype=float)
     intensity = np.asarray(intensity, dtype=float)
     keep = np.isfinite(q) & (q > 0) & np.isfinite(intensity)
+    estimate = None
     if err is None:
-        e = np.abs(intensity) * float(error_fraction)
+        from pyirena.core.uncertainty_estimate import estimate_uncertainty
+        estimate = estimate_uncertainty(np.where(keep, q, np.nan), intensity,
+                                        fallback_fraction=error_fraction)
+        e = np.array(estimate.sigma, dtype=float)
         n_generated = int(np.sum(keep))
     else:
         e = np.array(err, dtype=float)
@@ -897,6 +905,7 @@ def _clean_igor_curve(q, intensity, err, dq, error_fraction: float):
         "n_dropped": int(len(q) - np.sum(keep)),
         "n_sigma_generated": n_generated,
         "n_nonpositive_kept": int(np.sum(keep & (intensity <= 0))),
+        "uncertainty": estimate,
     }
     dq_out = None
     if dq is not None:
@@ -908,8 +917,10 @@ def _cleaning_note(report: dict, error_fraction: float, had_error_wave: bool) ->
     """Human-readable record of :func:`_clean_igor_curve`, for the file."""
     parts = []
     if not had_error_wave:
-        parts.append(f"No error wave in the Igor folder; uncertainties generated "
-                     f"as |I| x {error_fraction:g}")
+        est = report.get("uncertainty")
+        parts.append("No error wave in the Igor folder; " + (
+            est.note() if est is not None else
+            f"uncertainties generated as |I| x {error_fraction:g}"))
     elif report["n_sigma_generated"]:
         parts.append(f"Uncertainties <= 0 or non-finite replaced by |I| x "
                      f"{error_fraction:g}: {report['n_sigma_generated']}")
@@ -1206,6 +1217,12 @@ def _extract_filesystem_to_nexus(
                 meta["source.conversion_notes"] = note_text
                 if not had_error_wave or report["n_sigma_generated"]:
                     meta["source.error_fraction"] = str(error_fraction)
+            estimate = report.get("uncertainty")
+            if estimate is not None:
+                # The estimate's σ was made on the uncleaned arrays; attrs
+                # describe it (the cleaning only drops unusable points).
+                for w in estimate.warnings if estimate.source == "estimated" else []:
+                    logger.warning("%s: %s", igor_path, w)
 
             # Output path layout:
             #   <root>/<technique>/<sub_components>/<sample_name>.h5
@@ -1241,6 +1258,7 @@ def _extract_filesystem_to_nexus(
                     dq=dq,
                     sample_name=sample_name,
                     metadata=meta,
+                    error_attrs=None if estimate is None else estimate.attrs(),
                 )
                 if slit_smeared:
                     append_dql(out_path, slit_length)

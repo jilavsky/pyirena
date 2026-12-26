@@ -140,6 +140,9 @@ def open_dataset(file_path: str, use_slit_smeared: bool = False) -> dict:
             "is_slit_smeared":        is_slit_smeared,
             "slit_length":            slit_length,
             "has_slit_smeared_entry": has_smr_entry,
+            # Where σ came from when the file did not carry measured
+            # uncertainties (estimated from the data, 1.5.0), else None.
+            "uncertainty":            data.get("uncertainty"),
         },
     }
 
@@ -210,15 +213,11 @@ def open_dataset_from_data(
     intensity : list of float
         Intensity, cm⁻¹ where the data is on an absolute scale.
     error : list of float, optional
-        Intensity uncertainty. Omitted, the session holds no uncertainties —
-        none are stored, saved or reported — and each fitting tool then
-        weights the fit exactly as it does for a file with no uncertainty
-        column, which is **not** the same for every tool: Size Distribution,
-        Simple Fits and Modeling use ``error_fraction × |I|`` (5 % unless set);
-        Unified Fit and WAXS fit unweighted; the Carbon model uses relative
-        weighting. Present, non-positive values are repaired with
-        ``error_fraction × |I|``. (Year-end review #51: this said "unweighted"
-        for every tool.)
+        Intensity uncertainty. Omitted, the session holds no uncertainties
+        and every fit estimates them from the point-to-point scatter of the
+        data (``core.fit_data.prepare_fit_arrays``, 1.5.0; the fit's notes
+        say how), the same for every tool. Present, non-positive values are
+        repaired with ``error_fraction × |I|``.
     dq : list of float, optional
         Q resolution. Stored on the session for provenance; no fitting tool
         reads it yet.
@@ -328,10 +327,10 @@ def open_dataset_from_data(
             code="NO_VALID_POINTS",
         )
 
-    # Uncertainties are repaired, never invented: a caller who sent no error
-    # array gets a session without uncertainties, the same as a file with no
-    # error column. How a fit is weighted then is each tool's own rule (see
-    # the docstring); nothing invented is stored, saved or reported as σ.
+    # A caller who sent no error array gets a session without uncertainties;
+    # each fit estimates them from the data (prepare_fit_arrays) and says so
+    # in its notes, so nothing estimated is stored on the session as if it
+    # had been measured.
     session_error = e_c if err_arr is not None else None
 
     session = create_session(
@@ -357,6 +356,8 @@ def open_dataset_from_data(
             "intensity_min": float(np.min(I_c)),
             "intensity_max": float(np.max(I_c)),
             "has_errors":    session_error is not None,
+            "uncertainty":   (None if session_error is not None else
+                              "estimated from the data by each fit (see the fit notes)"),
             "is_slit_smeared":        bool(is_slit_smeared),
             "slit_length":            float(slit_length or 0.0),
             "has_slit_smeared_entry": False,
@@ -552,7 +553,7 @@ def reset_fit_q_range(session_id: str) -> dict:
 # generating good starting values before the full multi-level fit runs.
 #
 # These tools do NOT mutate the model — they only return the fitted
-# numbers.  The agent decides whether to apply them via set_parameter_value().
+# numbers.  The agent decides whether to apply them via set_unified_parameter().
 
 def _slice_q_range(session: Session, q_min: float, q_max: float):
     """Return q, I, err arrays restricted to [q_min, q_max].  May be empty."""
@@ -573,7 +574,7 @@ def fit_local_guinier(
     estimating starting values for Rg and G on one level before running
     the full multi-level fit.
 
-    Does **not** modify the session's model — call set_parameter_value()
+    Does **not** modify the session's model — call set_unified_parameter()
     afterwards if you want to apply the result.
 
     Parameters
@@ -647,7 +648,7 @@ def fit_local_power_law(
     estimating starting values for P and B on one level (typically the
     high-Q power-law region after the Guinier knee).
 
-    Does **not** modify the session's model — call set_parameter_value()
+    Does **not** modify the session's model — call set_unified_parameter()
     afterwards if you want to apply the result.
 
     Parameters

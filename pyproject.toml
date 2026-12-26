@@ -7,7 +7,11 @@ name = "pyirena"
 version = "1.4.0"
 description = "Python tools for small-angle scattering data analysis."
 readme = {file = "README.md", content-type = "text/markdown"}
-requires-python = ">=3.10"
+# 3.11 floor, shared with Aida, Bernardyn and Anisa (decided 26-12-2026):
+# Python 3.10 reached end of life in October 2026, and NumPy >= 2.3 and
+# SciPy >= 1.16 need 3.11. No upper bound here (pip would fall back to old
+# releases on a new Python); environment.yml caps conda envs at < 3.14.
+requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
@@ -25,7 +29,6 @@ classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -149,11 +152,10 @@ pyirena-doctor = "pyirena.diagnostics:main"
 
 [tool.setuptools.packages.find]
 include = ["pyirena*"]
-# The test suite is not shipped in the built distributions — end users don't
-# need ~255 KB of tests. Developers and the conda recipe build from the git /
-# GitHub source archive, which still carries them. (MANIFEST.in also no longer
-# recursive-includes the tests, so include-package-data can't pull them in.)
-exclude = ["pyirena.tests*"]
+# The test suite lives in the top-level tests/ (house layout, moved from
+# pyirena/tests/ on 26-12-2026), outside the package, so it is not shipped in
+# the built distributions. Developers and the conda recipe build from the git /
+# GitHub source archive, which carries it.
 
 [tool.setuptools.package-data]
 # The indicator glyphs (theme.py) and the application icon (gui/icon.py) are
@@ -162,7 +164,7 @@ exclude = ["pyirena.tests*"]
 pyirena = ["py.typed", "gui/assets/*.svg", "gui/assets/*.png"]
 
 [tool.pytest.ini_options]
-testpaths = ["pyirena/tests"]
+testpaths = ["tests"]
 python_files = "test_*.py"
 python_classes = "Test*"
 python_functions = "test_*"
@@ -173,7 +175,7 @@ timeout_method = "thread"
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 extend-exclude = ["codeFragments", "IgorCodeFragments", "build", "temp", "scripts", "testData", "validationData"]
 
 [tool.ruff.lint]

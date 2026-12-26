@@ -20,7 +20,7 @@ Quick start
 >>> r = ctrl.open_dataset("/data/scan_007.h5")
 >>> sid = r["session_id"]
 >>> ctrl.select_model(sid, model_name="unified_fit", nlevels=1)
->>> ctrl.fix_all_except(sid, ["Rg_1", "G_1", "background"])
+>>> ctrl.fix_all_unified_except(sid, ["Rg_1", "G_1", "background"])
 >>> ctrl.run_fit(sid)
 >>> print(ctrl.get_chi_squared(sid))
 >>> ctrl.get_fit_image(sid)   # {"image_base64": "...", "image_path": "...", ...}
@@ -45,18 +45,17 @@ from pyirena.api.control.unified_fit import (
     list_open_sessions,
     close_session,
     get_session_summary,
-    # B — model
-    list_available_models,
-    select_model,
-    get_model_parameters,
-    get_model_description,
-    # C — parameter control
-    set_parameter_value,
-    set_parameter_bounds,
-    fix_parameter,
-    free_parameter,
-    fix_all_except,
-    reset_parameters_to_defaults,
+    # B — Unified Fit model
+    select_unified_model,
+    get_unified_parameters,
+    get_unified_model_description,
+    # C — Unified parameter control
+    set_unified_parameter,
+    set_unified_parameter_bounds,
+    fix_unified_parameter,
+    free_unified_parameter,
+    fix_all_unified_except,
+    reset_unified_parameters,
     # C' — level management
     add_unified_level,
     remove_unified_level,
@@ -73,19 +72,51 @@ from pyirena.api.control.unified_fit import (
     fit_local_guinier,
     fit_local_power_law,
     detect_features,
-    # D — fit execution
+    # D–F — Unified fit, image, persistence, report
+    run_unified_fit,
+    get_unified_fit_image,
+    get_unified_residuals_image,
+    get_parameter_uncertainties,
+    save_unified_fit,
+    export_unified_fit_report,
+)
+
+from pyirena.api.control.common import (
+    # Shared by every model: dispatch on the session's model (1.5.0)
+    list_available_models,
+    select_model,
     run_fit,
-    # E — quality
+    save_fit,
+    get_fit_image,
     get_chi_squared,
     get_residuals,
     get_fit_quality,
-    get_fit_image,
-    get_residuals_image,
-    get_parameter_uncertainties,
-    # F — persistence
-    save_fit,
     export_fit_report,
 )
+
+#: Names Unified Fit's tools had before 1.5.0, when they read as shared but
+#: worked on Unified Fit only. They still work (here and in the dispatcher,
+#: api/dispatch.py) but are not listed; use the new names.
+LEGACY_ALIASES: dict[str, str] = {
+    "get_model_parameters": "get_unified_parameters",
+    "get_model_description": "get_unified_model_description",
+    "set_parameter_value": "set_unified_parameter",
+    "set_parameter_bounds": "set_unified_parameter_bounds",
+    "fix_parameter": "fix_unified_parameter",
+    "free_parameter": "free_unified_parameter",
+    "fix_all_except": "fix_all_unified_except",
+    "reset_parameters_to_defaults": "reset_unified_parameters",
+    "get_residuals_image": "get_unified_residuals_image",
+}
+get_model_parameters = get_unified_parameters
+get_model_description = get_unified_model_description
+set_parameter_value = set_unified_parameter
+set_parameter_bounds = set_unified_parameter_bounds
+fix_parameter = fix_unified_parameter
+free_parameter = free_unified_parameter
+fix_all_except = fix_all_unified_except
+reset_parameters_to_defaults = reset_unified_parameters
+get_residuals_image = get_unified_residuals_image
 
 from pyirena.api.control.analyze import (
     # One-shot: fit a curve with a saved config, no session to manage
@@ -221,28 +252,22 @@ __all__ = [
     # A
     "open_dataset", "open_dataset_from_data",
     "list_open_sessions", "close_session", "get_session_summary",
-    # B
-    "list_available_models", "select_model", "get_model_parameters", "get_model_description",
-    # C
-    "set_parameter_value", "set_parameter_bounds",
-    "fix_parameter", "free_parameter", "fix_all_except",
-    "reset_parameters_to_defaults",
-    # C'
+    # Shared (every model)
+    "list_available_models", "select_model", "run_fit", "save_fit",
+    "get_fit_image", "get_chi_squared", "get_residuals", "get_fit_quality",
+    "export_fit_report", "get_parameter_uncertainties",
+    # Unified Fit
+    "select_unified_model", "get_unified_parameters", "get_unified_model_description",
+    "set_unified_parameter", "set_unified_parameter_bounds",
+    "fix_unified_parameter", "free_unified_parameter", "fix_all_unified_except",
+    "reset_unified_parameters",
     "add_unified_level", "remove_unified_level",
-    # C'''
     "get_level_options", "set_level_option", "check_level_feasibility",
-    # C''
+    "run_unified_fit", "get_unified_fit_image", "get_unified_residuals_image",
+    "save_unified_fit", "export_unified_fit_report",
+    # Q range and local estimators (every model)
     "get_data_q_range", "get_fit_q_range", "set_fit_q_range", "reset_fit_q_range",
-    # C''''
     "fit_local_guinier", "fit_local_power_law", "detect_features",
-    # D
-    "run_fit",
-    # E
-    "get_chi_squared", "get_residuals", "get_fit_quality",
-    "get_fit_image", "get_residuals_image",
-    "get_parameter_uncertainties",
-    # F
-    "save_fit", "export_fit_report",
     # Results (all tools)
     "export_results",
     "analyze",

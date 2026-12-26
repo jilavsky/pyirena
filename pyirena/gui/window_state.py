@@ -147,8 +147,9 @@ def resolve_geometry(saved: Optional[Rect],
 
     1. No saved rectangle, no screens, or a nonsense size → ``None``
        ("use the window's own default").
-    2. The rectangle is comfortably visible on some screen → use it unchanged.
-       This is the ordinary case and must stay cheap.
+    2. The rectangle is comfortably visible on some screen and no larger
+       than the desktop (the bounding box of all screens) → use it
+       unchanged.  This is the ordinary case and must stay cheap.
     3. Otherwise the display setup has changed: shrink the window to fit the
        nearest screen if it is now too big, then slide it inside that screen's
        bounds.  The window keeps its size where possible and always lands
@@ -167,7 +168,8 @@ def resolve_geometry(saved: Optional[Rect],
 
     try:
         x, y, w, h = (int(v) for v in saved)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: int(inf) from a corrupt entry (review 37).
         return None
 
     if w < MIN_WINDOW_PX[0] or h < MIN_WINDOW_PX[1]:
@@ -176,9 +178,17 @@ def resolve_geometry(saved: Optional[Rect],
 
     rect: Rect = (x, y, w, h)
 
-    # 2 — still fits where it was.
+    # 2 — still fits where it was. A rectangle larger than the whole desktop
+    # (all screens together) is visible but cannot be used — its edges and
+    # resize handles are off-screen — so it is shrunk by rule 3 (review 37).
+    # Spanning two screens stays allowed.
+    left = min(s[0] for s in screens)
+    top = min(s[1] for s in screens)
+    desktop_w = max(s[0] + s[2] for s in screens) - left
+    desktop_h = max(s[1] + s[3] for s in screens) - top
+    fits_desktop = w <= desktop_w and h <= desktop_h
     for screen in screens:
-        if _is_comfortably_visible(rect, screen):
+        if fits_desktop and _is_comfortably_visible(rect, screen):
             return rect
 
     # 3 — relocate onto the nearest screen, shrinking only if we must.

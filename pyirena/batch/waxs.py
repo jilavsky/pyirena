@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-from pyirena.batch._common import _load_config, _load_data, _result_file
+from pyirena.batch._common import _load_config, _load_data, _result_file, batch_failure
 
 
 def fit_waxs_peaks_from_config(
@@ -28,7 +28,7 @@ def fit_waxs_peaks_from_config(
     save_to_nexus: bool = True,
     with_uncertainty: bool = False,
     n_mc_runs: int = 10,
-) -> Optional[Dict]:
+) -> Dict:
     """Fit WAXS diffraction peaks using parameters from a pyIrena config file.
 
     Reads the ``'waxs_peakfit'`` section from a JSON config file and calls
@@ -83,7 +83,7 @@ def fit_waxs_peaks_from_config(
     if config is None:
         msg = f"Cannot load config: {config_file}"
         log.info(f"[pyirena.batch.fit_waxs_peaks_from_config] {msg}")
-        return {'success': False, 'message': msg}
+        return batch_failure(msg, 'config')
 
     # The one envelope reader (AGENTS.md invariant 6): every wrapper pyIrena
     # writes, and the envelope's fit_q_range, as analyze() reads them.
@@ -94,7 +94,7 @@ def fit_waxs_peaks_from_config(
     except ConfigError as exc:
         msg = f"'{config_file.name}': {exc}"
         log.info(f"[pyirena.batch.fit_waxs_peaks_from_config] {msg}")
-        return {'success': False, 'message': msg}
+        return batch_failure(msg, 'config')
 
     q_min = setup.fit_q_min
     q_max = setup.fit_q_max
@@ -108,9 +108,6 @@ def fit_waxs_peaks_from_config(
         verbose=True,
         setup_state=wp_cfg,
     )
-
-    if result is None:
-        return {'success': False, 'message': 'Data load or fit failure (fit_waxs_peaks returned None)'}
 
     if not result.get('success'):
         result.setdefault('message', result.get('error', 'fit failed'))
@@ -141,7 +138,7 @@ def fit_waxs_peaks(
     save_to_nexus: bool = True,
     verbose: bool = True,
     setup_state: Optional[Dict] = None,
-) -> Optional[Dict]:
+) -> Dict:
     """Fit WAXS diffraction peaks to one data file and (optionally) save.
 
     Parameters
@@ -166,8 +163,8 @@ def fit_waxs_peaks(
 
     Returns
     -------
-    dict or None
-        Result dict from ``WAXSPeakFitModel.fit()``, or None on failure.
+    dict
+        Result dict from ``WAXSPeakFitModel.fit()``. Never None: a failure that leaves no result (unreadable config or data, an exception) returns ``{'success': False, 'message', 'stage', 'output_file': None}`` (``batch._common.batch_failure``; None before 1.5.0).
     """
     _ensure_console()
     from pyirena.core.waxs_peakfit import (
@@ -185,11 +182,11 @@ def fit_waxs_peaks(
     except Exception as exc:
         if verbose:
             log.error(f"  [fit_waxs_peaks] Load error: {exc}")
-        return None
+        return batch_failure(f"Could not load {data_file.name}: {exc}", 'load')
     if data is None:
         if verbose:
             log.error(f"  [fit_waxs_peaks] Could not load data from {data_file.name}")
-        return None
+        return batch_failure(f"Could not load data from {data_file.name}.", 'load')
 
     q   = np.asarray(data['Q'],        float)
     I   = np.asarray(data['Intensity'], float)
@@ -212,11 +209,11 @@ def fit_waxs_peaks(
     except Exception as exc:
         if verbose:
             log.error(f"  [fit_waxs_peaks] Fit error: {exc}")
-        return None
+        return batch_failure(f"Fit failed for {data_file.name}: {exc}", 'fit')
     if len(run.data.q) < 5:
         if verbose:
             log.info("  [fit_waxs_peaks] Too few data points in Q range.")
-        return None
+        return batch_failure(f"Too few data points in the Q range ({len(run.data.q)}, need at least 5).", 'fit')
     if verbose:
         for note in run.notes:
             log.info(f"  [fit_waxs_peaks] {note}")

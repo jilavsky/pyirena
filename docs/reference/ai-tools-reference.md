@@ -120,6 +120,18 @@ one dispatcher category each:
   chain that ties them together). See
   [Carbon model control tools](#control-tools-reference--carbon-model-dispatcher-category-carbon).
 
+**Shared tools — category `"shared"` (1.5.0).** One verb per action,
+whichever model the session holds: `select_model(model_name=…, options=…)`,
+`run_fit(options=…)`, `save_fit`, `get_fit_image`, `get_chi_squared`,
+`get_residuals`, `get_fit_quality` and `export_fit_report`. They dispatch to
+the tool's own function (`run_sizes_fit`, `save_modeling_fit`, …; `options`
+are that function's arguments), and χ², residuals and the fit-quality metrics
+are computed the same way for every model, over the fitted Q range. Before
+1.5.0 these names worked on Unified Fit only. Unified Fit's own tools now
+carry `unified` in their names (`run_unified_fit`, `set_unified_parameter`,
+`fix_all_unified_except`, …); the old names (`set_parameter_value`,
+`fix_all_except`, `get_model_parameters`, …) still work but are not listed.
+
 Two more categories work across the six tools: **`"results"`** —
 `analyze` fits a curve with a saved configuration in one call, and
 `export_results` returns any finished fit as one JSON document (see
@@ -350,7 +362,7 @@ when the user asks "tell me everything about sample_X".
 
 **Every** pyirena tool that produces a picture behaves the same way — the
 two plotting tools below and every `pyirena_call(name="get_*_image", ...)`
-call (`get_fit_image`, `get_residuals_image`, `get_background_preview_image`,
+call (`get_fit_image`, `get_unified_residuals_image`, `get_background_preview_image`,
 `get_sizes_fit_image`, `get_simple_fit_image`,
 `get_simple_linearization_image`, `get_modeling_fit_image`,
 `get_waxs_fit_image`). Each returns a **two-item content list**, not a
@@ -648,21 +660,21 @@ detect_features(session_id)       → segments, knees, recommended_nlevels
 # → use segments for initial P estimate per level
 
 select_model(session_id, nlevels=N)   # N from detect_features
-get_model_description(session_id) → read before fitting
+get_unified_model_description(session_id) → read before fitting
 get_data_q_range(session_id)      → know your Q range
 set_fit_q_range(session_id, q_min=…, q_max=…)  # if needed
 
 # Optional: get local starting values from the detected regions
 fit_local_guinier(session_id, q_min=knee.q_min, q_max=knee.q_max)
 fit_local_power_law(session_id, q_min=seg.q_min, q_max=seg.q_max)
-set_parameter_value(session_id, "Rg_1", rg_from_local)
-set_parameter_value(session_id, "P_1", p_from_local)
+set_unified_parameter(session_id, "Rg_1", rg_from_local)
+set_unified_parameter(session_id, "P_1", p_from_local)
 
-fix_all_except(session_id, ["Rg_1","G_1","background"])
+fix_all_unified_except(session_id, ["Rg_1","G_1","background"])
 run_fit(session_id)               → chi_squared, params
 get_fit_image(session_id)         → inspect visually
 # if chi_squared > ~5, free more params or add a level, run again
-free_parameter(session_id, "P_1")
+free_unified_parameter(session_id, "P_1")
 run_fit(session_id)               → improved chi_squared
 save_fit(session_id)              → write back to HDF5
 export_fit_report(session_id)     → markdown summary
@@ -695,8 +707,8 @@ file untouched.
 |------|---------|
 | `list_available_models()` | `["unified_fit", "sizes"]` (+ per-model `details`) |
 | `select_model(session_id, model_name="unified_fit", nlevels=1)` | full parameter table |
-| `get_model_parameters(session_id)` | current parameter table |
-| `get_model_description(session_id)` | physical meaning of each param + tips |
+| `get_unified_parameters(session_id)` | current parameter table |
+| `get_unified_model_description(session_id)` | physical meaning of each param + tips |
 
 ### Parameter control
 
@@ -706,12 +718,12 @@ model-wide params (`background`).
 
 | Tool | Effect |
 |------|--------|
-| `set_parameter_value(session_id, param_name, value)` | set starting value |
-| `set_parameter_bounds(session_id, param_name, lo, hi)` | constrain range |
-| `fix_parameter(session_id, param_name)` | hold fixed |
-| `free_parameter(session_id, param_name)` | release for fitting |
-| `fix_all_except(session_id, free_list=["Rg_1", "G_1", …])` | staged fitting setup |
-| `reset_parameters_to_defaults(session_id)` | factory defaults |
+| `set_unified_parameter(session_id, param_name, value)` | set starting value |
+| `set_unified_parameter_bounds(session_id, param_name, lo, hi)` | constrain range |
+| `fix_unified_parameter(session_id, param_name)` | hold fixed |
+| `free_unified_parameter(session_id, param_name)` | release for fitting |
+| `fix_all_unified_except(session_id, free_list=["Rg_1", "G_1", …])` | staged fitting setup |
+| `reset_unified_parameters(session_id)` | factory defaults |
 | `get_level_options(session_id, level=None)` | per-level flags: `correlations`, `mass_fractal`, `link_B`, `link_RGCO` |
 | `set_level_option(session_id, level, option, enabled)` | toggle one of those flags |
 
@@ -722,9 +734,9 @@ automatically, `link_B` estimates B from the Porod invariant, and
 stored on the level and saved).
 
 **Staged fitting strategy** (recommended):
-1. `fix_all_except(["background"])` → fit background first
-2. `fix_all_except(["Rg_1","G_1","background"])` → add Rg and G
-3. If χ²ᵣ > 5, `free_parameter("P_1")` → add power-law slope
+1. `fix_all_unified_except(["background"])` → fit background first
+2. `fix_all_unified_except(["Rg_1","G_1","background"])` → add Rg and G
+3. If χ²ᵣ > 5, `free_unified_parameter("P_1")` → add power-law slope
 4. If residuals show structure at low-Q, add a level
 
 ### Level management (Unified Fit)
@@ -816,11 +828,11 @@ gets shallower going high-Q to low-Q, the physical Guinier-knee signature.
    Unified Fit level; `"background"` segments are not levels.
 
 2. **Starting P?** Each segment has a `P` field (positive Porod exponent,
-   I ∝ Q⁻ᴾ).  Use it directly as the starting value for `set_parameter_value`.
+   I ∝ Q⁻ᴾ).  Use it directly as the starting value for `set_unified_parameter`.
 
 3. **Starting Rg and G?** Call `fit_local_guinier` with the Q window from
    `recommended_guinier_windows[i]`; apply the returned Rg and G with
-   `set_parameter_value`.
+   `set_unified_parameter`.
 
 4. **Background starting value?** If `background_q_min` is non-null, read
    `intensity_mid` of the background segment and use it as the background
@@ -854,7 +866,7 @@ a limit, the limits are recentred on the fitted value and the fit rerun (up
 to 4 walks), so an optimum far outside the current limits window — e.g. a B
 that must change by orders of magnitude after a change in P — is reached in
 one call. Pass `walk_limits=False` to treat bounds from
-`set_parameter_bounds` as hard constraints. `no_limits=True` (the GUI's
+`set_unified_parameter_bounds` as hard constraints. `no_limits=True` (the GUI's
 *No limits?* box) fits with the model's own wide default bounds instead of
 yours, and implies `walk_limits=False`; your bounds are untouched and come
 back afterwards — use it to see where a parameter stuck at a limit actually
@@ -862,7 +874,8 @@ wants to go. `random_seed` makes a fit reproducible from an audit trail.
 `n_mc_runs > 0` adds Monte-Carlo uncertainties after the fit — the GUI's
 *Analyze Results*: the fitted model (links, limits, slit smearing) is refitted
 `n_mc_runs` times to data perturbed by the measured σ, seeded by
-`random_seed`. It needs measured uncertainties and multiplies the call time,
+`random_seed`. Data without uncertainties are perturbed with the σ estimated
+from the data (since 1.5.0). It multiplies the call time,
 so it is off by default (see **Parameter uncertainties** below).
 Returns:
 - `success` (bool)
@@ -907,7 +920,7 @@ parameter values — this is intentional and useful.
 | `get_residuals(session_id)` | `residuals` (normalised), `rescaled_residual`, `frac_misfit_percent`, `summary` (rms / max_abs / mean / `robust_scale_s`) |
 | `get_fit_quality(session_id, n_bands=4)` | full robust diagnostics (scalars + per-point arrays + per-band) |
 | `get_fit_image(session_id, width=1024, height=768)` | inline PNG (data + model + residuals subplot) |
-| `get_residuals_image(session_id)` | same image; requires completed fit |
+| `get_unified_residuals_image(session_id)` | same image; requires completed fit |
 | `check_level_feasibility(session_id, level=None)` | after `run_fit`: whether each level's Guinier and power-law regions join smoothly at the Hammouda rollover — catches B/P/G/Rg combinations that converged mathematically but mean nothing physically |
 | `get_parameter_uncertainties(session_id, include_arrays=False)` | any tool — see **Parameter uncertainties** below |
 
@@ -1050,7 +1063,7 @@ save_sizes_fit(session_id)                → write back to HDF5
 | `set_size_grid(session_id, r_min, r_max, n_bins, log_spacing)` | radius grid [Å]. Heuristic: `r ≈ π/Q` over the inversion Q-range. |
 | `set_shape(session_id, shape, contrast, aspect_ratio)` | `shape` ∈ `sphere`/`spheroid`; `contrast` = (Δρ)² in 10²⁰ cm⁻⁴ (use 1.0 if unknown); `aspect_ratio` for spheroid only |
 | `set_method(session_id, method, …)` | switch method and/or tune it. Only params for the chosen method are applied: `maxent_sky_background`, `maxent_max_iter`; `regularization_evalue`, `regularization_min_ratio`; `tnnls_approach_param`, `tnnls_max_iter`; `montecarlo_n_repetitions`, `montecarlo_convergence`, `montecarlo_max_iter`. |
-| `set_error_handling(session_id, error_scale, fractional_error, fractional_error_value)` | either scale file σ (`error_scale`, 1.0 = unchanged) **or** ignore file σ and use σ = `|I|·fractional_error_value` (`fractional_error=true`, e.g. 0.03 = 3%) |
+| `set_error_handling(session_id, error_scale, fractional_error, fractional_error_value, uncertainty_mode)` | `uncertainty_mode`: `"data"` (file σ × `error_scale`; estimated when there is none), `"estimate"` (ignore file σ, estimate it from the point-to-point scatter, × `error_scale`) or `"fraction"` (σ = `|I|·fractional_error_value`, e.g. 0.03 = 3%). `fractional_error=true` is the older form of `"fraction"` |
 
 **Choosing a method:** MaxEnt is the recommended default (smoothest
 distribution consistent with the data). Regularization is a good
@@ -1594,7 +1607,7 @@ No session, no file, no first-principles derivation — one call.
    → recommended_nlevels=2, so use nlevels=2 below.
 
 3. select_model("a1b2c3d4", nlevels=2)
-4. get_model_description("a1b2c3d4")
+4. get_unified_model_description("a1b2c3d4")
    → read fitting tips
 
 5. # segments[0] = Level 1 (high Q, small structure)
@@ -1604,16 +1617,16 @@ No session, no file, no first-principles derivation — one call.
    → Rg=28, G=1e3
    local_L2 = fit_local_guinier("a1b2c3d4", q_min=0.001, q_max=0.008)
    → Rg=320, G=5e5
-   set_parameter_value("a1b2c3d4", "Rg_1", 28)
-   set_parameter_value("a1b2c3d4",  "G_1", 1e3)
-   set_parameter_value("a1b2c3d4", "Rg_2", 320)
-   set_parameter_value("a1b2c3d4",  "G_2", 5e5)
+   set_unified_parameter("a1b2c3d4", "Rg_1", 28)
+   set_unified_parameter("a1b2c3d4",  "G_1", 1e3)
+   set_unified_parameter("a1b2c3d4", "Rg_2", 320)
+   set_unified_parameter("a1b2c3d4",  "G_2", 5e5)
 
-6. fix_all_except("a1b2c3d4", ["Rg_1","G_1","Rg_2","G_2","background"])
+6. fix_all_unified_except("a1b2c3d4", ["Rg_1","G_1","Rg_2","G_2","background"])
 7. run_fit("a1b2c3d4")
    → reduced_chi_squared=3.8 (reasonable; Rg and G now near-optimal)
-8. free_parameter("a1b2c3d4", "P_1")
-   free_parameter("a1b2c3d4", "P_2")
+8. free_unified_parameter("a1b2c3d4", "P_1")
+   free_unified_parameter("a1b2c3d4", "P_2")
    run_fit("a1b2c3d4")
    → reduced_chi_squared=9.1, but quality.robust_scale_s=3.0
    → σ are ~3× underestimated; realistic_reduced_chi2_floor≈9 — this IS converged,

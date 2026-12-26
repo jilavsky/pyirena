@@ -76,7 +76,9 @@ from pyirena.gui._qt import (
 from pyirena.gui.data_loading import DataFileLoaderRow
 from pyirena.gui.sas_plot import (
     add_plot_annotation,
+    log_cursor_q,
     make_sas_plot,
+    place_log_cursor,
     plot_iq_data,
     set_robust_y_range,
 )
@@ -311,14 +313,14 @@ class SaxsMorphGraphWindow(QWidget):
     def get_q_range(self) -> tuple[float, float]:
         if self._cursor_left is None:
             return (0.001, 1.0)
-        lo = 10 ** self._cursor_left.getPos()[0]
-        hi = 10 ** self._cursor_right.getPos()[0]
+        lo = log_cursor_q(self._cursor_left)
+        hi = log_cursor_q(self._cursor_right)
         return (min(lo, hi), max(lo, hi))
 
     def set_q_range(self, q_min: float, q_max: float):
         if self._cursor_left is not None and q_min > 0 and q_max > 0:
-            self._cursor_left.setPos(np.log10(q_min))
-            self._cursor_right.setPos(np.log10(q_max))
+            place_log_cursor(self._cursor_left, q_min)
+            place_log_cursor(self._cursor_right, q_max)
 
     # ── Data plotting ────────────────────────────────────────────────────
 
@@ -1189,11 +1191,11 @@ class SaxsMorphPanel(QWidget):
                  is_nxcansas: bool = True):
         q = np.asarray(q, dtype=float)
         I = np.asarray(I, dtype=float)
-        # No uncertainties, or σ <= 0: σ = |I| × the Data Selector's
-        # "Generated uncertainty fraction" (was a fixed 5 %).
+        # No uncertainties: estimated from the data (1.5.0); σ <= 0 points:
+        # |I| × the Data Selector's fallback fraction.
         from pyirena.core.saxs_morph import repair_sigma
         from pyirena.state.state_manager import text_import_settings
-        dI = repair_sigma(I, dI, text_import_settings(self._state)['error_fraction'])
+        dI = repair_sigma(I, dI, text_import_settings(self._state)['error_fraction'], q=q)
 
         self._file_path = Path(filepath) if filepath else None
         self._data_q = q
@@ -1217,6 +1219,7 @@ class SaxsMorphPanel(QWidget):
 
         q_min, q_max = float(q_pos.min()), float(q_pos.max())
         self.graph.add_cursors(np.log10(q_min), np.log10(q_max))
+        self.graph.set_q_range(q_min, q_max)   # exact data ends (review 37)
 
         # Restore the Q range — from a setup just applied (Load Setup), else
         # the saved session — each bound clamped to this file's data by the
@@ -1742,21 +1745,17 @@ class SaxsMorphPanel(QWidget):
         on a freed NSView, and segfaults the entire Python process
         (especially on macOS with PySide6 6.10.x).
 
-        We also kill any active worker threads here so they cannot fire
-        signals on widgets that are about to be deleted.
+        A running *Calculate 3D* cannot be interrupted (one large numpy step),
+        and this panel deletes itself on close, which would destroy the
+        running QThread and abort the process. The worker is detached instead:
+        it finishes in the background and its result is discarded (review 37).
         """
-        # Stop background workers first
-        for attr in ('_fit_worker', '_mc_worker', '_calc_worker'):
-            w = getattr(self, attr, None)
-            if w is not None:
-                try:
-                    if hasattr(w, 'cancel'):
-                        w.cancel()
-                    if w.isRunning():
-                        w.requestInterruption()
-                        w.wait(2000)   # up to 2 s
-                except Exception:
-                    log.debug("suppressed exception", exc_info=True)
+        from pyirena.gui.fit_worker import detach_thread
+        try:
+            detach_thread(self._calc_worker)
+        except Exception:
+            log.debug("suppressed exception", exc_info=True)
+        self._calc_worker = None
         # Then tear down the 3D viewer (PyVista + VTK)
         try:
             graph = getattr(self, 'graph', None)

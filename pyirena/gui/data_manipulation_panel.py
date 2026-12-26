@@ -1121,7 +1121,12 @@ class DataManipulationPanel(QWidget):
 
     def _load_file(self, filepath: str) -> Optional[dict]:
         """Load a SAS data file. Returns dict with Q, Intensity, Error, dQ, etc."""
-        from pyirena.io.hdf5 import readGenericNXcanSAS, readSimpleHDF5, readTextFile
+        from pyirena.io.hdf5 import (
+            complete_uncertainty,
+            readGenericNXcanSAS,
+            readSimpleHDF5,
+            readTextFile,
+        )
         from pyirena.io.text_import import clean_sas_arrays
         from pyirena.state.state_manager import text_import_settings
         fp = Path(filepath)
@@ -1144,7 +1149,7 @@ class DataManipulationPanel(QWidget):
                     data['dQ'] = dQ
                 data['is_nxcansas'] = False
             elif file_type == "HDF5 Generic":
-                data = readSimpleHDF5(str(fp.parent), fp.name)
+                data = complete_uncertainty(readSimpleHDF5(str(fp.parent), fp.name), fp.name)
                 data['is_nxcansas'] = False
             else:  # HDF5 Nexus
                 data = readGenericNXcanSAS(str(fp.parent), fp.name)
@@ -1159,18 +1164,43 @@ class DataManipulationPanel(QWidget):
             QMessageBox.warning(self, "Load Error", f"Could not read {fp.name}:\n{exc}")
             return None
 
+    def _load_key(self, filepath: str) -> tuple:
+        """What a cached read depends on besides the path.
+
+        The file type chosen in the browser, the file on disk (modification
+        time and size) and the text-import options. The cache used to be keyed
+        on the path alone, so a file was never read again once loaded, not
+        after Refresh, a change of file type or the file being rewritten
+        (review 37).
+        """
+        from pyirena.state.state_manager import text_import_settings
+        try:
+            st = os.stat(filepath)
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        try:
+            text_opts = tuple(sorted((k, repr(v)) for k, v in
+                                     text_import_settings(self._sm).items()))
+        except Exception:
+            text_opts = ()
+        return (self._fb.get_file_type(), stamp, text_opts)
+
     def _get_or_load(self, filename: str) -> Optional[dict]:
-        """Get cached data or load from disk."""
+        """Get cached data, or load from disk when the file or the read settings changed."""
         folder = self._fb.current_folder
         if not folder:
             return None
         filepath = os.path.join(folder, filename)
-        if filepath not in self._loaded:
+        key = self._load_key(filepath)
+        cached = self._loaded.get(filepath)
+        if cached is None or cached[0] != key:
             data = self._load_file(filepath)
             if data is None:
                 return None
-            self._loaded[filepath] = data
-        return self._loaded[filepath]
+            cached = (key, data)
+            self._loaded[filepath] = cached
+        return cached[1]
 
     # ================================================================== #
     #  Auto-recalculate                                                    #
@@ -1897,17 +1927,15 @@ class DataManipulationPanel(QWidget):
     def _error_or_generated(self, data: dict):
         """The dataset's uncertainty, or I × the generated-uncertainty fraction.
 
-        Data without uncertainties get the Data Selector's "Generated
-        uncertainty fraction" (Configure → Text File Options) — the σ the
-        user chose for such data, used by every other tool (issue #38). This
-        panel used a fixed 5 % of I here.
+        Data without uncertainties get them estimated from the data (1.5.0;
+        readers normally do this already), else the Data Selector's
+        "Generated uncertainty fraction" (issue #38).
         """
         err = data.get('Error')
         if err is not None:
             return err
-        from pyirena.state.state_manager import text_import_settings
-        frac = text_import_settings(self._sm)['error_fraction']
-        return np.abs(np.asarray(data['Intensity'], dtype=float)) * frac
+        from pyirena.state.state_manager import generated_noise_sigma
+        return generated_noise_sigma(data['Intensity'], None, self._sm, q=data.get('Q'))
 
     def _show_preview(self, data: dict, result: ManipResult, source: str) -> None:
         """Show input data + result on the plot."""

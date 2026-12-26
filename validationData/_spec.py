@@ -83,7 +83,7 @@ def sizes_sphere_lognormal():
         derived=[
             P("R_mode", mom["mode"], "A", "median*exp(-sigma^2)"),
             P("R_mean_vol", mom["mean_volume_weighted"], "A", "median*exp(sigma^2/2)"),
-            P("R_rms", mom["rms_radius"], "A", "reported by pyIrena as 'Rg'"),
+            P("R_rms", mom["rms_radius"], "A", "Irena's 'Rg'; pyIrena r_rms_volume"),
         ],
     )
     return q, I, meta

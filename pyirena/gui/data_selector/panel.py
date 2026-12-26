@@ -48,6 +48,7 @@ from pyirena.gui._qt import (
     QVBoxLayout,
     QWidget,
 )
+from pyirena.gui.data_loading import correlated_noise_prompt, sibling_rebuild_prompt
 from pyirena.gui.data_loading import (
     load_data_file as _load_data_file_fn,
 )
@@ -57,7 +58,6 @@ from pyirena.gui.data_loading import (
 from pyirena.gui.data_loading import (
     read_nxcansas_with_picker as _read_nxcansas_with_picker_fn,
 )
-from pyirena.gui.data_loading import sibling_rebuild_prompt
 from pyirena.gui.data_selector.config_dialogs import ConfigManagerDialog, DataSelectorConfigDialog
 from pyirena.gui.data_selector.igor_import import _IgorImportDialog
 from pyirena.gui.data_selector.plot_utils import _gen_colors, _legend_indices
@@ -1375,7 +1375,8 @@ class DataSelectorPanel(QWidget):
                     if ext.lower() in ['.txt', '.dat', '.csv']:
                         h5_path = ensure_nxcansas_sibling(
                             Path(file_path), error_fraction=error_fraction, q_unit=q_unit,
-                            confirm_rebuild=sibling_rebuild_prompt(self))
+                            confirm_rebuild=sibling_rebuild_prompt(self),
+                            on_correlated_noise=correlated_noise_prompt(self, self.state_manager))
                         raw = readGenericNXcanSAS(str(h5_path.parent), h5_path.name)
                     else:
                         raw = readGenericNXcanSAS(dir_path, filename)
@@ -2043,7 +2044,8 @@ class DataSelectorPanel(QWidget):
             if fp.suffix.lower() in ('.txt', '.dat', '.csv'):
                 try:
                     fp = ensure_nxcansas_sibling(fp, error_fraction=err_frac, q_unit=q_unit,
-                                                 confirm_rebuild=sibling_rebuild_prompt(self))
+                                                 confirm_rebuild=sibling_rebuild_prompt(self),
+                                                 on_correlated_noise=correlated_noise_prompt(self, self.state_manager))
                 except Exception as exc:
                     errors.append((fp.name, f'conversion failed: {exc}'))
                     continue
@@ -2592,10 +2594,12 @@ class DataSelectorPanel(QWidget):
             self.status_label.setText("Import failed.")
             return
 
-        if result is None:
+        if not result.get('success', False):
+            # Batch functions return a failure dict, never None (1.5.0).
             QMessageBox.warning(
-                self, "Import returned no result",
-                f"No data was extracted from {pxp_path.name}.",
+                self, "Import failed",
+                f"No data was extracted from {pxp_path.name}:\n"
+                f"{result.get('message', 'unknown error')}",
             )
             return
 

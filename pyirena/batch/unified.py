@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-from pyirena.batch._common import _load_config, _load_data
+from pyirena.batch._common import _load_config, _load_data, batch_failure
 
 # The config-to-model translation moved to pyirena/core/tool_config.py when a
 # third caller appeared (api.control.analyze, and the ZMQ service behind it).
@@ -124,11 +124,11 @@ def _save_to_nexus(data: Dict, model: UnifiedFitModel,
         intensity_model_ideal = model.calculate_intensity(data['Q'])
     else:
         intensity_model = model.calculate_intensity(data['Q'])
-    # Same weighting as the fit (σ ≤ 0 repaired; unscaled without errors).
+    # Same weighting as the fit (σ ≤ 0 repaired; estimated without errors).
     from pyirena.core.fit_data import fit_residuals
     from pyirena.state.state_manager import text_import_settings
     residuals = fit_residuals(data['Intensity'], intensity_model, data.get('Error'),
-                              text_import_settings()["error_fraction"])
+                              text_import_settings()["error_fraction"], q=data['Q'])
 
     # Create base NXcanSAS file first if needed
     if not is_nxcansas and not output_path.exists():
@@ -171,7 +171,7 @@ def fit_unified(
     save_to_nexus: bool = True,
     with_uncertainty: bool = False,
     n_mc_runs: int = 10,
-) -> Optional[Dict]:
+) -> Dict:
     """Fit Unified Fit model to a data file using parameters from a pyIrena config file.
 
     Parameters
@@ -196,7 +196,7 @@ def fit_unified(
 
     Returns
     -------
-    dict or None
+    dict
         On success, a dictionary with::
 
             ``'success'``        bool — True if the fit finished with finite
@@ -213,7 +213,7 @@ def fit_unified(
             ``'config_file'``    Path
             ``'message'``        str — human-readable summary.
 
-        Returns None if loading, configuration, or fitting fails fatally.
+        Never None: a failure that leaves no result (unreadable config or data, an exception) returns ``{'success': False, 'message', 'stage', 'output_file': None}`` (``batch._common.batch_failure``; None before 1.5.0).
         A failed fit (optimizer did not converge) still returns a dict with
         ``'success': False`` so the caller can inspect the partial result;
         nothing is written to the file then, so a previously stored result
@@ -243,14 +243,14 @@ def fit_unified(
     try:
         config = _load_config(config_file)
         if config is None:
-            return None
+            return batch_failure(f"Could not read the config file {config_file!r}.", 'config')
         _, unified_state, _ = unwrap_config(config, 'unified_fit', allow_bare=False)
     except ConfigError as exc:
         log.info(f"[pyirena.batch] Config file '{config_file}': {exc}")
-        return None
-    except Exception:
+        return batch_failure(f"Config file {config_file!r}: {exc}", 'config')
+    except Exception as exc:
         log.error(f"[pyirena.batch] Unexpected error reading config:\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Unexpected error reading the config: {exc}", 'config')
 
     # --- Load data ---
     # "load_slit_smeared": true loads the file's slit-smeared (_SMR) dataset;
@@ -259,10 +259,10 @@ def fit_unified(
     try:
         data = _load_data(data_file, load_slit_smeared=load_slit_smeared)
         if data is None:
-            return None
-    except Exception:
+            return batch_failure(f"Could not load the data file {data_file!r}.", 'load')
+    except Exception as exc:
         log.error(f"[pyirena.batch] Unexpected error loading data:\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Unexpected error loading the data: {exc}", 'load')
 
     # --- Build model + run settings (shared with analyze) ---
     try:
@@ -276,9 +276,9 @@ def fit_unified(
             log.warning(f"[pyirena.batch] {note}")
         if model.use_slit_smearing:
             log.info(f"[pyirena.batch] Slit smearing enabled (SL={model.slit_length:.4g} 1/A).")
-    except Exception:
+    except Exception as exc:
         log.error(f"[pyirena.batch] Error building model from config:\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Could not build the model from the config: {exc}", 'config')
 
     Q = data['Q']
     Intensity = data['Intensity']
@@ -303,9 +303,9 @@ def fit_unified(
         q_fit = run.data.q
         for note in run.notes:
             log.info(f"[pyirena.batch] {note}")
-    except Exception:
+    except Exception as exc:
         log.error(f"[pyirena.batch] Fitting failed for '{data_file}':\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Fit failed for {str(data_file)!r}: {exc}", 'fit')
 
     uncertainties = None
     if run.mc is not None:
@@ -321,7 +321,7 @@ def fit_unified(
         # Smeared model matches the (smeared) data when smearing is on.
         intensity_model = model.calculate_intensity_smeared(Q)
         from pyirena.core.fit_data import fit_residuals
-        residuals = fit_residuals(Intensity, intensity_model, Error, fraction)
+        residuals = fit_residuals(Intensity, intensity_model, Error, fraction, q=Q)
 
         level_summaries = []
         for i, lv in enumerate(fit_result.get('levels', model.levels)):
@@ -366,9 +366,9 @@ def fit_unified(
                 f"success={success}"
             ),
         }
-    except Exception:
+    except Exception as exc:
         log.error(f"[pyirena.batch] Error building result structure:\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Could not assemble the result: {exc}", 'result')
 
     # --- Save to NXcanSAS ---
     # Only an accepted fit is written: a failed one would replace the file's

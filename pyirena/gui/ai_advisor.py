@@ -184,7 +184,22 @@ def _get_api_key(provider: str) -> str:
             return key
     except Exception:
         log.debug("suppressed exception", exc_info=True)
-    # env-var fallback
+    return _env_api_key(provider)
+
+
+def _get_stored_api_key(provider: str) -> str:
+    """The key stored in the OS keyring for *provider* ("" when none)."""
+    try:
+        import keyring
+        return keyring.get_password(
+            _KEYRING_SERVICE, _KEYRING_KEYS.get(provider, provider)) or ""
+    except Exception:
+        log.debug("suppressed exception", exc_info=True)
+        return ""
+
+
+def _env_api_key(provider: str) -> str:
+    """The key from the environment for *provider* ("" when none)."""
     if provider == "anthropic":
         return os.environ.get("ANTHROPIC_API_KEY", "")
     if provider == "openai":
@@ -199,6 +214,16 @@ def _set_api_key(provider: str, key: str) -> None:
         keyring.set_password(_KEYRING_SERVICE, _KEYRING_KEYS.get(provider, provider), key)
     except Exception:
         log.debug("suppressed exception", exc_info=True)  # silently fall back to env var usage
+
+
+def _clear_api_key(provider: str) -> None:
+    """Remove the stored key for *provider*; the environment variable then applies."""
+    try:
+        import keyring
+        keyring.delete_password(_KEYRING_SERVICE, _KEYRING_KEYS.get(provider, provider))
+    except Exception:
+        # Nothing stored, or no keyring backend: nothing to clear.
+        log.debug("suppressed exception", exc_info=True)
 
 
 # ---------------------------------------------------------------------------
@@ -289,15 +314,27 @@ def _build_system_prompt(tool_key: str, user_instructions: str,
 
 def _format_param_table(levels: list[dict], background: float,
                          num_levels: int, chi_sq: Optional[float],
-                         file_path: Optional[str]) -> str:
+                         file_path: Optional[str],
+                         fit_background: bool = True,
+                         chi_sq_stale: bool = False) -> str:
+    """The parameter text sent with the graph.
+
+    *fit_background* is the panel's "Fit Bckg?" box (the prompt used to say
+    "Fixed: No" always). *chi_sq_stale* says the parameters were edited after
+    the fit that gave *chi_sq*, so that χ² does not describe the curve shown
+    (review 37).
+    """
     lines = ["## Current Unified Fit State"]
     if file_path:
         lines.append(f"File: {Path(file_path).name}")
     lines.append(f"Levels: {num_levels}")
-    if chi_sq is not None:
-        lines.append(f"Reduced χ²: {chi_sq:.4f}")
-    else:
+    if chi_sq is None:
         lines.append("Reduced χ²: no fit run yet")
+    elif chi_sq_stale:
+        lines.append(f"Reduced χ² of the last fit: {chi_sq:.4f} — the parameters were "
+                     "edited since that fit, so it does not describe the values below")
+    else:
+        lines.append(f"Reduced χ²: {chi_sq:.4f}")
     lines.append("")
 
     for i, lv in enumerate(levels, 1):
@@ -333,7 +370,7 @@ def _format_param_table(levels: list[dict], background: float,
         lines.append("")
 
     lines.append("### Background")
-    lines.append(f"Value: {background:.4g}  |  Fixed: No")
+    lines.append(f"Value: {background:.4g}  |  Fixed: {'No' if fit_background else 'Yes'}")
     return "\n".join(lines)
 
 
@@ -530,9 +567,14 @@ class AiAdvisorResultPanel(QDialog):
         self._text_edit.setPlainText(msg)
 
     def closeEvent(self, event):
-        if self._thread and self._thread.isRunning():
-            self._thread.quit()
-            self._thread.wait(3000)
+        # A blocking HTTP request cannot be interrupted, and waiting for it
+        # froze the GUI for up to 3 s (review 37). The thread is let go: it
+        # finishes on its own and its answer is discarded.
+        if self._thread is not None:
+            from pyirena.gui.fit_worker import detach_thread
+            detach_thread(self._thread)
+            self._thread = None
+            self._timer.stop()
         super().closeEvent(event)
 
 
@@ -598,6 +640,9 @@ class AiAdvisorConfigDialog(QDialog):
         self._key_edit = QLineEdit()
         self._key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self._key_edit.setPlaceholderText("Leave blank to use env var")
+        self._key_edit.setToolTip(
+            "Stored in the OS keyring. Clear the field and press OK to remove "
+            "the stored key; the environment variable is then used.")
         form.addRow("API key:", self._key_edit)
 
         prov_layout.addLayout(form)
@@ -671,7 +716,15 @@ class AiAdvisorConfigDialog(QDialog):
         c = self._cache[provider]
         self._model_edit.setText(c.get("model", ""))
         self._url_edit.setText(c.get("url", ""))
-        self._key_edit.setText(_get_api_key(provider))
+        # Only the stored key: showing the environment's key here copied it
+        # into the keyring on OK, and a stored key could not be removed.
+        self._key_edit.setText(_get_stored_api_key(provider))
+        env_var = {"anthropic": "ANTHROPIC_API_KEY",
+                   "openai": "OPENAI_API_KEY"}.get(provider)
+        if env_var and _env_api_key(provider):
+            self._key_edit.setPlaceholderText(f"Blank: using {env_var} from the environment")
+        else:
+            self._key_edit.setPlaceholderText("Leave blank to use env var")
         label, placeholder = self._URL_LABELS[provider]
         self._url_label.setText(label)
         self._url_edit.setPlaceholderText(placeholder)
@@ -717,6 +770,8 @@ class AiAdvisorConfigDialog(QDialog):
         api_key  = self._key_edit.text().strip()
         if api_key:
             _set_api_key(provider, api_key)
+        elif _get_stored_api_key(provider):
+            _clear_api_key(provider)
 
         self.state_manager.set("ai_advisor", "provider", provider)
         # Save all three provider caches
@@ -848,8 +903,18 @@ def launch_unified_fit_advisor(panel) -> None:
 
     # --- build prompts (includes skills file for this tool) ---
     system_prompt = _build_system_prompt("unified_fit", user_inst, proj_ctx)
+    fit_bg_box = getattr(panel, "fit_background_check", None)
+    fit_background = bool(fit_bg_box.isChecked()) if fit_bg_box is not None else True
+    chi_sq_stale = False
+    if chi_sq is not None and hasattr(panel, "_fit_edits_since_fit"):
+        try:
+            chi_sq_stale = bool(panel._fit_edits_since_fit())
+        except Exception:
+            log.debug("suppressed exception", exc_info=True)
     param_text    = _format_param_table(levels, background, num_levels,
-                                        chi_sq, file_path)
+                                        chi_sq, file_path,
+                                        fit_background=fit_background,
+                                        chi_sq_stale=chi_sq_stale)
 
     # --- launch ---
     thread = AiAdvisorThread(

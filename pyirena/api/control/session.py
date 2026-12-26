@@ -54,6 +54,7 @@ class Session:
     _fit_result: Optional[Any] = field(default=None, repr=False)
     _fit_signature: Optional[str] = field(default=None, repr=False)
     _uncertainty: Optional[dict] = field(default=None, repr=False)
+    _fit_data: Optional[Any] = field(default=None, repr=False)
 
     # Last fit output. A plain dict for most tools, but Modeling and the
     # Carbon model store their own result dataclass here, so anything
@@ -81,8 +82,23 @@ class Session:
     def last_fit_result(self, value: Optional[Any]) -> None:
         self._fit_result = value
         self._fit_signature = fit_signature(self) if value is not None else None
+        self._fit_data = None          # the run sets it after the result
         if value is None:
             self._uncertainty = None
+
+    # The prepared arrays the last fit ran on (core.fit_data.FitArrays: q,
+    # intensity, error after the shared point rule and the Q range), set by
+    # each run_*_fit right after last_fit_result. Read by the shared quality
+    # tools (api/control/common.py). Goes stale with the fit it belongs to.
+    @property
+    def last_fit_data(self) -> Optional[Any]:
+        if self.last_fit_result is None:
+            return None
+        return self._fit_data
+
+    @last_fit_data.setter
+    def last_fit_data(self, value: Optional[Any]) -> None:
+        self._fit_data = value
 
     @property
     def fit_is_stale(self) -> bool:

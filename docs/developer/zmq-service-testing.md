@@ -15,7 +15,7 @@ are on the server, Part 4 onwards needs both.
 
 ## Part 1 — Install on the server
 
-- [X] **1.1** Pick the Python. Anything ≥ 3.10; 3.12 or 3.13 preferred.
+- [X] **1.1** Pick the Python. Anything ≥ 3.11; 3.12 or 3.13 preferred.
       ```bash
       python3 --version
       ```

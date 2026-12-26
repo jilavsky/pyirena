@@ -30,6 +30,24 @@ is no need to write configuration code by hand.
 
 ## Quick start
 
+(on-failure)=
+**On failure.** Every batch function returns a dict, never `None` (since 1.5.0).
+When a file cannot be processed at all — unreadable config or data, an
+exception — the dict is `{'success': False, 'message': ..., 'stage': ...,
+'output_file': None}`: `message` says why, `stage` says where (`input`,
+`config`, `load`, `fit`, `save` or `result`). A fit that ran but did not
+converge also has `success=False`, with its partial results. So a loop over many
+files can log the reason and carry on:
+
+```python
+result = fit_unified(path, config)
+if not result['success']:
+    print(f"{path}: {result['message']} ({result.get('stage', 'fit')})")
+```
+
+`if result and result['success']:` still works; `if result is None:` no longer
+detects a failure.
+
 **Where results go.** Every fitting function writes into the file the data were
 read from: the HDF5 file itself, or for text input (`.dat`, `.txt`, `.csv`) the
 converted NXcanSAS sibling (`<name>.h5` or `<name>_NX.h5`). Each returns that
@@ -404,8 +422,9 @@ result = fit_unified(
    `UnifiedFitModel.calculate_uncertainty_mc`, the same code as the GUI's
    *Analyze Results*: the fitted model (links, limits, slit smearing) is
    refitted `n_mc_runs` times to data perturbed by the measured σ. Data
-   without measured uncertainties are perturbed with I × the Data Selector's
-   "Generated uncertainty fraction" (Configure → Text File Options).
+   without measured uncertainties get σ estimated from the data, for the fit
+   and the perturbations alike (since 1.5.0; see
+   [Data without uncertainties](uncertainty-estimate.md)).
 6. **Saves results** *(if `save_to_nexus=True`)* — writes to NXcanSAS HDF5:
    - NXcanSAS input → results appended to the same file
    - Text input → the converted `<stem>.h5` next to the text file (or the
@@ -424,9 +443,9 @@ result = fit_unified(
 
 ### Returns
 
-`dict` on success (see [Return structures](#return-structures)), or `None` if a
-fatal error occurs before fitting (file not found, invalid config, data unreadable).
-A failed fit (optimizer did not converge) still returns a dict with `success=False`.
+`dict` (see [Return structures](#return-structures)). A fatal error before fitting
+(file not found, invalid config, data unreadable) gives a dict with `success=False`, `message` (why), `stage` (`input`, `config`, `load`, `fit`, `save` or `result`) and `output_file=None` ([On failure](#on-failure); `None` before 1.5.0).
+A failed fit (optimizer did not converge) returns the full dict with `success=False`.
 
 ---
 
@@ -456,8 +475,9 @@ With `with_uncertainty=True` the per-bin σ of the distribution is computed by
 `SizesDistribution.calculate_uncertainty_mc` — the GUI's *Calc. Uncertainty
 (MC)*: the data are perturbed with the σ the fit weights by, so fractional
 error and error scaling are honoured (up to 1.2.1 batch used the raw file
-error). Without measured uncertainties (and fractional error off), σ = I ×
-the Data Selector's "Generated uncertainty fraction". `n_mc_runs=None` takes
+error). Without measured uncertainties, or with `uncertainty_mode:
+"estimate"`, σ is estimated from the data and the refits reuse that estimate
+(since 1.5.0). `n_mc_runs=None` takes
 the config's `unc_n_runs`. The file then also carries `distribution_std` and
 the σ of the scalars — `rg_std`, `volume_fraction_std`, `peak_r_std` (scalar
 datasets next to `rg`, so Collect Values and Tabulate Results pick them up) —
@@ -544,7 +564,7 @@ Use `from pyirena import MODEL_NAMES` for the full list at runtime.
 
 `dict` with keys `success`, `model`, `params`, `params_std`, `I_model`, `q`,
 `residuals`, `chi2`, `reduced_chi2`, `dof`, `derived`, `output_file`.  On failure: `success=False`
-and `error` message.  Returns `None` only if the data file cannot be loaded.
+and `error` message.  If the data file cannot be loaded: a dict with `success=False`, `message` (why), `stage` (`input`, `config`, `load`, `fit`, `save` or `result`) and `output_file=None` ([On failure](#on-failure); `None` before 1.5.0).
 
 ---
 
@@ -616,7 +636,7 @@ background, and (if `save_to_nexus=True`) writes results back to the HDF5 file.
 | `peaks` | list | Per-peak dicts: `shape`, `Q0`, `A`, `FWHM`, (`eta`) each with `value` and `std` |
 | `output_file` | Path or None | HDF5 file the result was written to; None when nothing was written |
 
-Returns `None` only on fatal pre-fit errors (file not found, data unreadable).
+Fatal pre-fit errors (file not found, data unreadable) give a dict with `success=False`, `message` (why), `stage` (`input`, `config`, `load`, `fit`, `save` or `result`) and `output_file=None` ([On failure](#on-failure); `None` before 1.5.0).
 
 ### Peak profile shapes
 
@@ -766,8 +786,8 @@ Up to 10 populations of any type can be combined in a single fit.
 | `I_total` | ndarray | Total model intensity over `q` |
 | `I_per_pop` | list[ndarray] | Per-population intensity contributions |
 
-Returns `None` only on fatal pre-fit errors (file not found, config unreadable,
-data load failure).  A non-converging optimizer returns a dict with `success=False`.
+Fatal pre-fit errors (file not found, config unreadable, data load failure) give
+a dict with `success=False`, `message` (why), `stage` (`input`, `config`, `load`, `fit`, `save` or `result`) and `output_file=None` ([On failure](#on-failure); `None` before 1.5.0).  A non-converging optimizer returns the full dict with `success=False`.
 
 ### Example
 
@@ -888,7 +908,7 @@ ignored; they were removed in issue #29.
 
 ### Returns
 
-`dict` on success, `None` on fatal error (file not found, config missing, data unreadable).
+`dict`; on a fatal error (file not found, config missing, data unreadable) a dict with `success=False`, `message` (why), `stage` (`input`, `config`, `load`, `fit`, `save` or `result`) and `output_file=None` ([On failure](#on-failure); `None` before 1.5.0).
 
 ```python
 {
@@ -1162,7 +1182,7 @@ values they want, or read them from a user-defined config dict.
    test (or another registered method) on all loaded datasets and marks
    frames with `p_value < similarity_p_min` as rejected.  Rejected frames
    are logged (when `verbose=True`) and excluded before averaging.
-   If fewer than 2 frames remain, the function returns `None`.
+   If fewer than 2 frames remain, the result has `success=False` and says so in `message`.
 3. **Averages** — interpolates every dataset onto the first accepted frame's
    Q grid (log-log), then computes:
    ```
@@ -1216,7 +1236,7 @@ from pyirena.batch import average_data
 
 files = sorted(Path("frames/").glob("sample_*.h5"))
 result = average_data(files, output_folder="averaged/")
-if result:
+if result['success']:
     print(f"Averaged {result['n_datasets']} frames → {result['output_file'].name}")
 ```
 
@@ -1238,7 +1258,7 @@ result = average_data(
     verbose=True,                   # prints [OK] / [REJECT] per frame
 )
 
-if result:
+if result['success']:
     print(f"Averaged {result['n_datasets']} of {len(files)} frames")
     for fname, p in result['rejected']:
         print(f"  REJECTED  {fname}  (p={p:.4f})")
@@ -1285,8 +1305,8 @@ for sample_dir in sorted(data_root.iterdir()):
     out_dir = out_root / sample_dir.name
     result = average_data(frames, output_folder=out_dir, **SIM_PARAMS)
 
-    if result is None:
-        print(f"FAILED  {sample_dir.name}")
+    if not result['success']:
+        print(f"FAILED  {sample_dir.name}: {result['message']}")
     else:
         n_kept = result['n_datasets']
         n_total = len(frames)
@@ -1404,7 +1424,7 @@ of the GUI's **Import Igor Experiment…** button.
 }
 ```
 
-Returns `None` only if the input `.pxp` cannot be found.
+If the input `.pxp` cannot be found the result has `success=False` and the reason in `message` ([On failure](#on-failure)).
 
 ### Example
 
@@ -1491,7 +1511,7 @@ click Save to remove it from the file permanently.
 
 ### Returns
 
-`dict` or `None`.  Returns `None` only if the config file itself cannot be loaded.
+`dict`, with `success` True when every tool succeeded and `message` naming the ones that failed. If the config file cannot be loaded, or names no known tool: `success=False` with the reason ([On failure](#on-failure)).
 
 ```python
 {
@@ -1499,7 +1519,7 @@ click Save to remove it from the file permanently.
     'config_file': Path,               # config file used
     'tools_run':   ['unified_fit'],    # list of tool names that were executed
     'results': {
-        'unified_fit': { ... },        # fit_unified() return dict, or None if it failed
+        'unified_fit': { ... },        # fit_unified() return dict (success False if it failed)
         # future tools will appear here automatically
     }
 }
@@ -1584,14 +1604,11 @@ click Save to remove it from the file permanently.
 ```python
 result = fit_unified("sample.h5", "pyirena_config.json")
 
-# Guard against total failure
-if result is None:
-    print("Fatal error — see messages above")
-    sys.exit(1)
-
-# Guard against non-convergence
+# Guard against failure: nothing to read (stage says where), or no convergence
 if not result['success']:
-    print(f"Fit did not converge: {result['message']}")
+    print(f"Failed ({result.get('stage', 'fit')}): {result['message']}")
+    if 'parameters' not in result:
+        sys.exit(1)
 
 # Scalar parameters
 p = result['parameters']

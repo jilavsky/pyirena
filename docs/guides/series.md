@@ -39,7 +39,10 @@ selected the drawer stays as you left it.
 
 Each file shows how it went: ▶ while it runs, ✓ when done (with the reduced
 χ² of its fit), ✗ when it failed. Hover over a file to see the reason for a
-failure.
+failure. A fit the tool accepted but whose optimiser stopped before it
+reported convergence (usually at its evaluation budget) counts as done and is
+stored, as the Fit button would do. It shows "— not converged" after its χ²,
+and the run summary counts these fits, so you can check them.
 
 ## What a click does
 
@@ -88,8 +91,12 @@ files you may change the tool's settings, and the next fit uses them.
 
 By default a run **pauses at the first file that fails** to load, fit or
 store, so you can fix the setup and run the remaining files. Tick
-**Continue after a failed file** for an unattended run that goes on. Some
-tools show a message box when a fit fails, and a run waits until it is closed.
+**Continue after a failed file** for an unattended run that goes on. During a
+run, messages that the tool would show in a box ("Load data first", "Fit
+failed", "Could not save") go to its status line and to the file's entry in
+the list instead, so they do not stop the run. Simple Fits, the Carbon model
+and Modeling do this. The other tools may still show a box; the run waits
+until you close it.
 
 Closing the tool stops a run.
 

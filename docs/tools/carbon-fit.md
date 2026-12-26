@@ -65,7 +65,7 @@ at its default size.
 ## Typical workflow
 
 There is no carbon dataset in `validationData/`, so the screenshots use a synthetic curve made the
-way `pyirena/tests/test_carbon_fit.py` makes one: the model's defaults with
+way `tests/test_carbon_fit.py` makes one: the model's defaults with
 S_macro = 3.0×10⁴ cm²/cm³, φ = 0.20 and pore radius 7.0 Å, 900 points from 0.001 to 4.47 Å⁻¹,
 2 % noise (seed 7). The Python tab below builds the same curve.
 
@@ -580,7 +580,7 @@ Theory per region is under the tab sections in [Controls](#carbon-fit-controls);
   loop; there is no way to have it both ways.
 - Validation is against analytic ground truth (synthesise from known
   parameters, refit, recover them) rather than against Igor Irena, which has no
-  equivalent tool. See `pyirena/tests/test_carbon_fit.py`.
+  equivalent tool. See `tests/test_carbon_fit.py`.
 
 ## References
 

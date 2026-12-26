@@ -21,7 +21,7 @@ Panels mix in :class:`SlitSmearingMixin` and:
 4. optionally implement ``_reload_data_with_smearing(prefer)`` (to reload the
    smeared/desmeared sibling) and ``_replot_after_slit_change()`` (to redraw).
 
-Qt import indirection keeps the module usable under both PySide6 and PyQt6.
+Qt names come from the pyirena.gui._qt shim (PySide6).
 """
 
 from __future__ import annotations

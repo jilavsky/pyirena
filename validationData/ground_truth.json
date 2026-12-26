@@ -58,7 +58,7 @@
         "name": "R_rms",
         "value": 106.44944589178593,
         "unit": "A",
-        "note": "reported by pyIrena as 'Rg'"
+        "note": "Irena's 'Rg'; pyIrena r_rms_volume"
       }
     ],
     "name": "sizes_sphere_lognormal",

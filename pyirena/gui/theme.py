@@ -48,7 +48,7 @@ interior out of ``palette.base()``.  ``background-color: transparent`` on those
 two selectors therefore made Fusion paint the box in a transparent pen, and
 every "Fit?" check box in the Unified Fit panel became an empty gap.  Style
 ``::indicator`` instead; :func:`_base_stylesheet` does, and
-``pyirena/tests/test_gui_theme_contract.py`` renders a check box to keep it
+``tests/test_gui_theme_contract.py`` renders a check box to keep it
 that way.
 """
 

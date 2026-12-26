@@ -52,6 +52,19 @@ class FitRun:
         return bool(getattr(r, "success", False))
 
 
+def _finish(run: "FitRun") -> "FitRun":
+    """Label Monte-Carlo noise that came from an estimated σ as such.
+
+    ``prepare_fit_arrays`` estimates σ for data without uncertainties, so the
+    MC code sees a σ and would call it "measured".
+    """
+    if run.mc is not None and run.data.uncertainty is not None \
+            and run.mc.get("sigma_source") in ("measured", None):
+        run.mc["sigma_source"] = ("estimated" if run.data.uncertainty.get("source")
+                                  == "estimated" else "generated")
+    return run
+
+
 def _mc_noise(data: FitArrays, mc_noise_fraction: Optional[float]):
     """σ for Monte-Carlo when the data have no uncertainties (else None)."""
     if data.error is not None or mc_noise_fraction is None:
@@ -109,7 +122,7 @@ def run_unified(model, q, intensity, error=None, *, q_min=None, q_max=None,
             data.q, data.intensity, data.error, n_runs=n_mc_runs, seed=seed,
             noise_sigma=_mc_noise(data, mc_noise_fraction),
             progress_cb=progress_cb, cancel_cb=cancel_cb, **mc_kwargs)
-    return run
+    return _finish(run)
 
 
 # ---------------------------------------------------------------------------
@@ -137,7 +150,7 @@ def run_sizes(model, q, intensity, error=None, *, q_min=None, q_max=None,
             data.q, data.intensity, data.error, n_runs=n_mc_runs, seed=seed,
             noise_sigma=_mc_noise(data, mc_noise_fraction),
             progress_cb=progress_cb, cancel_cb=cancel_cb)
-    return run
+    return _finish(run)
 
 
 # ---------------------------------------------------------------------------
@@ -172,7 +185,7 @@ def run_simple(model, q, intensity, error=None, *, q_min=None, q_max=None,
             fixed_params=fixed_params or None, no_limits=bool(no_limits), seed=seed,
             noise_sigma=_mc_noise(data, mc_noise_fraction),
             progress_cb=progress_cb, cancel_cb=cancel_cb)
-    return run
+    return _finish(run)
 
 
 # ---------------------------------------------------------------------------
@@ -192,8 +205,7 @@ def run_modeling(config, q, intensity, error=None, *, q_min=None, q_max=None,
     needs a σ, and this is the user's generated fraction (GUI/batch) or the
     session's (API). *no_limits*, when given, applies to this fit only.
     *seed* seeds the global (DE) search and the Monte-Carlo perturbations.
-    Monte-Carlo starts from the fitted config; data without uncertainties
-    are refused unless *mc_noise_fraction* is given. ``mc['n_ok']`` counts the
+    Monte-Carlo starts from the fitted config and perturbs with the same σ. ``mc['n_ok']`` counts the
     refits that succeeded and were used, ``mc['n_done']`` those attempted.
     """
     from pyirena.core import mc_uncertainty as mcu
@@ -246,7 +258,7 @@ def run_modeling(config, q, intensity, error=None, *, q_min=None, q_max=None,
                                            n_mc_runs, n_ok, seed)
             run.mc["n_done"] = int(counts.get("n_done", 0))
             run.mc["sigma_source"] = "measured" if data.error is not None else "generated"
-    return run
+    return _finish(run)
 
 
 # ---------------------------------------------------------------------------
@@ -357,9 +369,10 @@ def run_carbon(model, q, intensity, error=None, *, q_min=None, q_max=None,
     afterwards, as the GUI does — so a config's stored count no longer turns
     MC on by itself in batch. Uncertainties (covariance, or MC) come back in
     ``result.errors`` and the MC bookkeeping in ``result.mc``; ``FitRun.mc``
-    stays None. *mc_noise_fraction*: when the data have no uncertainties, MC
-    perturbs with ``|I| ×`` this (the user's generated fraction); None =
-    MC refused, covariance kept. *progress* is the core's
+    stays None. Data without uncertainties get σ estimated from the data
+    (``prepare_fit_arrays``, 1.5.0), which MC then perturbs with
+    (``sigma_source`` "estimated"); *mc_noise_fraction* is kept for callers
+    but no longer reached through this runner. *progress* is the core's
     ``progress(iteration, chi2)`` callback (raise ``CarbonFitAborted`` from
     it to stop).
     """
@@ -378,4 +391,9 @@ def run_carbon(model, q, intensity, error=None, *, q_min=None, q_max=None,
                            mc_noise_sigma=_mc_noise(data, mc_noise_fraction))
     finally:
         model.n_mc_runs = previous_mc
+    mc = getattr(result, "mc", None)
+    if isinstance(mc, dict) and data.uncertainty is not None \
+            and mc.get("sigma_source") in ("measured", None) and mc:
+        mc["sigma_source"] = ("estimated" if data.uncertainty.get("source") == "estimated"
+                              else "generated")
     return FitRun("carbon_fit", model, result, data, notes=data.notes())

@@ -16,6 +16,26 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+#: Stages a batch call can fail in (the ``stage`` key of :func:`batch_failure`).
+BATCH_STAGES = ("input", "config", "load", "fit", "save", "result")
+
+
+def batch_failure(message: str, stage: str, **extra) -> Dict:
+    """The one failure result of every public ``pyirena.batch`` function.
+
+    Since 1.5.0 every batch function returns a dict, never ``None``
+    (decided 26-12-2026): a script looping over hundreds of files can log
+    *why* one failed and go on. Always present: ``success`` (False),
+    ``message`` (the reason, also logged), ``stage`` (one of
+    :data:`BATCH_STAGES`: where it failed) and ``output_file`` (None).
+    *extra* adds tool-specific keys. ``if result and result['success']``
+    works as before; ``if result is None`` no longer detects a failure.
+    """
+    out: Dict = {"success": False, "message": str(message), "stage": stage,
+                 "output_file": None}
+    out.update(extra)
+    return out
+
 
 # ---------------------------------------------------------------------------
 # Internal helpers
@@ -135,24 +155,43 @@ def _result_file(data: Dict) -> Path:
     return Path(data['filepath'])
 
 
-def _error_or_generated(data: Dict):
-    """The dataset's uncertainty, or I × the generated-uncertainty fraction.
+def uncertainty_provenance(data: Dict) -> Optional[Dict]:
+    """Metadata recording that *data*'s σ was not measured, or None.
 
-    A valid HDF5 file without ``Idev`` loads with ``Error`` present and
-    ``None`` — a ``dict.get`` default only covers a missing key, which is how
-    scaling such a file used to fail. Data without uncertainties get the
-    user's "Generated uncertainty fraction" (Configure → Text File Options),
-    the same σ the GUI panels use.
+    ``{'uncertainty_note': …}`` for σ estimated from the data (1.5.0),
+    ``{'generated_uncertainty_fraction': f}`` for σ = I × f; merged into an
+    output file's provenance group by Data Manipulation, averaging and Merge.
+    """
+    unc = data.get('uncertainty')
+    if not unc:
+        return None
+    if unc.get('source') == 'fraction':
+        return {'generated_uncertainty_fraction': float(unc.get('fallback_fraction') or 0.05),
+                'uncertainty_note': unc.get('note', '')}
+    if unc.get('source') == 'estimated':
+        return {'uncertainty_note': unc.get('note', '')}
+    return None
+
+
+def _error_or_generated(data: Dict):
+    """The dataset's uncertainty, and a provenance record when it was not measured.
+
+    A valid HDF5 file without ``Idev`` loads with σ estimated from the data
+    (the readers do it, 1.5.0) and ``data['uncertainty']`` saying so; data
+    that still arrive without any get it estimated here.
 
     Returns:
-        ``(error_array, generated_fraction)`` — the fraction is ``None`` when
-        the data carried their own uncertainties; record it otherwise.
+        ``(error_array, provenance)`` — *provenance* is None when the data
+        carried their own uncertainties, else a dict to merge into the output
+        metadata (see :func:`uncertainty_provenance`).
     """
     import numpy as np
 
     err = data.get('Error')
     if err is not None:
-        return np.asarray(err, dtype=float), None
+        return np.asarray(err, dtype=float), uncertainty_provenance(data)
+    from pyirena.core.uncertainty_estimate import estimate_uncertainty
     from pyirena.state.state_manager import text_import_settings
     frac = float(text_import_settings()['error_fraction'])
-    return np.abs(np.asarray(data['Intensity'], dtype=float)) * frac, frac
+    est = estimate_uncertainty(data['Q'], data['Intensity'], fallback_fraction=frac)
+    return est.sigma, uncertainty_provenance({'uncertainty': est.info()})

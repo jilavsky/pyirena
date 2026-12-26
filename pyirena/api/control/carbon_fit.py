@@ -51,10 +51,10 @@ import numpy as np
 
 from pyirena.api._json import json_float as _finite  # shared helper (#38)
 from pyirena.api.control._images import render_png
+from pyirena.api.control._quality import _quality_scalars
 from pyirena.api.control._save import resolve_save_target
 from pyirena.api.control.errors import make_error, no_fit, no_session
 from pyirena.api.control.session import fit_mask, get_session
-from pyirena.api.control.unified_fit import _quality_scalars
 
 __all__ = [
     "list_carbon_options",
@@ -571,6 +571,7 @@ def run_carbon_fit(session_id: str, weighting: Optional[str] = None,
                           code="FIT_EXCEPTION")
 
     s.last_fit_result = result
+    s.last_fit_data = run.data
     return get_carbon_results(session_id)
 
 

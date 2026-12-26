@@ -71,7 +71,7 @@ Rg = 4000 Å, P = 3.5) on a background of 0.01 cm⁻¹ (see `validationData/READ
 
 1. **Load data** and open Modeling.
 2. **Set up P1**: **Population type** Size Distribution, **Distribution** Log-Normal, **Shape**
-   Sphere, **Contrast** 100; start values Mean Size 40, Sdeviation 0.3, Scale 0.002. **Graph
+   Sphere, **Contrast** 100; start values Mean Size 40, Sdeviation 0.3, Volume fraction 0.002. **Graph
    Model** shows how far the start is from the data.
 
    ```{figure} img/modeling/modeling-02-population-tab.png
@@ -449,12 +449,12 @@ Click **Calc. Uncertainty (MC)** to estimate parameter uncertainties by Monte Ca
 3. Standard deviations of the fitted parameters are reported in the Derived panel
 
 **Data without uncertainties.** When the file has no uncertainty dataset,
-dI is taken as I × the *Generated uncertainty fraction* set in *Data Selector
+dI is estimated from the point-to-point scatter of the data (since 1.5.0; see
+[Data without uncertainties](../guides/uncertainty-estimate.md)). Before 1.5.0
+it was I × the *Generated uncertainty fraction* set in *Data Selector
 → Configure → Text File Options* (default 5 %) — for the fit weights and for
-the Monte-Carlo noise alike, so the MC error bars scale with that choice. Text
-files already get their uncertainties from the same setting when they are
-converted. (Over the API/MCP/ZMQ there is no such setting, so Monte-Carlo is
-refused for data sent without uncertainties.)
+the Monte-Carlo noise alike. Now the fit, its Monte-Carlo noise and its
+notes all use the estimate, over the API/MCP/ZMQ too.
 
 Set the number of passes with the **Passes:** spin box (1–500, default 10).
 More passes give better uncertainty estimates at the cost of longer compute time.
@@ -535,15 +535,15 @@ inter-particle correlations.
 |-----------|-------------|
 | Distribution | Choice of size distribution shape |
 | Distribution params | Shape-specific parameters (see Distributions table) |
-| Scale | Overall scale factor (proportional to volume fraction × (1 − volume fraction) for hard-sphere-like systems) |
+| Volume fraction (Vf) | Volume fraction φ of the population: the volume distribution integrates to it. The intensity is the dilute-limit φ·Δρ²·V·F², as in Size Distribution and Igor Modeling II. Stored as `scale` in files and scripts. Before 1.5.0 the panel labelled it Vf(1−Vf) and showed a separate Vf solved from that. |
 | Contrast | (Δρ)² in units of 10²⁰ cm⁻⁴ |
 
-> **Scale and Contrast cannot both be fitted.** The model intensity depends on
+> **Volume fraction and Contrast cannot both be fitted.** The model intensity depends on
 > them only through their product, so freeing both leaves the fit with a flat
 > direction: the solver drifts and the reported uncertainties are meaningless.
 > Checking either **Fit** box therefore clears the other — the box you tick
 > last is the one that is fitted.  Leaving both unchecked is fine; that just
-> holds the prefactor at the value you entered.  Fit **Scale** when you want a
+> holds the prefactor at the value you entered.  Fit **Volume fraction** when you want a
 > volume fraction from a known contrast (the usual case), and **Contrast** when
 > the volume fraction is known independently.
 
@@ -562,7 +562,9 @@ inter-particle correlations.
 
 | Quantity | Description |
 |----------|-------------|
-| Volume fraction | Total particle volume fraction |
+| Volume fraction | Total particle volume fraction (equals the population's Volume fraction) |
+| Rg | Guinier radius of gyration of the population: per-particle Rg² weighted by each size's forward intensity, i.e. what a Guinier fit to the population's curve gives. Dominated by the largest particles. |
+| Rg_volume | Volume-weighted mean of the per-particle Rg², which was reported as Rg before 1.5.0 |
 | Vol. mean radius | Volume-weighted mean radius [Å] |
 | Num. mean radius | Number-weighted mean radius [Å] |
 | Specific surface | Specific surface area [Å⁻¹] |
@@ -834,7 +836,7 @@ where `f_sph(x) = 3(sin x − x·cos x)/x³` (normalised sphere amplitude) and V
 > **Volume convention (important):** The `scale` parameter and `volume_fraction`
 > derived quantity are based on the **total particle volume** V_total = (4/3)π R_total³
 > (× AR for spheroids; core + all shells together, also for core-shell-shell), **not** the core volume alone.  This means: if a sample
-> contains 1% by volume of core-shell particles, `scale ≈ Vf·(1−Vf) ≈ 0.01`.
+> contains 1% by volume of core-shell particles, `scale` (Volume fraction) = 0.01.
 > The same convention applies to the number↔volume distribution conversion
 > when "Number distribution" is selected: the volume used is V_total, not V_core.
 >

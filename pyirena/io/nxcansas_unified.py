@@ -24,7 +24,8 @@ def create_nxcansas_file(filepath: Path, q: np.ndarray, intensity: np.ndarray,
                          error: Optional[np.ndarray] = None,
                          sample_name: str = "data",
                          dq: Optional[np.ndarray] = None,
-                         metadata: Optional[Dict] = None) -> None:
+                         metadata: Optional[Dict] = None,
+                         error_attrs: Optional[Dict] = None) -> None:
     """
     Create a new NXcanSAS HDF5 file with experimental data.
 
@@ -50,6 +51,9 @@ def create_nxcansas_file(filepath: Path, q: np.ndarray, intensity: np.ndarray,
             Numeric values become float64 datasets; strings become UTF-8
             text datasets. Unknown top-level keys go into ``entry/notes/``
             as text datasets so nothing is lost in translation.
+        error_attrs: Optional extra attributes for the ``Idev`` dataset — how
+            the uncertainties were obtained when the source had none
+            (:meth:`pyirena.core.uncertainty_estimate.UncertaintyEstimate.attrs`).
     """
     timestamp = datetime.now().isoformat()
     metadata = metadata or {}
@@ -171,6 +175,8 @@ def create_nxcansas_file(filepath: Path, q: np.ndarray, intensity: np.ndarray,
             ds_err = sasdata.create_dataset('Idev', data=error)
             ds_err.attrs['units'] = '1/cm'
             ds_err.attrs['long_name'] = 'Uncertainties'
+            for key, value in (error_attrs or {}).items():
+                ds_err.attrs[key] = value
 
         # Store Q resolution if provided
         if dq is not None:

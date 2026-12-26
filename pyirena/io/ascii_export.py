@@ -539,6 +539,9 @@ def _hdr_sd(sz: dict) -> list:
         fit_parts.append(f"volume fraction = {_format_scalar_for_header(sz['volume_fraction'])}")
     if sz.get("rg") is not None:
         fit_parts.append(f"Rg A = {_format_scalar_for_header(sz['rg'])}")
+    if sz.get("r_rms_volume") is not None:
+        fit_parts.append(
+            f"RMS radius (vol.) A = {_format_scalar_for_header(sz['r_rms_volume'])}")
     if sz.get("n_iterations") is not None:
         fit_parts.append(f"iterations = {int(sz['n_iterations'])}")
     if fit_parts:

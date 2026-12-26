@@ -392,7 +392,7 @@ The GUI will automatically detect files with supported extensions.
 
 **Requirements**
 
-- Python 3.10+
+- Python 3.11+
 - PySide6
 - matplotlib
 - numpy

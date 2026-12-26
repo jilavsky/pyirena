@@ -39,7 +39,7 @@ Over the 98 quantities both packages report, the median deviation from the known
 | volume fraction | - | 0.01 | 0.00995975 | -0.402 | 6 | yes | 0.00996809 | -0.319 |
 | R at distribution peak | A | 93.9413 | 95.9494 | +2.138 | 10 | yes | 95.95 | +2.138 |
 | volume-weighted mean R | A | 103.174 | 103.201 | +0.026 | 6 | yes | 103.19 | +0.015 |
-| RMS radius (pyIrena 'Rg') | A | 106.449 | 106.544 | +0.089 | 6 | yes | 106.52 | +0.066 |
+| volume-weighted RMS radius (Irena 'Rg') | A | 106.449 | 106.544 | +0.089 | 6 | yes | 106.52 | +0.066 |
 | reduced chi^2 | - | 1 | 0.999466 | -0.053 |  | - | 1.0001 | +0.010 |
 | model vs exact curve: median abs. deviation | % | 0 | 0.14132 |  | 3 | yes |  |  |
 | model vs exact curve: max abs. deviation | % | 0 | 1.18765 |  | 15 | yes |  |  |
@@ -77,7 +77,7 @@ Over the 98 quantities both packages report, the median deviation from the known
 | volume fraction | - | 0.006 | 0.00599547 | -0.076 | 6 | yes |  |  |
 | R at distribution peak | A | 114.33 | 111.392 | -2.570 | 10 | yes |  |  |
 | volume-weighted mean R | A | 122.939 | 122.879 | -0.049 | 6 | yes |  |  |
-| RMS radius (pyIrena 'Rg') | A | 125.951 | 125.933 | -0.014 | 6 | yes |  |  |
+| volume-weighted RMS radius (Irena 'Rg') | A | 125.951 | 125.933 | -0.014 | 6 | yes |  |  |
 | reduced chi^2 | - | 1 | 1.03303 | +3.303 |  | - |  |  |
 | model vs exact curve: median abs. deviation | % | 0 | 0.118391 |  | 3 | yes |  |  |
 | model vs exact curve: max abs. deviation | % | 0 | 2.32986 |  | 15 | yes |  |  |
@@ -94,7 +94,7 @@ Over the 98 quantities both packages report, the median deviation from the known
 |---|---|---|---|---|---|---|---|---|
 | volume fraction | - | 0.008 | 0.00798119 | -0.235 | 6 | yes | 0.0079583 | -0.521 |
 | R at distribution peak | A | 144.118 | 152.278 | +5.662 | 10 | yes | 147.5 | +2.346 |
-| RMS radius (pyIrena 'Rg') | A | 156.122 | 156.277 | +0.100 | 6 | yes | 156.43 | +0.198 |
+| volume-weighted RMS radius (Irena 'Rg') | A | 156.122 | 156.277 | +0.100 | 6 | yes | 156.43 | +0.198 |
 | reduced chi^2 | - | 1 | 1.00062 | +0.062 |  | - | 1 | +0.000 |
 | model vs exact curve: median abs. deviation | % | 0 | 0.0889834 |  | 3 | yes |  |  |
 | model vs exact curve: max abs. deviation | % | 0 | 1.10375 |  | 15 | yes |  |  |

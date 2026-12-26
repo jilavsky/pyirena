@@ -201,26 +201,54 @@ class DataManipulation:
         dQ: Optional[np.ndarray],
         config: RebinConfig,
     ) -> ManipResult:
-        """Rebin data onto a new Q grid via log-log interpolation.
+        """Rebin data onto a new Q grid.
 
         Modes
         -----
-        ``'log'``  : ``np.geomspace(q_min, q_max, n_points)``
-        ``'linear'``: ``np.linspace(q_min, q_max, n_points)``
-        ``'reference'``: use ``config.reference_q`` directly
+        ``'log'``  : bins centred on ``np.geomspace(q_min, q_max, n_points)``
+        ``'linear'``: bins centred on ``np.linspace(q_min, q_max, n_points)``
+        ``'reference'``: log-log interpolation onto ``config.reference_q``
+
+        ``'log'`` and ``'linear'`` average the points that fall in each bin,
+        as Igor's ``IN2G_RebinLogData`` does (see :meth:`_bin_average`): the
+        new point is at the mean Q of its points, with the mean intensity and
+        σ = √Σσᵢ² / n. Bins without a data point are left out, so where the
+        data are sparser than the requested grid the result has fewer points.
+        Until 1.5.0 these modes interpolated log-log at the bin centres,
+        which drops the data between them: peaks narrower than a bin lost
+        14–100 % of their area and σ stayed at the single-point value
+        (year-end review 52, decided 26-12-2026). ``'reference'`` still
+        interpolates: it puts data on another curve's grid (for subtraction
+        or averaging), not on a coarser one.
         """
         dQ = _conforming_dq(dQ, q)
-        if config.mode == 'reference':
-            if config.reference_q is None:
-                raise ValueError("reference_q must be provided for mode='reference'")
-            q_new = config.reference_q.copy()
-        else:
+        if config.mode in ('log', 'linear'):
             q_lo = config.q_min if config.q_min is not None else q.min()
             q_hi = config.q_max if config.q_max is not None else q.max()
             if config.mode == 'log':
-                q_new = np.geomspace(q_lo, q_hi, config.n_points)
-            else:  # linear
-                q_new = np.linspace(q_lo, q_hi, config.n_points)
+                centres = np.geomspace(q_lo, q_hi, config.n_points)
+            else:
+                centres = np.linspace(q_lo, q_hi, config.n_points)
+            q_new, I_new, dI_new, dQ_new = DataManipulation._bin_average(
+                q, I, dI, dQ, centres, log=(config.mode == 'log'))
+            return ManipResult(
+                q=q_new, I=I_new, dI=dI_new, dQ=dQ_new,
+                operation='rebinned',
+                metadata={
+                    'mode': config.mode,
+                    'method': 'bin_average',
+                    'n_points': config.n_points,
+                    'n_points_written': int(q_new.size),
+                    'q_min': float(q_new.min()) if q_new.size else None,
+                    'q_max': float(q_new.max()) if q_new.size else None,
+                },
+            )
+        if config.mode != 'reference':
+            raise ValueError(f"Unknown rebin mode {config.mode!r}; "
+                             "use 'log', 'linear' or 'reference'.")
+        if config.reference_q is None:
+            raise ValueError("reference_q must be provided for mode='reference'")
+        q_new = config.reference_q.copy()
 
         I_new = DataManipulation._interp_loglog(q_new, q, I)
         dI_new = DataManipulation._interp_uncertainty_loglog(q_new, q, I, dI)
@@ -248,6 +276,66 @@ class DataManipulation:
                 'q_max': float(q_new[valid].max()) if valid.any() else None,
             },
         )
+
+    @staticmethod
+    def _bin_average(q, I, dI, dQ, centres, log: bool = True):
+        """Average the data points inside bins centred on *centres*.
+
+        Bin edges lie halfway between neighbouring centres (geometric mean
+        for log bins, arithmetic for linear ones); the outer edges lie the
+        same half-step beyond the first and last centre. For each bin holding
+        at least one finite point:
+
+        * Q  = mean of the points' Q (where the data actually are),
+        * I  = mean intensity,
+        * σ  = √Σσᵢ² / n, the uncertainty of that mean,
+        * dQ = √(mean dQᵢ² + var Qᵢ): the points' resolution widened by the
+          spread of Q within the bin (dQ as a standard deviation).
+
+        The averaging is Igor's (``IN2G_RebinLogData``, Indra 2); the bin
+        edges are the plain midpoints rather than Igor's shifted grid.
+
+        Returns:
+            ``(q, I, dI, dQ)`` for the non-empty bins; ``dQ`` is None when
+            the input has none.
+        """
+        q = np.asarray(q, dtype=float)
+        I = np.asarray(I, dtype=float)
+        dI = np.asarray(dI, dtype=float)
+        c = np.asarray(centres, dtype=float)
+        if c.size == 1:
+            edges = np.array([-np.inf, np.inf])
+        elif log:
+            mids = np.sqrt(c[1:] * c[:-1])
+            edges = np.concatenate(([c[0] ** 2 / mids[0]], mids, [c[-1] ** 2 / mids[-1]]))
+        else:
+            mids = 0.5 * (c[1:] + c[:-1])
+            edges = np.concatenate(([2 * c[0] - mids[0]], mids, [2 * c[-1] - mids[-1]]))
+
+        good = np.isfinite(q) & np.isfinite(I) & np.isfinite(dI)
+        idx = np.searchsorted(edges, q, side='right') - 1
+        good &= (idx >= 0) & (idx < c.size)
+        idx = idx[good]
+        qg, Ig, sg = q[good], I[good], dI[good]
+        n_bins = c.size
+        count = np.bincount(idx, minlength=n_bins).astype(float)
+        keep = count > 0
+        n = count[keep]
+        q_sum = np.bincount(idx, weights=qg, minlength=n_bins)[keep]
+        q_new = q_sum / n
+        I_new = np.bincount(idx, weights=Ig, minlength=n_bins)[keep] / n
+        dI_new = np.sqrt(np.bincount(idx, weights=sg ** 2, minlength=n_bins)[keep]) / n
+        dQ_new = None
+        if dQ is not None:
+            dQg = np.asarray(dQ, dtype=float)[good]
+            ok = np.isfinite(dQg)
+            dq2 = np.bincount(idx[ok], weights=dQg[ok] ** 2, minlength=n_bins)[keep]
+            n_dq = np.bincount(idx[ok], minlength=n_bins).astype(float)[keep]
+            q2 = np.bincount(idx, weights=qg ** 2, minlength=n_bins)[keep] / n
+            var_q = np.maximum(q2 - q_new ** 2, 0.0)
+            with np.errstate(invalid='ignore', divide='ignore'):
+                dQ_new = np.where(n_dq > 0, np.sqrt(dq2 / np.maximum(n_dq, 1) + var_q), np.nan)
+        return q_new, I_new, dI_new, dQ_new
 
     # ------------------------------------------------------------------
     #  Average

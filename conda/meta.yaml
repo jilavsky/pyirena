@@ -21,12 +21,12 @@ build:
 
 requirements:
   host:
-    - python >=3.10
+    - python >=3.11
     - pip
     - setuptools >=77.0
     - wheel
   run:
-    - python >=3.10
+    - python >=3.11
     - numpy >=2.0
     - scipy >=1.13
     - h5py >=3.0.0
@@ -44,7 +44,7 @@ test:
     - pip
     - pytest
   source_files:
-    - pyirena/tests
+    - tests
 
 about:
   home: https://github.com/jilavsky/pyirena

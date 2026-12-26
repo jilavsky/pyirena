@@ -136,9 +136,13 @@ mcp = FastMCP(
         "stacking). "
         "Unified Fit workflow: pyirena_ctrl_open_dataset() → session_id → "
         "pyirena_call('select_model', {...}) → "
-        "pyirena_call('fix_all_except', {...}) → "
+        "pyirena_call('fix_all_unified_except', {...}) → "
         "pyirena_call('run_fit', {...}) → pyirena_call('get_fit_image', {...}) → "
         "pyirena_call('save_fit', {...}). "
+        "select_model, run_fit, save_fit, get_fit_image, get_chi_squared, "
+        "get_residuals, get_fit_quality and export_fit_report work for every "
+        "model (category 'shared'); Unified Fit's own tools are named "
+        "*_unified_* (run_unified_fit, set_unified_parameter, …). "
         "Sizes workflow (category 'sizes'): pyirena_ctrl_open_dataset() → "
         "pyirena_call('suggest_sizes_setup', {...}) → "
         "pyirena_call('select_sizes_model', {...}) → "
@@ -514,7 +518,7 @@ def pyirena_plot_parameter_trend(
 # Unified Fit workflow, for example:
 #   1. pyirena_ctrl_open_dataset()                              → session_id
 #   2. pyirena_call("select_model", {...})                      → choose model + nlevels
-#   3. pyirena_call("fix_all_except", {...})                    → staged fitting setup
+#   3. pyirena_call("fix_all_unified_except", {...})            → staged fitting setup
 #   4. pyirena_call("run_fit", {...})                           → run
 #   5. pyirena_call("get_fit_image", {...})                     → inspect visually
 #   6. pyirena_call("save_fit", {...})                          → persist to HDF5

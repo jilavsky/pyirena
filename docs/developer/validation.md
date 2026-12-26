@@ -137,7 +137,7 @@ and maximum point-by-point deviation of the fitted model from `<name>_ideal.dat`
 
 ## The regression tests
 
-`pyirena/tests/test_validation_data.py` runs on every `pytest` invocation and
+`tests/test_validation_data.py` runs on every `pytest` invocation and
 takes well under a second. It asserts that
 
 * pyIrena's forward models agree with the independent implementations in
@@ -157,4 +157,4 @@ fractal population used for its attributes, so every optimiser step wrote them
 onto the population object instead of into `sf_params`. They were "fitted" in
 the sense of appearing in the parameter vector, but the model never saw them
 change, and `fit()` returned them at their starting values with no warning. See
-the entry in `CHANGELOG.md` and `pyirena/tests/test_modeling_structure_factor.py`.
+the entry in `CHANGELOG.md` and `tests/test_modeling_structure_factor.py`.

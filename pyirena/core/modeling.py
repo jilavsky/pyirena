@@ -323,8 +323,12 @@ class SizeDistPopulation(SerialisableDataclass):
                    Hard-Sphere:   {'radius': float, 'volume_fraction': float}
     sf_params_fit, sf_params_limits: analogous to dist_params_*.
     contrast:      (Δρ)² in units of 10²⁰ cm⁻⁴.
-    scale:         Volume-fraction proxy: scale ≈ Vf*(1-Vf).
-                   The GUI shows Vf = 0.5*(1 - sqrt(1 - 4*scale)).
+    scale:         Volume fraction φ of the population (∫ vol_dist dr = φ),
+                   as in Size Distribution and Igor Modeling II ("Fraction").
+                   The intensity is the dilute-limit φ·Δρ²·V·F², no (1−φ).
+                   Kept under the name ``scale`` for saved files; before
+                   1.5.0 the derived volume fraction read it as φ(1−φ)
+                   (year-end review 52, decided 26-12-2026).
     use_number_dist: If True the user-supplied distribution is a number
                    distribution; otherwise it is a volume distribution.
     n_bins:        Number of radius bins for the radius grid (default 200).
@@ -891,7 +895,11 @@ def _diffraction_peak_intensity(
         return pop.amplitude * g
     if pop.peak_type == 'lorentzian':
         return pop.amplitude * l
-    # pseudo-Voigt
+    # pseudo-Voigt. The Gaussian and the Lorentzian share the parameter
+    # ``width`` (σ of the Gaussian, HWHM of the Lorentzian), so their FWHMs
+    # differ (2.355·w and 2·w); WAXS Peak Fit uses a common FWHM instead. Kept
+    # as it is (decided 26-12-2026, year-end review 52): pseudo-Voigt is an
+    # approximate shape in either form, and changing it would move stored fits.
     eta = float(np.clip(pop.eta_voigt, 0.0, 1.0))
     return pop.amplitude * (eta * l + (1.0 - eta) * g)
 
@@ -1338,7 +1346,10 @@ def compute_derived(radius_grid, vol_dist, num_dist, pop) -> dict:
     """Compute convenient derived quantities from a fitted population.
 
     For size-distribution populations returns: vol_mean_r, num_mean_r,
-    volume_fraction, Rg, specific_surface.
+    volume_fraction (= pop.scale), Rg (Guinier radius of gyration of the
+    population, see :func:`pyirena.core.form_factors.ensemble_rg`), Rg_volume
+    (the volume-weighted mean of the per-particle Rg², which was "Rg" before
+    1.5.0) and specific_surface.
     For Unified-level populations returns: Rg, G, B, P, invariant.
     For diffraction-peak populations returns: position, amplitude, width.
     """
@@ -1372,12 +1383,9 @@ def compute_derived(radius_grid, vol_dist, num_dist, pop) -> dict:
     num_mean_r = (np.sum(radius_grid * num_dist * dr) / num_tot
                   if num_tot > 0 else 0.0)
 
-    # Volume fraction from scale ≈ Vf*(1-Vf)  → quadratic
-    scale = pop.scale
-    if 4.0 * scale > 1.0:
-        vf = 0.5
-    else:
-        vf = 0.5 * (1.0 - np.sqrt(max(1.0 - 4.0 * scale, 0.0)))
+    # The scale is the volume fraction (1.5.0). It used to be read as
+    # φ(1−φ) here only, while the distributions treated it as φ.
+    vf = float(pop.scale)
 
     # Per-particle Rg² and S/V from the shared shape geometry, then
     # volume-weighted over the distribution.
@@ -1386,11 +1394,17 @@ def compute_derived(radius_grid, vol_dist, num_dist, pop) -> dict:
     geom = _pop_geometry(radius_grid, pop)
 
     if vol_tot > 0:
-        Rg2 = np.sum(geom['rg2'] * vol_dist * dr) / vol_tot
-        Rg = np.sqrt(max(Rg2, 0.0))
+        # Rg: Guinier radius of gyration, per-particle Rg² weighted by each
+        # bin's forward intensity (form_factors.ensemble_rg, same weights).
+        w = vol_dist * dr * geom['i0_weight']
+        w_tot = float(np.sum(w))
+        Rg = float(np.sqrt(max(np.sum(w * geom['rg2']) / w_tot, 0.0))) if w_tot > 0 else 0.0
+        # Rg_volume: the volume-weighted mean of the per-particle Rg², which
+        # this function reported as Rg before 1.5.0.
+        Rg_volume = float(np.sqrt(max(np.sum(geom['rg2'] * vol_dist * dr) / vol_tot, 0.0)))
         specific_surface = np.sum(geom['sv'] * vol_dist * dr) / vol_tot
     else:
-        Rg = 0.0
+        Rg = Rg_volume = 0.0
         specific_surface = 0.0
 
     # For core-shell: also report volume-weighted mean outer radius
@@ -1399,6 +1413,7 @@ def compute_derived(radius_grid, vol_dist, num_dist, pop) -> dict:
         'num_mean_r':       num_mean_r,
         'volume_fraction':  vf,
         'Rg':               Rg,
+        'Rg_volume':        Rg_volume,
         'specific_surface': specific_surface,
     }
     if is_cs and vol_tot > 0:

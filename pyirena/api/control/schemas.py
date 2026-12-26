@@ -74,12 +74,11 @@ TOOL_SCHEMAS: list[dict] = [
                     "items": {"type": "number"},
                     "description": (
                         "Intensity uncertainty, one per point. When omitted, "
-                        "none are stored or reported, and each tool weights "
-                        "as for a file without them: Size Distribution, "
-                        "Simple Fits and Modeling use error_fraction x |I| "
-                        "(5 %), Unified Fit and WAXS fit unweighted, Carbon "
-                        "uses relative weighting. Non-positive values are "
-                        "repaired with error_fraction x |I|."
+                        "none are stored on the session and every fit "
+                        "estimates them from the point-to-point scatter of "
+                        "the data (the fit notes say how), the same for every "
+                        "tool. Non-positive values are repaired with "
+                        "error_fraction x |I|."
                     ),
                 },
                 "dq": {
@@ -147,14 +146,16 @@ TOOL_SCHEMAS: list[dict] = [
     # -----------------------------------------------------------------------
     {
         "name": "list_available_models",
-        "description": "List the fitting models available in this version.",
+        "description": ("List the fitting models (unified_fit, sizes, simple_fits, modeling, "
+                        "waxs_peakfit, carbon_fit) and how to start each."),
         "input_schema": {"type": "object", "properties": {}, "required": []},
     },
     {
-        "name": "select_model",
+        "name": "select_unified_model",
         "description": (
-            "Select and initialise a fitting model. For 'unified_fit', use "
-            "nlevels to set the number of structural levels (1–5). "
+            "Start a Unified Fit model (also reached through the shared "
+            "select_model(model_name='unified_fit')). nlevels sets the number of "
+            "structural levels (1–5). "
             "Replaces any previously selected model and clears prior fit results. "
             "Returns the initial parameter table."
         ),
@@ -162,12 +163,6 @@ TOOL_SCHEMAS: list[dict] = [
             "type": "object",
             "properties": {
                 "session_id": {"type": "string"},
-                "model_name": {
-                    "type": "string",
-                    "enum": ["unified_fit"],
-                    "description": "Model to use.",
-                    "default": "unified_fit",
-                },
                 "nlevels": {
                     "type": "integer",
                     "minimum": 1,
@@ -180,7 +175,7 @@ TOOL_SCHEMAS: list[dict] = [
         },
     },
     {
-        "name": "get_model_parameters",
+        "name": "get_unified_parameters",
         "description": (
             "Return the full parameter table for the current model. "
             "Each parameter has: name, value, fixed, lo (lower bound), "
@@ -195,7 +190,7 @@ TOOL_SCHEMAS: list[dict] = [
         },
     },
     {
-        "name": "get_model_description",
+        "name": "get_unified_model_description",
         "description": (
             "Return a text description of the Unified Fit model and its parameters, "
             "including physical meaning and fitting tips. "
@@ -214,10 +209,10 @@ TOOL_SCHEMAS: list[dict] = [
     # Category C — Parameter control
     # -----------------------------------------------------------------------
     {
-        "name": "set_parameter_value",
+        "name": "set_unified_parameter",
         "description": (
             "Set the starting/current value of a named parameter. "
-            "Use get_model_parameters() to see valid parameter names "
+            "Use get_unified_parameters() to see valid parameter names "
             "(e.g. 'Rg_1', 'G_2', 'background')."
         ),
         "input_schema": {
@@ -231,7 +226,7 @@ TOOL_SCHEMAS: list[dict] = [
         },
     },
     {
-        "name": "set_parameter_bounds",
+        "name": "set_unified_parameter_bounds",
         "description": "Set lower and upper bounds for a parameter during fitting.",
         "input_schema": {
             "type": "object",
@@ -245,7 +240,7 @@ TOOL_SCHEMAS: list[dict] = [
         },
     },
     {
-        "name": "fix_parameter",
+        "name": "fix_unified_parameter",
         "description": "Hold a parameter fixed at its current value during fitting.",
         "input_schema": {
             "type": "object",
@@ -257,7 +252,7 @@ TOOL_SCHEMAS: list[dict] = [
         },
     },
     {
-        "name": "free_parameter",
+        "name": "free_unified_parameter",
         "description": "Allow a parameter to vary during fitting.",
         "input_schema": {
             "type": "object",
@@ -269,7 +264,7 @@ TOOL_SCHEMAS: list[dict] = [
         },
     },
     {
-        "name": "fix_all_except",
+        "name": "fix_all_unified_except",
         "description": (
             "Fix every parameter except those in free_list. "
             "Useful for staged fitting: e.g. fix all, then free only 'Rg_1' and 'G_1'."
@@ -288,7 +283,7 @@ TOOL_SCHEMAS: list[dict] = [
         },
     },
     {
-        "name": "reset_parameters_to_defaults",
+        "name": "reset_unified_parameters",
         "description": (
             "Reset all parameters to their factory defaults. "
             "Equivalent to calling select_model() again with the same number of levels."
@@ -354,7 +349,7 @@ TOOL_SCHEMAS: list[dict] = [
             "Return per-level boolean flag state: correlations, mass_fractal, "
             "link_B, link_RGCO.  These flags switch entire features of the "
             "intensity formula on or off and are SEPARATE from numeric "
-            "parameters (use set_parameter_value for those, "
+            "parameters (use set_unified_parameter for those, "
             "set_level_option for these).  Omit `level` to get all levels."
         ),
         "input_schema": {
@@ -491,7 +486,7 @@ TOOL_SCHEMAS: list[dict] = [
             "range [q_min, q_max] and return G and Rg.  Equivalent to the "
             "GUI's 'Fit Rg/G btwn cursors' button.  Useful for estimating "
             "good starting values for a level before run_fit.  Does NOT "
-            "modify the model — call set_parameter_value() afterwards if "
+            "modify the model — call set_unified_parameter() afterwards if "
             "you want to apply the result."
         ),
         "input_schema": {
@@ -511,7 +506,7 @@ TOOL_SCHEMAS: list[dict] = [
             "[q_min, q_max] and return P and B.  Equivalent to the GUI's "
             "'Fit P/B btwn cursors' button.  Pick a window over the linear "
             "power-law region of the log-log plot (beyond the Guinier knee). "
-            "Does NOT modify the model — call set_parameter_value() "
+            "Does NOT modify the model — call set_unified_parameter() "
             "afterwards if you want to apply the result."
         ),
         "input_schema": {
@@ -558,7 +553,7 @@ TOOL_SCHEMAS: list[dict] = [
     # Category D — Fit execution
     # -----------------------------------------------------------------------
     {
-        "name": "run_fit",
+        "name": "run_unified_fit",
         "description": (
             "Run the fitting algorithm. Uses the current parameter values as "
             "starting point and the current Q range restriction. "
@@ -619,7 +614,7 @@ TOOL_SCHEMAS: list[dict] = [
                         "parameter ends pinned at a limit, recentre the limits on "
                         "the fitted value and refit, so an optimum far outside the "
                         "current limits window is reached in one call. Pass false "
-                        "to keep bounds from set_parameter_bounds as hard "
+                        "to keep bounds from set_unified_parameter_bounds as hard "
                         "constraints; pinned_parameters in the result then shows "
                         "which bound stopped the fit."
                     ),
@@ -634,7 +629,7 @@ TOOL_SCHEMAS: list[dict] = [
     # -----------------------------------------------------------------------
     {
         "name": "get_chi_squared",
-        "description": "Return χ² and reduced χ² from the last fit.",
+        "description": "Return χ² and reduced χ² of the last fit, as the session's tool reported them (any model).",
         "input_schema": {
             "type": "object",
             "properties": {"session_id": {"type": "string"}},
@@ -644,7 +639,8 @@ TOOL_SCHEMAS: list[dict] = [
     {
         "name": "get_residuals",
         "description": (
-            "Return residuals from the last fit. 'residuals' are the normalised "
+            "Return residuals from the last fit of any model, over the fitted Q "
+            "range. 'residuals' are the normalised "
             "residuals (I−M)/σ; rms close to 1 means the fit matches the error "
             "bars well. Also returns 'rescaled_residual' (r/robust_scale_s, "
             "compares scatter to the data's own robust noise floor instead of the "
@@ -662,7 +658,8 @@ TOOL_SCHEMAS: list[dict] = [
     {
         "name": "get_fit_quality",
         "description": (
-            "Return robust, σ-scale-independent fit-quality diagnostics — the "
+            "Return robust, σ-scale-independent fit-quality diagnostics for the "
+            "last fit of any model — the "
             "preferred way to judge a SAXS fit when reported uncertainties σ may "
             "be mis-scaled (chasing reduced χ²≈1 is then misleading). Key fields: "
             "robust_scale_s (MAD-based; how many × the actual scatter exceeds "
@@ -687,7 +684,7 @@ TOOL_SCHEMAS: list[dict] = [
         },
     },
     {
-        "name": "get_fit_image",
+        "name": "get_unified_fit_image",
         "description": (
             "Capture the current fit as a base64-encoded PNG. "
             "Works before a fit (shows data + model at current parameter values) "
@@ -706,7 +703,7 @@ TOOL_SCHEMAS: list[dict] = [
         },
     },
     {
-        "name": "get_residuals_image",
+        "name": "get_unified_residuals_image",
         "description": (
             "Capture the fit + residuals plot as a base64-encoded PNG. "
             "Requires a completed fit."
@@ -749,7 +746,7 @@ TOOL_SCHEMAS: list[dict] = [
     # Category F — Persistence
     # -----------------------------------------------------------------------
     {
-        "name": "save_fit",
+        "name": "save_unified_fit",
         "description": (
             "Save the fitted result back to NXcanSAS HDF5. "
             "Defaults to overwriting the original file. "
@@ -768,7 +765,7 @@ TOOL_SCHEMAS: list[dict] = [
         },
     },
     {
-        "name": "export_fit_report",
+        "name": "export_unified_fit_report",
         "description": (
             "Export a human-readable fit report. "
             "format='json' for machine-readable; format='markdown' for human review."
@@ -1020,10 +1017,12 @@ TOOL_SCHEMAS: list[dict] = [
     {
         "name": "set_error_handling",
         "description": (
-            "Configure uncertainty handling. Either scale file errors "
-            "(error_scale, 1.0 = unchanged) or switch to fractional errors "
-            "(fractional_error=true with fractional_error_value, e.g. 0.03 = 3%, "
-            "which ignores file σ)."
+            "Configure uncertainty handling. uncertainty_mode: 'data' (file σ "
+            "× error_scale; data without σ get it estimated), 'estimate' (ignore "
+            "file σ, estimate it from the point-to-point scatter, × error_scale; "
+            "random noise only) or 'fraction' (σ = fractional_error_value × |I|, "
+            "e.g. 0.03 = 3%). fractional_error=true is the older form of "
+            "uncertainty_mode='fraction'."
         ),
         "input_schema": {
             "type": "object",
@@ -1032,6 +1031,8 @@ TOOL_SCHEMAS: list[dict] = [
                 "error_scale": {"type": ["number", "null"]},
                 "fractional_error": {"type": ["boolean", "null"]},
                 "fractional_error_value": {"type": ["number", "null"]},
+                "uncertainty_mode": {"type": ["string", "null"],
+                                     "enum": ["data", "estimate", "fraction", None]},
             },
             "required": ["session_id"],
         },
@@ -2468,6 +2469,109 @@ TOOL_SCHEMAS: list[dict] = [
                     "type": ["string", "null"],
                     "description": "Output file path. Defaults to the input file.",
                 },
+            },
+            "required": ["session_id"],
+        },
+    },
+
+    # -----------------------------------------------------------------------
+    # Shared — one verb per action, dispatching on the session's model (1.5.0)
+    # -----------------------------------------------------------------------
+    {
+        "name": "select_model",
+        "description": (
+            "Start a fitting model on the session; replaces any previous model "
+            "and fit. model_name: unified_fit, sizes, simple_fits, modeling, "
+            "waxs_peakfit or carbon_fit. nlevels applies to unified_fit; other "
+            "settings go in options and are passed to the tool's own select "
+            "tool (select_sizes_model: method; select_simple_model: model_name; "
+            "select_waxs_model: bg_shape; select_carbon_model: formula)."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string"},
+                "model_name": {
+                    "type": "string",
+                    "enum": ["unified_fit", "sizes", "simple_fits", "modeling",
+                             "waxs_peakfit", "carbon_fit"],
+                    "default": "unified_fit",
+                },
+                "nlevels": {"type": "integer", "minimum": 1, "maximum": 5, "default": 1,
+                            "description": "Unified Fit only: number of levels."},
+                "options": {"type": "object",
+                            "description": "Passed to the tool's own select function."},
+            },
+            "required": ["session_id"],
+        },
+    },
+    {
+        "name": "run_fit",
+        "description": (
+            "Run the fit of whatever model the session holds, from the current "
+            "parameter values and Q range. options are passed to that tool's own "
+            "run tool (run_unified_fit, run_sizes_fit, run_simple_fit, "
+            "run_modeling_fit, run_waxs_fit, run_carbon_fit), e.g. "
+            "{\"n_mc_runs\": 20} for Monte-Carlo uncertainties. Returns that "
+            "tool's reply."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string"},
+                "options": {"type": "object",
+                            "description": "Options of the tool's own run function."},
+            },
+            "required": ["session_id"],
+        },
+    },
+    {
+        "name": "get_fit_image",
+        "description": (
+            "PNG of the data and the current model (and residuals after a fit), "
+            "for whatever model the session holds."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string"},
+                "width": {"type": "integer", "description": "Pixels; the tool's default when omitted."},
+                "height": {"type": "integer", "description": "Pixels; the tool's default when omitted."},
+                "options": {"type": "object",
+                            "description": "Other options of the tool's image function (e.g. dpi)."},
+            },
+            "required": ["session_id"],
+        },
+    },
+    {
+        "name": "save_fit",
+        "description": (
+            "Save the last fit of the session's model into NXcanSAS HDF5: the "
+            "input file by default, or output_path."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string"},
+                "output_path": {"type": ["string", "null"],
+                                "description": "Output file path. Defaults to the input file."},
+            },
+            "required": ["session_id"],
+        },
+    },
+    {
+        "name": "export_fit_report",
+        "description": (
+            "Report of the last fit of any model. format='json': model, Q range, "
+            "χ², fit-quality scalars and the tool's results. format='markdown': "
+            "the same report as the GUI for Unified Fit and Modeling, a Markdown "
+            "rendering of the JSON for the other tools."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string"},
+                "format": {"type": "string", "enum": ["json", "markdown"], "default": "json"},
             },
             "required": ["session_id"],
         },

@@ -122,10 +122,15 @@ def plot_saxs(
         paths = plot_saxs("sample.h5", content=["data", "unified_fit"])
         print(paths)
     """
+    # No matplotlib.use('Agg') here: switching the backend is process-wide,
+    # and stopped later figures from showing in Jupyter (review 37). Figures
+    # for files only are built with the object API (matplotlib.figure.Figure),
+    # which needs no backend; pyplot, with whatever backend the session has,
+    # is used only when show=True.
     try:
-        import matplotlib
-        matplotlib.use('Agg')   # non-interactive backend for headless use
-        import matplotlib.pyplot as plt
+        from matplotlib.figure import Figure
+        if show:
+            import matplotlib.pyplot as plt
     except ImportError as exc:
         raise ImportError(
             "matplotlib is required for plot_saxs.  Install it with:\n"
@@ -175,17 +180,18 @@ def plot_saxs(
         colors = _gen_colors_mpl(n)
 
         # ── Build figure layout ─────────────────────────────────────────────
+        figsize = (14, 6) if (show_iq and show_dist) else (8, 6) if show_iq else (7, 6)
+        fig = plt.figure(figsize=figsize) if show else Figure(figsize=figsize)
         if show_iq and show_dist:
-            fig, (ax_iq, ax_dist) = plt.subplots(
-                1, 2, figsize=(14, 6),
-                gridspec_kw={'width_ratios': [1.4, 1]},
+            ax_iq, ax_dist = fig.subplots(
+                1, 2, gridspec_kw={'width_ratios': [1.4, 1]},
             )
         elif show_iq:
-            fig, ax_iq = plt.subplots(1, 1, figsize=(8, 6))
+            ax_iq = fig.subplots(1, 1)
             ax_dist = None
         else:
             # size_distribution only
-            fig, ax_dist = plt.subplots(1, 1, figsize=(7, 6))
+            ax_dist = fig.subplots(1, 1)
             ax_iq = None
 
         fig.subplots_adjust(hspace=0.35, wspace=0.35)
@@ -240,7 +246,8 @@ def plot_saxs(
 
         # Skip this chunk entirely if no file yielded plottable data
         if plotted_count == 0:
-            plt.close(fig)
+            if show:
+                plt.close(fig)
             continue
 
         # ── Axes formatting ─────────────────────────────────────────────────
@@ -281,8 +288,7 @@ def plot_saxs(
 
         if show:
             plt.show()
-
-        plt.close(fig)
+            plt.close(fig)
 
     return output_paths
 
@@ -363,12 +369,12 @@ def _load_size_dist(fpath: Path):
 
 def _gen_colors_mpl(n: int) -> list:
     """Return *n* evenly-spaced colours from blue to red (matplotlib format)."""
-    import matplotlib.pyplot as plt
+    import matplotlib
     if n <= 0:
         return []
     if n == 1:
         return ['#3070b0']  # single medium blue
-    cmap = plt.get_cmap('gist_rainbow_r')
+    cmap = matplotlib.colormaps['gist_rainbow_r']
     return [cmap(i / (n - 1)) for i in range(n)]
 
 

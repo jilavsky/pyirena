@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-from pyirena.batch._common import _load_config, _load_data, _result_file
+from pyirena.batch._common import _load_config, _load_data, _result_file, batch_failure
 
 # ---------------------------------------------------------------------------
 # fit_simple — headless Simple Fits API
@@ -38,7 +38,7 @@ def fit_simple(
     save_to_nexus: bool = True,
     no_limits: bool = False,
     load_slit_smeared: Optional[bool] = None,
-) -> Optional[Dict]:
+) -> Dict:
     """
     Fit a single analytical model to one SAS file and save the result.
 
@@ -78,11 +78,11 @@ def fit_simple(
 
     Returns
     -------
-    dict or None
+    dict
         Fit result dict (same structure as ``SimpleFitModel.fit()``), plus
         ``'output_file'`` — the HDF5 file the result was written to, or None
         when nothing was written (``save_to_nexus=False`` or a save error,
-        which is logged).  Returns None on failure.
+        which is logged).  Never None: a failure that leaves no result (unreadable config or data, an exception) returns ``{'success': False, 'message', 'stage', 'output_file': None}`` (``batch._common.batch_failure``; None before 1.5.0).
     """
     _ensure_console()
     from pyirena.core.simple_fits import SimpleFitModel
@@ -101,7 +101,7 @@ def fit_simple(
     else:
         log.info(f"[pyirena.batch.fit_simple] config must be a dict or SimpleFitModel, "
               f"got {type(config).__name__}")
-        return None
+        return batch_failure(f"config must be a dict or SimpleFitModel, got {type(config).__name__}.", 'input')
 
     # ── Load data ────────────────────────────────────────────────────────────
     # "load_slit_smeared" picks the file's _SMR dataset, exactly as Unified,
@@ -114,7 +114,7 @@ def fit_simple(
             config.get('load_slit_smeared', False) if isinstance(config, dict) else False)
     data = _load_data(data_file, load_slit_smeared=load_slit_smeared)
     if data is None:
-        return None
+        return batch_failure(f"Could not load the data file {data_file!r}.", 'load')
 
     q = np.asarray(data.get('Q', data.get('q', [])), dtype=float)
     I = np.asarray(data.get('Intensity', data.get('intensity', [])), dtype=float)
@@ -153,7 +153,7 @@ def fit_simple(
     if len(run.data.q) < 2:
         log.info(f"[pyirena.batch.fit_simple] Too few data points after Q masking "
                  f"({len(run.data.q)} points, need ≥ 2).")
-        return None
+        return batch_failure(f"Too few data points after Q masking ({len(run.data.q)}, need at least 2).", 'fit')
     result = run.result
 
     if not result.get('success'):
@@ -220,7 +220,7 @@ def fit_simple_from_config(
     save_to_nexus: bool = True,
     with_uncertainty: bool = False,
     n_mc_runs: int = 10,
-) -> Optional[Dict]:
+) -> Dict:
     """Fit a Simple Fits model using parameters from a pyIrena config file.
 
     Thin wrapper around :func:`fit_simple` that reads the ``simple_fits``
@@ -247,17 +247,16 @@ def fit_simple_from_config(
 
     Returns
     -------
-    dict or None
+    dict
         Fit result dict (same structure as :meth:`SimpleFitModel.fit`) with
-        ``'success'`` and ``'message'`` keys guaranteed.
-        Returns None if the config cannot be read.
+        ``'success'`` and ``'message'`` keys guaranteed. Never None: a failure that leaves no result (unreadable config or data, an exception) returns ``{'success': False, 'message', 'stage', 'output_file': None}`` (``batch._common.batch_failure``; None before 1.5.0).
     """
     _ensure_console()
     config_file = Path(config_file)
     config = _load_config(config_file)
     if config is None:
         log.error(f"[pyirena.batch.fit_simple_from_config] Cannot load config: {config_file}")
-        return None
+        return batch_failure(f"Could not read the config file {config_file!r}.", 'config')
 
     # The one envelope reader and translator (AGENTS.md invariant 6), shared
     # with analyze: GUI param_limits/param_fixed spelling, the envelope's
@@ -268,7 +267,7 @@ def fit_simple_from_config(
         setup = build_setup(config, 'simple_fits')
     except ConfigError as exc:
         log.info(f"[pyirena.batch.fit_simple_from_config] {exc}")
-        return {'success': False, 'message': str(exc)}
+        return batch_failure(str(exc), 'config')
 
     # Pass the built model rather than the dict: fit_simple() would otherwise
     # re-run from_dict() on a section still spelling 'param_limits', losing
@@ -287,9 +286,6 @@ def fit_simple_from_config(
         no_limits=bool(sf_cfg.get('no_limits', False)),
         load_slit_smeared=setup.load_slit_smeared,
     )
-
-    if result is None:
-        return {'success': False, 'message': 'fit_simple returned None (data load failure?)'}
 
     # Normalise error key so BatchWorker can always call result.get('message')
     if not result.get('success'):

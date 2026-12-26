@@ -147,19 +147,12 @@ def _load(path: str) -> tuple[Optional[dict], Optional[dict]]:
             code="UNSORTED_Q",
         )
 
-    error = data.get("Error")
+    from pyirena.batch._common import _error_or_generated
     data["Q"] = q
     data["Intensity"] = intensity
-    data["_generated_error_fraction"] = None
-    if error is not None:
-        data["Error"] = np.asarray(error, dtype=float)
-    else:
-        # The user's "Generated uncertainty fraction", as the GUI and batch
-        # use (it was a fixed 5 % here); recorded in the output provenance.
-        from pyirena.state.state_manager import text_import_settings
-        frac = float(text_import_settings()["error_fraction"])
-        data["Error"] = np.abs(intensity) * frac
-        data["_generated_error_fraction"] = frac
+    # σ not measured (estimated by the reader or here, 1.5.0): recorded in
+    # the output provenance as batch does.
+    data["Error"], data["_uncertainty_provenance"] = _error_or_generated(data)
     data["_source_path"] = file_p      # the file the caller named (labels)
     data["_h5_path"] = actual          # the HDF5 file read (copied on save)
     data.setdefault("is_nxcansas", True)
@@ -375,8 +368,8 @@ def _save_manip(
         return None, collision
 
     for d in (source, *operands):
-        if d.get("_generated_error_fraction") is not None:
-            result.metadata["generated_uncertainty_fraction"] = d["_generated_error_fraction"]
+        if d.get("_uncertainty_provenance"):
+            result.metadata.update(d["_uncertainty_provenance"])
 
     if slit_length is None:
         slit_length = float(
@@ -1233,8 +1226,8 @@ def merge_datasets(
         "is_slit_smeared_merged": result.is_slit_smeared_merged,
     }
     for d in (data1, data2):
-        if d.get("_generated_error_fraction") is not None:
-            merge_result_dict["generated_uncertainty_fraction"] = d["_generated_error_fraction"]
+        if d.get("_uncertainty_provenance"):
+            merge_result_dict.update(d["_uncertainty_provenance"])
     try:
         out_path = save_merged_data(
             output_folder=out_folder,
