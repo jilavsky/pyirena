@@ -431,3 +431,58 @@ def load_waxs_peakfit_results(filepath: Path) -> Dict:
         result["peak_curves"] = peak_curves
 
     return result
+
+
+# ---------------------------------------------------------------------------
+# Data Selector results table (io/results_table.py calls this)
+# ---------------------------------------------------------------------------
+
+_TABLE_PEAK_COLS = ('shape', 'Q0', 'Q0_std', 'A', 'A_std', 'FWHM', 'FWHM_std',
+                    'eta', 'eta_std', 'area', 'area_std')
+
+
+def results_table(results: list) -> tuple:
+    """WAXS Peak Fit columns of the Data Selector's results table.
+
+    Args:
+        results: :func:`load_waxs_peakfit_results` dicts, one per file (None
+            for a file without a WAXS result).
+
+    Returns:
+        ``(headers, rows)``; one row per entry of *results*, empty cells None.
+        The peak area is the stored one, recomputed for files written before
+        it was stored.
+    """
+    from pyirena.core.waxs_peakfit import peak_area, peak_area_std
+
+    n_peaks = max([int((r or {}).get('n_peaks', 0)) for r in results] + [0])
+    headers = ['WP_n_peaks', 'WP_bg_shape', 'WP_chi2', 'WP_reduced_chi2',
+               'WP_dof', 'WP_q_min', 'WP_q_max']
+    headers += [f'WP_peak{k}_{c}' for k in range(1, n_peaks + 1) for c in _TABLE_PEAK_COLS]
+    rows = []
+    for r in results:
+        if r is None:
+            rows.append([None] * len(headers))
+            continue
+        row = [int(r.get('n_peaks', 0)), r.get('bg_shape'), r.get('chi_squared'),
+               r.get('reduced_chi_squared'), int(r.get('dof', 0)), r.get('q_min'),
+               r.get('q_max')]
+        peaks, peaks_std = r.get('peaks', []), r.get('peaks_std', [])
+        for i in range(n_peaks):
+            if i >= len(peaks):
+                row += [None] * len(_TABLE_PEAK_COLS)
+                continue
+            pk = peaks[i]
+            pstd = peaks_std[i] if i < len(peaks_std) else {}
+            area, area_std = pk.get('area'), pk.get('area_std')
+            if area is None:
+                area = peak_area(pk.get('shape', 'Gauss'), pk)
+                area_std = peak_area_std(pk.get('shape', 'Gauss'), pk, pstd)
+            row += [pk.get('shape'),
+                    pk.get('Q0', {}).get('value'), pstd.get('Q0'),
+                    pk.get('A', {}).get('value'), pstd.get('A'),
+                    pk.get('FWHM', {}).get('value'), pstd.get('FWHM'),
+                    pk.get('eta', {}).get('value') if 'eta' in pk else None, pstd.get('eta'),
+                    area, area_std]
+        rows.append(row)
+    return headers, rows

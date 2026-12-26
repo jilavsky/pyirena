@@ -511,3 +511,104 @@ def load_modeling_results(
             result['populations'].append(pop_dict)
 
     return result
+
+
+# ---------------------------------------------------------------------------
+# Data Selector results table (io/results_table.py calls this)
+# ---------------------------------------------------------------------------
+
+#: Column prefixes for the population types whose parameter names recur.
+TABLE_POP_COL_PREFIX = {'guinier_porod': 'gp_', 'mass_fractal': 'mf_', 'surface_fractal': 'sf2_'}
+TABLE_PREFIXED_POP_TYPES = ('guinier_porod', 'mass_fractal', 'surface_fractal')
+
+
+def enabled_populations(result: dict) -> list:
+    """Populations stored in a Modeling result (only active ones are saved)."""
+    return [p for p in (result or {}).get('populations', []) if p.get('enabled', True)]
+
+
+def population_index(pop: dict, position: int) -> int:
+    """The population's own 1-based index (``population_index``).
+
+    Files store only active populations, each with its true index; a fit with
+    populations 1 and 3 puts population 3 under the P3 columns. Falls back to
+    the 1-based position for a file without the attribute.
+    """
+    try:
+        idx = int(pop.get('population_index') or 0)
+    except (TypeError, ValueError):
+        idx = 0
+    return idx if idx > 0 else position + 1
+
+
+def results_table(results: list) -> tuple:
+    """Modeling columns of the Data Selector's results table.
+
+    Column groups are numbered by the population's own index (as the Data
+    Explorer selects them), so the width is the highest index present.
+    Distribution, form-factor and structure-factor parameter columns are the
+    union of the keys present, so a new form or structure factor appears
+    without a hand-kept list.
+
+    Args:
+        results: :func:`load_modeling_results` dicts, one per file (None for
+            a file without a Modeling result).
+
+    Returns:
+        ``(headers, rows)``; one row per entry of *results*, empty cells None.
+    """
+    n_pops = 0
+    dist_k, ff_k, sf_k = set(), set(), set()
+    for r in results:
+        pops = enabled_populations(r)
+        n_pops = max([n_pops] + [population_index(p, j) for j, p in enumerate(pops)])
+        for p in pops:
+            if p.get('pop_type', 'size_dist') != 'size_dist':
+                continue
+            dist_k.update((p.get('dist_params') or {}).keys())
+            ff_k.update((p.get('ff_params') or {}).keys())
+            sf_k.update((p.get('sf_params') or {}).keys())
+    dist_k, ff_k, sf_k = sorted(dist_k), sorted(ff_k), sorted(sf_k)
+    P = POPULATION_RESULT_PARAMS
+    pop_cols = (
+        ['type', 'label', 'dist_type', 'scale', 'contrast', 'form_factor']
+        + [f'dist_{k}' for k in dist_k] + [f'ff_{k}' for k in ff_k]
+        + ['structure_factor'] + [f'sf_{k}' for k in sf_k]
+        + ['vol_fraction', 'mean_r', 'r_total_mean']
+        + list(P['unified_level'])                       # bare names, as before
+        + ['peak_type'] + list(P['diffraction_peak'])
+        + [f'{TABLE_POP_COL_PREFIX[t]}{n}' for t in TABLE_PREFIXED_POP_TYPES for n in P[t]]
+    )
+    headers = ['MOD_chi2', 'MOD_background', 'MOD_q_min', 'MOD_q_max', 'MOD_n_pops']
+    headers += [f'MOD_P{k}_{c}' for k in range(1, n_pops + 1) for c in pop_cols]
+    rows = []
+    for r in results:
+        if r is None:
+            rows.append([None] * len(headers))
+            continue
+        pops = enabled_populations(r)
+        by_index = {population_index(p, j): p for j, p in enumerate(pops)}
+        row = [r.get('chi_squared'), r.get('background'), r.get('q_min'), r.get('q_max'),
+               len(pops)]
+        for k in range(1, n_pops + 1):
+            pop = by_index.get(k)
+            if pop is None:
+                row += [None] * len(pop_cols)
+                continue
+            pt = pop.get('pop_type', 'size_dist')
+            derived = pop.get('derived', {})
+            dp = pop.get('dist_params', {}) or {}
+            ffp = pop.get('ff_params', {}) or {}
+            sfp = pop.get('sf_params', {}) or {}
+            row += [pt, pop.get('label', ''), pop.get('dist_type'), pop.get('scale'),
+                    pop.get('contrast'), pop.get('form_factor')]
+            row += [dp.get(k2) for k2 in dist_k] + [ffp.get(k2) for k2 in ff_k]
+            row += [pop.get('structure_factor')] + [sfp.get(k2) for k2 in sf_k]
+            row += [derived.get('volume_fraction'), derived.get('vol_mean_r'),
+                    derived.get('r_total_mean')]
+            row += [pop.get(n) if pt == 'unified_level' else None for n in P['unified_level']]
+            row += [pop.get('peak_type')] + [pop.get(n) for n in P['diffraction_peak']]
+            for t in TABLE_PREFIXED_POP_TYPES:
+                row += [pop.get(n) if pt == t else None for n in P[t]]
+        rows.append(row)
+    return headers, rows

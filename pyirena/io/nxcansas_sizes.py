@@ -531,3 +531,40 @@ def print_sizes_results(results: dict) -> None:
         print(f"  R range:         {r.min():.1f} – {r.max():.1f} Å")
     print(f"  Timestamp:       {results.get('timestamp', 'N/A')}")
     print("=" * 60)
+
+
+# ---------------------------------------------------------------------------
+# Data Selector results table (io/results_table.py calls this)
+# ---------------------------------------------------------------------------
+
+#: (column header, key in the loaded dict), in table order.
+_TABLE_COLUMNS = (
+    ('SD_method', 'method'), ('SD_shape', 'shape'), ('SD_chi2', 'chi_squared'),
+    ('SD_volume_fraction', 'volume_fraction'), ('SD_volume_fraction_std', 'volume_fraction_std'),
+    ('SD_rg', 'rg'), ('SD_rg_std', 'rg_std'), ('SD_peak_r_std', 'peak_r_std'),
+    ('SD_n_iterations', 'n_iterations'), ('SD_q_power', 'q_power'),
+    ('SD_contrast', 'contrast'), ('SD_aspect_ratio', 'aspect_ratio'),
+    ('SD_background', 'background'), ('SD_error_scale', 'error_scale'),
+    ('SD_power_law_B', 'power_law_B'), ('SD_power_law_P', 'power_law_P'),
+    ('SD_r_min', 'r_min'), ('SD_r_max', 'r_max'), ('SD_n_bins', 'n_bins'),
+    ('SD_log_spacing', 'log_spacing'),
+    ('SD_cursor_q_min', 'cursor_q_min'), ('SD_cursor_q_max', 'cursor_q_max'),
+    # Added in 1.5.0, after the existing columns so their positions are kept.
+    ('SD_r_rms_volume', 'r_rms_volume'),
+)
+
+
+def results_table(results: list) -> tuple:
+    """Size Distribution columns of the Data Selector's results table.
+
+    Args:
+        results: :func:`load_sizes_results` dicts, one per file (None for a
+            file without a Sizes result).
+
+    Returns:
+        ``(headers, rows)``; one row per entry of *results*, empty cells None.
+    """
+    headers = [h for h, _ in _TABLE_COLUMNS]
+    rows = [[None] * len(headers) if r is None else [r.get(k) for _, k in _TABLE_COLUMNS]
+            for r in results]
+    return headers, rows
