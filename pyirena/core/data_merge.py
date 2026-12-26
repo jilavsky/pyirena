@@ -16,6 +16,7 @@ import numpy as np
 from scipy.optimize import minimize
 
 from pyirena.core.data_manipulation import _conforming_dq
+from pyirena.core.interpolation import interp_loglog
 
 log = logging.getLogger(__name__)
 
@@ -627,8 +628,7 @@ class DataMerge:
         if mask2_all.sum() < 1:
             return None
 
-        q2_valid = q2_adj[mask2_all]
-        I2_valid = I2[mask2_all]
+        q2_valid = q2_adj[mask2_all]          # sets the range; see the interpolation below
         q2_min = float(q2_valid.min())
         q2_max = float(q2_valid.max())
 
@@ -641,13 +641,16 @@ class DataMerge:
         I1_ov  = I1[mask1_clipped]
         dI1_ov = dI1[mask1_clipped]
 
-        # Interpolate DS2 onto DS1's Q positions (log-log)
+        # Interpolate DS2 onto DS1's Q positions (log-log), from every finite
+        # DS2 point: a target next to a measured I <= 0 point gets NaN and is
+        # skipped, never bridged (core/interpolation.py; decided 26-12-2026).
+        fin2 = np.isfinite(I2) & np.isfinite(q2_adj)
         try:
-            I2_interp = self._interp_loglog(q1_ov, q2_valid, I2_valid)
+            I2_interp = interp_loglog(q1_ov, q2_adj[fin2], I2[fin2])
         except Exception:
             return None
 
-        # Discard any NaN results (should not occur after range clipping, but be safe)
+        # Discard NaN results (targets next to an I <= 0 point of DS2)
         good = np.isfinite(I2_interp) & (I2_interp > 0)
         if good.sum() < 2:
             return None
@@ -883,13 +886,21 @@ class DataMerge:
             & (I2_adj > 0) & np.isfinite(I2_adj) & np.isfinite(q2_adj)
         )
 
+        # Never bridge a *measured* I <= 0 point of DS1 (decided 26-12-2026):
+        # targets next to one are left out. Judged on the measured I1, not on
+        # I1 minus the trial background, so the point set does not depend on
+        # the parameters (otherwise a large background could lower χ² by
+        # dropping points).
+        fin1 = np.isfinite(I1) & np.isfinite(q1_adj)
+        blocked = ~np.isfinite(interp_loglog(q2_adj[mask2], q1_adj[fin1], I1[fin1]))
+        if np.any(blocked):
+            mask2 = mask2.copy()
+            mask2[np.flatnonzero(mask2)[blocked]] = False
         if mask2.sum() < 1:
             return 1e30
 
         try:
-            I1_interp = self._interp_loglog(
-                q2_adj[mask2], q1_adj[mask1], I1_adj[mask1]
-            )
+            I1_interp = interp_loglog(q2_adj[mask2], q1_adj[mask1], I1_adj[mask1])
         except Exception:
             return 1e30
 
@@ -940,24 +951,3 @@ class DataMerge:
 
         return q1, I1_adj, q2, I2
 
-    @staticmethod
-    def _interp_loglog(
-        q_target: np.ndarray,
-        q_known: np.ndarray,
-        I_known: np.ndarray,
-    ) -> np.ndarray:
-        """Interpolate I at q_target using log-log linear interpolation.
-
-        q_known and I_known must be positive and finite (caller is responsible).
-        Out-of-range q_target values return NaN (no extrapolation).
-
-        Returns I values in linear units.
-        """
-        log_I = np.interp(
-            np.log10(q_target),
-            np.log10(q_known),
-            np.log10(I_known),
-            left=float('nan'),
-            right=float('nan'),
-        )
-        return 10.0 ** log_I

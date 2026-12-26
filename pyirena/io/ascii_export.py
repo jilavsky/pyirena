@@ -50,6 +50,7 @@ from typing import Optional
 import h5py
 import numpy as np
 
+from pyirena.core.interpolation import interp_loglog, interp_uncertainty_loglog
 from pyirena.io.h5open import open_h5
 
 # Tools whose result groups can be exported as a 4-column model file.
@@ -908,30 +909,18 @@ def _resample_dI(primary: dict, Q_target):
     if Q_target is None:
         return None
     Q_src = primary.get("Q")
+    I_src = primary.get("I")
     dI_src = primary.get("Idev")
-    if Q_src is None or dI_src is None:
+    if Q_src is None or dI_src is None or I_src is None:
         return None
-    return _interp_loglog(Q_target, Q_src, dI_src)
+    # Relative error carried log-log, as everywhere else (core/interpolation.py)
+    return interp_uncertainty_loglog(Q_target, Q_src, I_src, dI_src)
 
 
 def _interp_loglog(q_new, q_src, y_src):
-    """Linear interpolation in log10 space; out-of-range returns NaN."""
-    q_new = np.asarray(q_new, dtype=float)
-    q_src = np.asarray(q_src, dtype=float)
-    y_src = np.asarray(y_src, dtype=float)
-    mask = (q_src > 0) & (y_src > 0) & np.isfinite(q_src) & np.isfinite(y_src)
-    if mask.sum() < 2:
-        return np.full_like(q_new, np.nan)
-    lq_src = np.log10(q_src[mask])
-    ly_src = np.log10(y_src[mask])
-    out = np.full_like(q_new, np.nan, dtype=float)
-    pos = q_new > 0
-    if not np.any(pos):
-        return out
-    lq_new = np.log10(q_new[pos])
-    ly_new = np.interp(lq_new, lq_src, ly_src, left=np.nan, right=np.nan)
-    out[pos] = 10.0 ** ly_new
-    return out
+    """y at q_new, log-log; NaN outside the range or next to y <= 0 (never
+    bridged). The shared rule of core/interpolation.py."""
+    return interp_loglog(q_new, q_src, y_src)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
