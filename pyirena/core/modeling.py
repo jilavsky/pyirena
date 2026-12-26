@@ -51,6 +51,7 @@ import numpy as np
 from scipy.optimize import differential_evolution, least_squares, minimize
 from scipy.special import erf as _scipy_erf
 
+from pyirena.core import peak_shapes as _ps
 from pyirena.core.unified import sphere_amplitude as _sphere_amplitude
 
 log = logging.getLogger(__name__)
@@ -889,8 +890,10 @@ def _diffraction_peak_intensity(
     """Gaussian, Lorentzian, or pseudo-Voigt diffraction peak."""
     dq = q - pop.position
     w  = max(pop.width, 1e-10)
-    g  = np.exp(-dq ** 2 / (2.0 * w ** 2))
-    l  = 1.0 / (1.0 + (dq / w) ** 2)
+    # Shared shapes (core/peak_shapes.py): width is σ of the Gaussian and
+    # HWHM of the Lorentzian, this tool's convention.
+    g  = _ps.gaussian(dq, w)
+    l  = _ps.lorentzian(dq, w)
     if pop.peak_type == 'gaussian':
         return pop.amplitude * g
     if pop.peak_type == 'lorentzian':
@@ -969,14 +972,9 @@ def _diffraction_peak_derivs(q: np.ndarray, pop) -> dict:
     """∂I/∂param for a diffraction peak; keys position, amplitude, width, eta_voigt."""
     dq = q - pop.position
     w = max(pop.width, 1e-10)
-    g = np.exp(-dq ** 2 / (2.0 * w ** 2))
-    lor = 1.0 / (1.0 + (dq / w) ** 2)
+    g, dg_pos, dg_w = _ps.gaussian_derivs(dq, w)
+    lor, dl_pos, dl_w = _ps.lorentzian_derivs(dq, w)
     A = pop.amplitude
-
-    dg_pos = g * (dq / w ** 2)
-    dg_w = g * (dq ** 2 / w ** 3)
-    dl_pos = (2.0 * dq / w ** 2) * lor ** 2
-    dl_w = (2.0 * dq ** 2 / w ** 3) * lor ** 2
 
     if pop.peak_type == 'gaussian':
         return {'amplitude': g, 'position': A * dg_pos, 'width': A * dg_w,

@@ -41,6 +41,8 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 from scipy import optimize, signal
 
+from pyirena.core import peak_shapes as _ps
+
 log = logging.getLogger(__name__)
 
 # ===========================================================================
@@ -128,15 +130,16 @@ _LN2 = np.log(2.0)
 
 
 def gauss_peak(q: np.ndarray, A: float, Q0: float, FWHM: float) -> np.ndarray:
-    """Gaussian peak: height A at Q0, full-width-half-max = FWHM."""
-    sigma = FWHM / (2.0 * np.sqrt(2.0 * _LN2))
-    return A * np.exp(-0.5 * ((q - Q0) / sigma) ** 2)
+    """Gaussian peak: height A at Q0, full-width-half-max = FWHM.
+
+    Shapes come from :mod:`pyirena.core.peak_shapes` (shared with Modeling).
+    """
+    return A * _ps.gaussian(q - Q0, FWHM / _ps.FWHM_PER_SIGMA)
 
 
 def lorentz_peak(q: np.ndarray, A: float, Q0: float, FWHM: float) -> np.ndarray:
     """Lorentzian (Cauchy) peak: height A at Q0, FWHM = FWHM."""
-    gamma = FWHM / 2.0
-    return A * gamma ** 2 / ((q - Q0) ** 2 + gamma ** 2)
+    return A * _ps.lorentzian(q - Q0, FWHM / 2.0)
 
 
 def pseudo_voigt_peak(q: np.ndarray, A: float, Q0: float, FWHM: float,
@@ -268,28 +271,16 @@ PEAK_SHAPES_WITH_JAC: frozenset = frozenset({"Gauss", "Lorentz", "Pseudo-Voigt"}
 
 def _gauss_peak_derivs(q, A, Q0, FWHM):
     """Partial derivatives of :func:`gauss_peak` → dict keyed by param name."""
-    sigma = FWHM / (2.0 * np.sqrt(2.0 * _LN2))
-    peak = A * np.exp(-0.5 * ((q - Q0) / sigma) ** 2)
-    return {
-        "A": peak / A if A != 0 else np.exp(-0.5 * ((q - Q0) / sigma) ** 2),
-        "Q0": peak * (q - Q0) / sigma ** 2,
-        # sigma ∝ FWHM, so d/dFWHM = peak·(q-Q0)²/sigma² · (1/FWHM)
-        "FWHM": peak * ((q - Q0) ** 2 / sigma ** 2) / FWHM,
-    }
+    g, dg_c, dg_s = _ps.gaussian_derivs(q - Q0, FWHM / _ps.FWHM_PER_SIGMA)
+    # σ = FWHM / FWHM_PER_SIGMA, so ∂/∂FWHM = ∂/∂σ / FWHM_PER_SIGMA
+    return {"A": g, "Q0": A * dg_c, "FWHM": A * dg_s / _ps.FWHM_PER_SIGMA}
 
 
 def _lorentz_peak_derivs(q, A, Q0, FWHM):
     """Partial derivatives of :func:`lorentz_peak` → dict keyed by param name."""
-    gamma = FWHM / 2.0
-    denom = (q - Q0) ** 2 + gamma ** 2
-    peak = A * gamma ** 2 / denom
-    # d/dgamma = A·2γ·(q-Q0)²/denom²;  dgamma/dFWHM = 1/2
-    dgamma = A * 2.0 * gamma * (q - Q0) ** 2 / denom ** 2
-    return {
-        "A": peak / A if A != 0 else gamma ** 2 / denom,
-        "Q0": A * gamma ** 2 * (2.0 * (q - Q0)) / denom ** 2,
-        "FWHM": dgamma * 0.5,
-    }
+    lor, dl_c, dl_h = _ps.lorentzian_derivs(q - Q0, FWHM / 2.0)
+    # HWHM = FWHM / 2, so ∂/∂FWHM = ½ ∂/∂HWHM
+    return {"A": lor, "Q0": A * dl_c, "FWHM": A * dl_h * 0.5}
 
 
 def eval_peak_derivs(q: np.ndarray, shape: str, params: Dict) -> Dict[str, np.ndarray]:
