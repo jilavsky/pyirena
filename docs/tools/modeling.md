@@ -843,6 +843,12 @@ where `f_sph(x) = 3(sin x − x·cos x)/x³` (normalised sphere amplitude) and V
 > The G-matrix is normalised as G = |F_cs|²/V_total × 1e-4, so that
 > `I(Q) = G × vol_dist × dr` gives the correct cm⁻¹ intensity when vol_dist
 > integrates to the total-particle volume fraction.
+>
+> This is the only volume definition, deliberately. Igor Irena lets you declare
+> another particle volume (for example the shell alone when the core matches the
+> solvent); pyIrena does not. To get a shell-only or core-only volume fraction,
+> multiply `scale` by V_shell/V_total or V_core/V_total, averaged over the
+> volume distribution (for a narrow distribution, the ratio at the mean size).
 
 (modeling-structure-factors)=
 ### Structure Factors

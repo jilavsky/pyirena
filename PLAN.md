@@ -219,6 +219,19 @@ The cheap, high-value guard is in place: `publish.yml` verifies the release tag
 equals the `pyproject.toml` version. Gating publish on a re-run of the Tests
 workflow, and reusing exact previously-validated artifacts, are deferred.
 
+### A user-selectable particle volume for core-shell shapes
+
+*Decided 26-12-2026 (year-end review finding 18).* Modeling's core-shell,
+core-shell-shell and core-shell spheroid shapes use the whole-particle volume
+(core plus all shells) for the volume fraction, the number↔volume conversion
+and number densities, as documented in `docs/tools/modeling.md`. Igor Irena
+lets the user declare a different volume (shell only, core only); every
+downstream quantity and every reader of saved results then has to know which
+was chosen, and the GUI and options got messy. Kept as one convention until
+users ask; the reasoning is next to the code in `core/form_factors.py`
+("VOLUME CONVENTION"). A selectable definition would have to be stored with
+the results so old files keep their meaning.
+
 ---
 
 ## How this file is used

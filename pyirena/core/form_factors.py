@@ -450,6 +450,19 @@ def _build_g_cylinder_length(
 # ENTIRE particle (core + shell).  The ``scale`` parameter encodes the
 # total-particle volume fraction Vf, NOT the core-only volume fraction.
 #
+# DECISION (Jan Ilavsky, 26-12-2026, year-end review finding 18): this is
+# the only volume definition, on purpose.  Users disagree about "the particle
+# volume" of a core-shell particle (shell only when the core matches the
+# solvent, core only, or core + shell), and Igor Irena lets the user declare
+# it.  That choice multiplied GUI options and arguments, and every downstream
+# quantity (volume fraction, number density, number<->volume conversion,
+# specific surface) and every reader of saved results then had to know which
+# definition was used.  pyIrena keeps one documented convention
+# (docs/tools/modeling.md, "Volume convention") and converts nothing.
+# Revisit only if users ask; a selectable definition would have to be stored
+# with the results so old files keep their meaning.  Also applies to
+# core-shell-shell and core-shell spheroids (see ensemble_rg below).
+#
 # The `contrast` argument is accepted for API consistency but ignored.
 #
 # Polydispersity modes — what the r_grid axis represents:
@@ -834,7 +847,8 @@ CONTRAST_FREE_FORM_FACTORS: frozenset = frozenset(FORM_FACTOR_PARAMS) - {
 # against its own G matrix at Q → 0.
 #
 # VOLUME CONVENTION (unchanged): the volume of the ENTIRE particle, core plus
-# all shells, so ``scale`` is the whole-particle volume fraction.
+# all shells, so ``scale`` is the whole-particle volume fraction.  The only
+# definition by decision; see the DECISION note at the core-shell builders.
 
 #: Core-shell shapes: polydispersity axis → concentric interfaces.
 _CORE_SHELL_SHAPES = frozenset({
