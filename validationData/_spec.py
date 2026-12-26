@@ -255,6 +255,54 @@ def unified_one_level_slitsmeared():
     return q, I, meta
 
 
+def unified_slitsmeared_lowq():
+    # Review finding 14: slit smearing with evenly spaced slit points
+    # overestimated a model still steep at Q << SL (below Q ~ SL/130).  This
+    # curve is still Q^-4 at Qmin = 1e-4 = SL/300, where the old pyIrena grid
+    # was +16 % high; fitting it with that grid gives B_2 +27 %, chi^2 2.9.
+    # Level 1 = small particles with a visible Guinier knee; level 2 = a
+    # power law of much larger structure whose Guinier region is below Qmin
+    # (G_2 = 0, Rg_2 = 1e10: power law only), cut off at Rg_1.
+    G1, Rg1, P1 = 50.0, 150.0, 4.00
+    B1 = float(M.unified_B_from_G(G1, Rg1, P1))
+    G2, Rg2, P2, B2 = 0.0, 1.0e10, 4.00, 2.0e-9
+    bg, SL = 0.010, 0.030
+    q = logq(1e-4, 0.30, 400)
+
+    def ideal(qq):
+        return (M.unified_level(qq, G1, Rg1, B1, P1)
+                + M.unified_level(qq, G2, Rg2, B2, P2, RgCO=Rg1) + bg)
+
+    I = M.slit_smear(ideal, q, SL)
+    meta = dict(
+        tool="Unified Fit (slit smearing)",
+        model="Two-level Unified, level 2 a power law still steep at Qmin, "
+              "infinite-slit smeared",
+        equation=("I_smr(Q) = (1/SL) INT_0^SL I_ideal(sqrt(Q^2+l^2)) dl,  I_ideal = "
+                  "SUM_i [G_i exp(-Q^2 Rg_i^2/3) + B_i/Q*_i^P_i exp(-Q^2 RgCO_i^2/3)] + bg"),
+        parameters=[
+            P("G_1", G1, "1/cm"), P("Rg_1", Rg1, "A"),
+            P("P_1", P1, "-"), P("B_1", B1, "cm^-1 A^-P", "smooth join to G_1, Rg_1"),
+            P("RgCO_1", 0.0, "A"),
+            P("G_2", G2, "1/cm", "held: power-law-only level"),
+            P("Rg_2", Rg2, "A", "held: Guinier region far below Qmin"),
+            P("P_2", P2, "-"), P("B_2", B2, "cm^-1 A^-P"),
+            P("RgCO_2", Rg1, "A", "linked to Rg of level 1"),
+            P("background", bg, "1/cm"),
+            P("slit_length_dQl", SL, "1/A", "written as entry/sasdata/dQl in the HDF5"),
+        ],
+        derived=[
+            P("Qmin / SL", 1e-4 / SL, "-",
+              "below ~1/130 the pre-fix evenly spaced slit grid overestimated "
+              "a steep model (review finding 14)"),
+            P("Irena setup", "Unified, 2 levels, slit-smeared data (dQl from the file); "
+              "level 2: G = 0 and Rg = 1e10 held, link RgCO to level 1", "-"),
+        ],
+        slit_length=SL,
+    )
+    return q, I, meta
+
+
 # ===========================================================================
 # Modeling
 # ===========================================================================

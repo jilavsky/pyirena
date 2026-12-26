@@ -17,7 +17,6 @@ these need real work, a decision, or carry risk of breaking scripts.*
 
 ### Validation rows for fixed findings
 
-- A slit-smeared Unified case with Qmin near 1e-4 (#14).
 - Core-shell-shell with a number distribution (#18).
 
 ### Follow-ups from finding 37 (fixed 26-12-2026)

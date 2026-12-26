@@ -595,6 +595,122 @@
     }
   },
   {
+    "tool": "Unified Fit (slit smearing)",
+    "model": "Two-level Unified, level 2 a power law still steep at Qmin, infinite-slit smeared",
+    "equation": "I_smr(Q) = (1/SL) INT_0^SL I_ideal(sqrt(Q^2+l^2)) dl,  I_ideal = SUM_i [G_i exp(-Q^2 Rg_i^2/3) + B_i/Q*_i^P_i exp(-Q^2 RgCO_i^2/3)] + bg",
+    "parameters": [
+      {
+        "name": "G_1",
+        "value": 50.0,
+        "unit": "1/cm",
+        "note": ""
+      },
+      {
+        "name": "Rg_1",
+        "value": 150.0,
+        "unit": "A",
+        "note": ""
+      },
+      {
+        "name": "P_1",
+        "value": 4.0,
+        "unit": "-",
+        "note": ""
+      },
+      {
+        "name": "B_1",
+        "value": 4.81192118174623e-07,
+        "unit": "cm^-1 A^-P",
+        "note": "smooth join to G_1, Rg_1"
+      },
+      {
+        "name": "RgCO_1",
+        "value": 0.0,
+        "unit": "A",
+        "note": ""
+      },
+      {
+        "name": "G_2",
+        "value": 0.0,
+        "unit": "1/cm",
+        "note": "held: power-law-only level"
+      },
+      {
+        "name": "Rg_2",
+        "value": 10000000000.0,
+        "unit": "A",
+        "note": "held: Guinier region far below Qmin"
+      },
+      {
+        "name": "P_2",
+        "value": 4.0,
+        "unit": "-",
+        "note": ""
+      },
+      {
+        "name": "B_2",
+        "value": 2e-09,
+        "unit": "cm^-1 A^-P",
+        "note": ""
+      },
+      {
+        "name": "RgCO_2",
+        "value": 150.0,
+        "unit": "A",
+        "note": "linked to Rg of level 1"
+      },
+      {
+        "name": "background",
+        "value": 0.01,
+        "unit": "1/cm",
+        "note": ""
+      },
+      {
+        "name": "slit_length_dQl",
+        "value": 0.03,
+        "unit": "1/A",
+        "note": "written as entry/sasdata/dQl in the HDF5"
+      }
+    ],
+    "derived": [
+      {
+        "name": "Qmin / SL",
+        "value": 0.0033333333333333335,
+        "unit": "-",
+        "note": "below ~1/130 the pre-fix evenly spaced slit grid overestimated a steep model (review finding 14)"
+      },
+      {
+        "name": "Irena setup",
+        "value": "Unified, 2 levels, slit-smeared data (dQl from the file); level 2: G = 0 and Rg = 1e10 held, link RgCO to level 1",
+        "unit": "-",
+        "note": ""
+      }
+    ],
+    "slit_length": 0.03,
+    "name": "unified_slitsmeared_lowq",
+    "folder": "unified",
+    "generated": "2026-12-26",
+    "q_min": 0.0001,
+    "q_max": 0.29999999999999993,
+    "n_points": 400,
+    "q_spacing": "log",
+    "noise": {
+      "model": "sigma = sqrt(I/kappa + (rel*I)^2); I_obs = I + sigma*N(0,1)",
+      "rel_systematic": 0.01,
+      "target_rel_at_5th_percentile": 0.06,
+      "kappa": 26993.95061864285,
+      "seed": 1466936817,
+      "median_relative_error": 0.010127883820689944,
+      "max_relative_error": 0.06150447187932219,
+      "n_points_redrawn": 0
+    },
+    "files": {
+      "ascii": "unified/unified_slitsmeared_lowq.dat",
+      "ascii_ideal": "unified/unified_slitsmeared_lowq_ideal.dat",
+      "nxcansas": "unified/unified_slitsmeared_lowq.h5"
+    }
+  },
+  {
     "tool": "Modeling",
     "model": "Population 1: log-normal spheres.  Population 2: Unified level.",
     "equation": "I(Q) = I_sizedist(Q) + I_unified(Q) + bg",

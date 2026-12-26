@@ -22,11 +22,11 @@ Starting values for every fit were offset from the truth (typically 0.6x) so
 that the tables demonstrate convergence rather than assume it.
 
 
-Generated 2026-12-26 by `validationData/run_validation_report.py` with pyIrena 1.4.0, commit `892b23e+modified`; Python 3.13.13, NumPy 2.5.3, SciPy 1.18.0, h5py 3.16.0, Darwin arm64.
+Generated 2026-12-26 by `validationData/run_validation_report.py` with pyIrena 1.4.0, commit `ca8f3ed+modified`; Python 3.13.13, NumPy 2.5.3, SciPy 1.18.0, h5py 3.16.0, Darwin arm64.
 
-**Summary: 206 of 206 scored comparisons within tolerance** (237 rows in total).
+**Summary: 215 of 215 scored comparisons within tolerance** (247 rows in total).
 
-Over the 98 quantities both packages report, the median deviation from the known truth is **0.19 % for pyIrena and 0.31 % for Irena**, and the median difference **between the two packages is 0.04 %**.
+Over the 105 quantities both packages report, the median deviation from the known truth is **0.22 % for pyIrena and 0.33 % for Irena**, and the median difference **between the two packages is 0.05 %**.
 
 ## Size Distribution
 
@@ -169,6 +169,31 @@ Over the 98 quantities both packages report, the median deviation from the known
 | model vs exact curve: max abs. deviation | % | 0 | 0.41237 |  | 12 | yes |  |  |
 
 > B and P are strongly correlated (B carries units cm^-1 A^-P), so B has a wide tolerance whenever P is a free parameter
+
+> 1.0 expected for a correct model and correct error bars
+
+> fitted model compared point-by-point with <name>_ideal.dat
+
+### `unified_slitsmeared_lowq`
+
+*pyIrena settings — use the same in Irena:* 2 level(s), fit G/Rg/B/P + flat background, TRF, start = 0.60x truth, level 2: G and Rg held (power law only), RgCO linked to Rg_1, slit smearing dQl=0.03
+
+| quantity | unit | true | pyIrena | dev % | tol % | in tol? | **Irena** | **Irena dev %** |
+|---|---|---|---|---|---|---|---|---|
+| G_1 | 1/cm | 50 | 50.3047 | +0.609 | 3 | yes | 50.33 | +0.660 |
+| Rg_1 | A | 150 | 150.572 | +0.381 | 2 | yes | 150.6 | +0.400 |
+| P_1 | - | 4 | 4.02696 | +0.674 | 2 | yes | 4.03 | +0.750 |
+| B_1 | cm^-1 A^-P | 4.81192e-07 | 4.40320e-07 | -8.494 | 25 | yes | 4.356e-7 | -9.475 |
+| P_2 | - | 4 | 4.0007 | +0.018 | 2 | yes | 4.002 | +0.050 |
+| B_2 | cm^-1 A^-P | 2.00000e-09 | 1.98413e-09 | -0.794 | 5 | yes | 1.971e-9 | -1.450 |
+| background | 1/cm | 0.01 | 0.0101267 | +1.267 | 15 | yes | 0.01017 | +1.700 |
+| reduced chi^2 | - | 1 | 0.979363 | -2.064 |  | - |  |  |
+| model vs exact curve: median abs. deviation | % | 0 | 0.183806 |  | 2 | yes |  |  |
+| model vs exact curve: max abs. deviation | % | 0 | 1.22737 |  | 12 | yes |  |  |
+
+> B and P are strongly correlated (B carries units cm^-1 A^-P), so B has a wide tolerance whenever P is a free parameter
+
+> the quantity slit smearing at Q << SL gets wrong (review #14): the pre-fix grid gave +27 %
 
 > 1.0 expected for a correct model and correct error bars
 

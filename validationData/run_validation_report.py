@@ -165,7 +165,8 @@ def fit_unified(meta):
     from pyirena.core.unified import UnifiedFitModel
 
     q, I, dI = load(meta)
-    n_levels = 2 if meta["name"] == "unified_two_level" else 1
+    two_level = meta["name"] in ("unified_two_level", "unified_slitsmeared_lowq")
+    n_levels = 2 if two_level else 1
     m = UnifiedFitModel(n_levels)
     m.background = truth_of(meta, "background") * START_OFFSET
     m.fit_background = True
@@ -175,13 +176,17 @@ def fit_unified(meta):
     else:
         specs = [("G_1", "Rg_1", "P_1", "B_1", None),
                  ("G_2", "Rg_2", "P_2", "B_2", "RgCO_2")]
+    # Power-law-only levels: G and Rg held at truth (G = 0, Rg = 1e10)
+    held_guinier = {"unified_slitsmeared_lowq": {"G_2"}}.get(meta["name"], set())
 
     for lv, (kG, kRg, kP, kB, kCO) in zip(m.levels, specs):
-        lv.G = truth_of(meta, kG) * START_OFFSET
-        lv.Rg = truth_of(meta, kRg) * START_OFFSET
+        held = kG in held_guinier
+        lv.G = truth_of(meta, kG) * (1.0 if held else START_OFFSET)
+        lv.Rg = truth_of(meta, kRg) * (1.0 if held else START_OFFSET)
         lv.P = truth_of(meta, kP) * 0.90
         lv.B = truth_of(meta, kB) * START_OFFSET
-        lv.fit_G = lv.fit_Rg = lv.fit_B = lv.fit_P = True
+        lv.fit_G = lv.fit_Rg = not held
+        lv.fit_B = lv.fit_P = True
         if kCO:
             lv.RgCO = truth_of(meta, kCO)
             lv.link_RGCO = True
@@ -194,21 +199,34 @@ def fit_unified(meta):
     res = m.fit(q, I, dI)
     settings = (f"{n_levels} level(s), fit G/Rg/B/P + flat background, "
                 f"TRF, start = {START_OFFSET:.2f}x truth"
+                + (", level 2: G and Rg held (power law only), RgCO linked to Rg_1"
+                   if held_guinier else "")
                 + (f", slit smearing dQl={meta['slit_length']:g}"
                    if meta.get("slit_length") else ""))
 
     tols = {"G": 3.0, "Rg": 2.0, "P": 2.0, "B": 25.0, "background": 15.0}
+    # Finding 14: B_2 of the steep low-Q power law is what the pre-fix slit
+    # grid got wrong (+27 %); its P_2 is well determined over 2.5 decades, so
+    # B_2 scatters < 2 % across noise draws and gets a tight tolerance.
+    tight_B = {"unified_slitsmeared_lowq": {"B_2": 5.0}}.get(meta["name"], {})
     for lv, (kG, kRg, kP, kB, _kCO) in zip(m.levels, specs):
-        row(meta["name"], meta["tool"], kG, "1/cm", truth_of(meta, kG), lv.G,
-            tols["G"], settings)
-        row(meta["name"], meta["tool"], kRg, "A", truth_of(meta, kRg), lv.Rg,
-            tols["Rg"], settings)
+        if kG not in held_guinier:
+            row(meta["name"], meta["tool"], kG, "1/cm", truth_of(meta, kG), lv.G,
+                tols["G"], settings)
+            row(meta["name"], meta["tool"], kRg, "A", truth_of(meta, kRg), lv.Rg,
+                tols["Rg"], settings)
         row(meta["name"], meta["tool"], kP, "-", truth_of(meta, kP), lv.P,
             tols["P"], settings)
-        row(meta["name"], meta["tool"], kB, "cm^-1 A^-P", truth_of(meta, kB),
-            lv.B, tols["B"], settings,
-            "B and P are strongly correlated (B carries units cm^-1 A^-P), so "
-            "B has a wide tolerance whenever P is a free parameter")
+        if kB in tight_B:
+            row(meta["name"], meta["tool"], kB, "cm^-1 A^-P", truth_of(meta, kB),
+                lv.B, tight_B[kB], settings,
+                "the quantity slit smearing at Q << SL gets wrong (review #14): "
+                "the pre-fix grid gave +27 %")
+        else:
+            row(meta["name"], meta["tool"], kB, "cm^-1 A^-P", truth_of(meta, kB),
+                lv.B, tols["B"], settings,
+                "B and P are strongly correlated (B carries units cm^-1 A^-P), so "
+                "B has a wide tolerance whenever P is a free parameter")
     row(meta["name"], meta["tool"], "background", "1/cm",
         truth_of(meta, "background"), m.background, tols["background"], settings)
     row(meta["name"], meta["tool"], "reduced chi^2", "-", 1.0,

@@ -50,6 +50,7 @@ DATASETS = [
     (S.unified_one_level,               "unified"),
     (S.unified_two_level,               "unified"),
     (S.unified_one_level_slitsmeared,   "unified"),
+    (S.unified_slitsmeared_lowq,        "unified"),
 
     (S.modeling_sizedist_plus_unified,  "modeling"),
     (S.modeling_sizedist_plus_peak,     "modeling"),

@@ -75,27 +75,28 @@ known and deliberately not hidden:
 | 5 | `unified/unified_one_level` | Unified Fit | Single Beaucage Unified level (Guinier + Porod), flat background | 0.0005 – 0.3 | 350 |
 | 6 | `unified/unified_two_level` | Unified Fit | Two-level Beaucage Unified model with level-2 low-Q cut-off | 0.0001 – 0.3 | 450 |
 | 7 | `unified/unified_one_level_slitsmeared` | Unified Fit (slit smearing) | Single Unified level, infinite-slit smeared | 0.0005 – 0.3 | 350 |
-| 8 | `modeling/modeling_sizedist_plus_unified` | Modeling | Population 1: log-normal spheres.  Population 2: Unified level. | 5e-05 – 0.5 | 480 |
-| 9 | `modeling/modeling_sizedist_plus_peak` | Modeling | Population 1: log-normal spheres.  Population 2: Gaussian diffraction peak. | 0.003 – 0.5 | 450 |
-| 10 | `modeling/modeling_hardsphere` | Modeling | Log-normal spheres with a Percus-Yevick hard-sphere structure factor | 0.003 – 0.5 | 450 |
-| 11 | `modeling/modeling_mass_fractal` | Modeling | Mass-fractal aggregate of spherical primary particles (Teixeira 1988) | 0.0003 – 0.3 | 400 |
-| 12 | `modeling/modeling_surface_fractal` | Modeling | Surface-fractal scattering (Teixeira 1988) | 0.0005 – 0.3 | 380 |
-| 13 | `modeling/modeling_guinier_porod` | Modeling | Guinier-Porod model, single level with dimensionality s1 = 1 (rod-like) | 0.002 – 0.4 | 400 |
-| 14 | `simple_fits/simple_guinier` | Simple Fits | Guinier | 0.002 – 0.03 | 200 |
-| 15 | `simple_fits/simple_guinier_rod` | Simple Fits | Guinier Rod | 0.005 – 0.08 | 200 |
-| 16 | `simple_fits/simple_guinier_sheet` | Simple Fits | Guinier Sheet | 0.01 – 0.1 | 200 |
-| 17 | `simple_fits/simple_porod` | Simple Fits | Porod | 0.05 – 0.5 | 200 |
-| 18 | `simple_fits/simple_power_law` | Simple Fits | Power Law | 0.01 – 0.4 | 250 |
-| 19 | `simple_fits/simple_sphere` | Simple Fits | Sphere (monodisperse) + flat background | 0.002 – 0.15 | 500 |
-| 20 | `simple_fits/simple_debye_chain` | Simple Fits | Debye Polymer Chain | 0.003 – 0.3 | 300 |
-| 21 | `simple_fits/simple_debye_bueche` | Simple Fits | Debye-Bueche | 0.002 – 0.2 | 300 |
-| 22 | `simple_fits/simple_hybrid_hermans` | Simple Fits | Hybrid Hermans | 0.0001 – 0.3 | 350 |
-| 23 | `waxs/waxs_three_gauss` | WAXS Peak Fit | Three Gaussian peaks on a linear background | 1.2 – 4 | 700 |
-| 24 | `waxs/waxs_pseudovoigt` | WAXS Peak Fit | Two pseudo-Voigt peaks on a cubic-polynomial background | 1.5 – 4 | 650 |
-| 25 | `merge/merge_usaxs` | Data Merge | Low-Q (USAXS-like) branch of a two-level Unified curve, correct scale | 0.0001 – 0.05 | 300 |
-| 26 | `merge/merge_saxs` | Data Merge | High-Q (SAXS-like) branch of the SAME curve, deliberately mis-scaled by 1.15 | 0.005 – 0.5 | 320 |
-| 27 | `manipulation/manipulate_reference` | Data Manipulation | Reference curve (single Unified level) | 0.001 – 0.3 | 300 |
-| 28 | `manipulation/manipulate_input` | Data Manipulation | The reference curve scaled and offset by known constants | 0.001 – 0.3 | 300 |
+| 8 | `unified/unified_slitsmeared_lowq` | Unified Fit (slit smearing) | Two-level Unified, level 2 a power law still steep at Qmin, infinite-slit smeared | 0.0001 – 0.3 | 400 |
+| 9 | `modeling/modeling_sizedist_plus_unified` | Modeling | Population 1: log-normal spheres.  Population 2: Unified level. | 5e-05 – 0.5 | 480 |
+| 10 | `modeling/modeling_sizedist_plus_peak` | Modeling | Population 1: log-normal spheres.  Population 2: Gaussian diffraction peak. | 0.003 – 0.5 | 450 |
+| 11 | `modeling/modeling_hardsphere` | Modeling | Log-normal spheres with a Percus-Yevick hard-sphere structure factor | 0.003 – 0.5 | 450 |
+| 12 | `modeling/modeling_mass_fractal` | Modeling | Mass-fractal aggregate of spherical primary particles (Teixeira 1988) | 0.0003 – 0.3 | 400 |
+| 13 | `modeling/modeling_surface_fractal` | Modeling | Surface-fractal scattering (Teixeira 1988) | 0.0005 – 0.3 | 380 |
+| 14 | `modeling/modeling_guinier_porod` | Modeling | Guinier-Porod model, single level with dimensionality s1 = 1 (rod-like) | 0.002 – 0.4 | 400 |
+| 15 | `simple_fits/simple_guinier` | Simple Fits | Guinier | 0.002 – 0.03 | 200 |
+| 16 | `simple_fits/simple_guinier_rod` | Simple Fits | Guinier Rod | 0.005 – 0.08 | 200 |
+| 17 | `simple_fits/simple_guinier_sheet` | Simple Fits | Guinier Sheet | 0.01 – 0.1 | 200 |
+| 18 | `simple_fits/simple_porod` | Simple Fits | Porod | 0.05 – 0.5 | 200 |
+| 19 | `simple_fits/simple_power_law` | Simple Fits | Power Law | 0.01 – 0.4 | 250 |
+| 20 | `simple_fits/simple_sphere` | Simple Fits | Sphere (monodisperse) + flat background | 0.002 – 0.15 | 500 |
+| 21 | `simple_fits/simple_debye_chain` | Simple Fits | Debye Polymer Chain | 0.003 – 0.3 | 300 |
+| 22 | `simple_fits/simple_debye_bueche` | Simple Fits | Debye-Bueche | 0.002 – 0.2 | 300 |
+| 23 | `simple_fits/simple_hybrid_hermans` | Simple Fits | Hybrid Hermans | 0.0001 – 0.3 | 350 |
+| 24 | `waxs/waxs_three_gauss` | WAXS Peak Fit | Three Gaussian peaks on a linear background | 1.2 – 4 | 700 |
+| 25 | `waxs/waxs_pseudovoigt` | WAXS Peak Fit | Two pseudo-Voigt peaks on a cubic-polynomial background | 1.5 – 4 | 650 |
+| 26 | `merge/merge_usaxs` | Data Merge | Low-Q (USAXS-like) branch of a two-level Unified curve, correct scale | 0.0001 – 0.05 | 300 |
+| 27 | `merge/merge_saxs` | Data Merge | High-Q (SAXS-like) branch of the SAME curve, deliberately mis-scaled by 1.15 | 0.005 – 0.5 | 320 |
+| 28 | `manipulation/manipulate_reference` | Data Manipulation | Reference curve (single Unified level) | 0.001 – 0.3 | 300 |
+| 29 | `manipulation/manipulate_input` | Data Manipulation | The reference curve scaled and offset by known constants | 0.001 – 0.3 | 300 |
 
 ## Ground truth, dataset by dataset
 
@@ -277,7 +278,39 @@ Noise: κ = 13809.4, seed = 286680045, median relative error 1.01 %, max 6.10 %.
 
 Noise: κ = 27411.7, seed = 2570568956, median relative error 1.04 %, max 6.11 %.
 
-### 8. `modeling_sizedist_plus_unified`
+### 8. `unified_slitsmeared_lowq`
+
+**Tool:** Unified Fit (slit smearing)  
+**Model:** Two-level Unified, level 2 a power law still steep at Qmin, infinite-slit smeared  
+**Equation:** `I_smr(Q) = (1/SL) INT_0^SL I_ideal(sqrt(Q^2+l^2)) dl,  I_ideal = SUM_i [G_i exp(-Q^2 Rg_i^2/3) + B_i/Q*_i^P_i exp(-Q^2 RgCO_i^2/3)] + bg`  
+**Q:** 0.0001 – 0.3 Å⁻¹, 400 points, log-spaced  
+**Slit length dQl:** 0.03 Å⁻¹  
+
+| parameter | value | unit | note |
+|---|---|---|---|
+| `G_1` | 50 | 1/cm |  |
+| `Rg_1` | 150 | A |  |
+| `P_1` | 4 | - |  |
+| `B_1` | 4.81192e-07 | cm^-1 A^-P | smooth join to G_1, Rg_1 |
+| `RgCO_1` | 0 | A |  |
+| `G_2` | 0 | 1/cm | held: power-law-only level |
+| `Rg_2` | 1e+10 | A | held: Guinier region far below Qmin |
+| `P_2` | 4 | - |  |
+| `B_2` | 2e-09 | cm^-1 A^-P |  |
+| `RgCO_2` | 150 | A | linked to Rg of level 1 |
+| `background` | 0.01 | 1/cm |  |
+| `slit_length_dQl` | 0.03 | 1/A | written as entry/sasdata/dQl in the HDF5 |
+
+Derived (not fitted):
+
+| quantity | value | unit | note |
+|---|---|---|---|
+| `Qmin / SL` | 0.00333333 | - | below ~1/130 the pre-fix evenly spaced slit grid overestimated a steep model (review finding 14) |
+| `Irena setup` | Unified, 2 levels, slit-smeared data (dQl from the file); level 2: G = 0 and Rg = 1e10 held, link RgCO to level 1 | - |  |
+
+Noise: κ = 26994, seed = 1466936817, median relative error 1.01 %, max 6.15 %.
+
+### 9. `modeling_sizedist_plus_unified`
 
 **Tool:** Modeling  
 **Model:** Population 1: log-normal spheres.  Population 2: Unified level.  
@@ -301,7 +334,7 @@ Noise: κ = 27411.7, seed = 2570568956, median relative error 1.04 %, max 6.11 %
 
 Noise: κ = 20749.9, seed = 1656842697, median relative error 1.02 %, max 6.84 %.
 
-### 9. `modeling_sizedist_plus_peak`
+### 10. `modeling_sizedist_plus_peak`
 
 **Tool:** Modeling  
 **Model:** Population 1: log-normal spheres.  Population 2: Gaussian diffraction peak.  
@@ -330,7 +363,7 @@ Derived (not fitted):
 
 Noise: κ = 50847.9, seed = 1155364236, median relative error 1.01 %, max 6.25 %.
 
-### 10. `modeling_hardsphere`
+### 11. `modeling_hardsphere`
 
 **Tool:** Modeling  
 **Model:** Log-normal spheres with a Percus-Yevick hard-sphere structure factor  
@@ -352,7 +385,7 @@ Noise: κ = 50847.9, seed = 1155364236, median relative error 1.01 %, max 6.25 %
 
 Noise: κ = 6306.94, seed = 1762171967, median relative error 1.01 %, max 8.50 %.
 
-### 11. `modeling_mass_fractal`
+### 12. `modeling_mass_fractal`
 
 **Tool:** Modeling  
 **Model:** Mass-fractal aggregate of spherical primary particles (Teixeira 1988)  
@@ -373,7 +406,7 @@ Noise: κ = 6306.94, seed = 1762171967, median relative error 1.01 %, max 8.50 %
 
 Noise: κ = 24414.7, seed = 2358675931, median relative error 1.00 %, max 6.47 %.
 
-### 12. `modeling_surface_fractal`
+### 13. `modeling_surface_fractal`
 
 **Tool:** Modeling  
 **Model:** Surface-fractal scattering (Teixeira 1988)  
@@ -397,7 +430,7 @@ Derived (not fitted):
 
 Noise: κ = 8527.71, seed = 3936854831, median relative error 1.00 %, max 8.33 %.
 
-### 13. `modeling_guinier_porod`
+### 14. `modeling_guinier_porod`
 
 **Tool:** Modeling  
 **Model:** Guinier-Porod model, single level with dimensionality s1 = 1 (rod-like)  
@@ -423,7 +456,7 @@ Derived (not fitted):
 
 Noise: κ = 3172.66, seed = 1241706239, median relative error 1.00 %, max 9.31 %.
 
-### 14. `simple_guinier`
+### 15. `simple_guinier`
 
 **Tool:** Simple Fits  
 **Model:** Guinier  
@@ -443,7 +476,7 @@ Derived (not fitted):
 
 Noise: κ = 1.76605, seed = 192184972, median relative error 4.96 %, max 6.53 %.
 
-### 15. `simple_guinier_rod`
+### 16. `simple_guinier_rod`
 
 **Tool:** Simple Fits  
 **Model:** Guinier Rod  
@@ -457,7 +490,7 @@ Noise: κ = 1.76605, seed = 192184972, median relative error 4.96 %, max 6.53 %.
 
 Noise: κ = 17.614, seed = 538831288, median relative error 1.89 %, max 8.25 %.
 
-### 16. `simple_guinier_sheet`
+### 17. `simple_guinier_sheet`
 
 **Tool:** Simple Fits  
 **Model:** Guinier Sheet  
@@ -471,7 +504,7 @@ Noise: κ = 17.614, seed = 538831288, median relative error 1.89 %, max 8.25 %.
 
 Noise: κ = 658.905, seed = 2739133858, median relative error 1.40 %, max 8.54 %.
 
-### 17. `simple_porod`
+### 18. `simple_porod`
 
 **Tool:** Simple Fits  
 **Model:** Porod  
@@ -485,7 +518,7 @@ Noise: κ = 658.905, seed = 2739133858, median relative error 1.40 %, max 8.54 %
 
 Noise: κ = 5548.52, seed = 2585338660, median relative error 5.86 %, max 6.08 %.
 
-### 18. `simple_power_law`
+### 19. `simple_power_law`
 
 **Tool:** Simple Fits  
 **Model:** Power Law  
@@ -500,7 +533,7 @@ Noise: κ = 5548.52, seed = 2585338660, median relative error 5.86 %, max 6.08 %
 
 Noise: κ = 4580.16, seed = 4090444554, median relative error 1.12 %, max 7.24 %.
 
-### 19. `simple_sphere`
+### 20. `simple_sphere`
 
 **Tool:** Simple Fits  
 **Model:** Sphere (monodisperse) + flat background  
@@ -521,7 +554,7 @@ Derived (not fitted):
 
 Noise: κ = 27045, seed = 3077917839, median relative error 1.06 %, max 6.16 %.
 
-### 20. `simple_debye_chain`
+### 21. `simple_debye_chain`
 
 **Tool:** Simple Fits  
 **Model:** Debye Polymer Chain  
@@ -535,7 +568,7 @@ Noise: κ = 27045, seed = 3077917839, median relative error 1.06 %, max 6.16 %.
 
 Noise: κ = 1902.13, seed = 1210075857, median relative error 1.34 %, max 7.61 %.
 
-### 21. `simple_debye_bueche`
+### 22. `simple_debye_bueche`
 
 **Tool:** Simple Fits  
 **Model:** Debye-Bueche  
@@ -556,7 +589,7 @@ Derived (not fitted):
 
 Noise: κ = 5731.79, seed = 1541744988, median relative error 1.01 %, max 9.54 %.
 
-### 22. `simple_hybrid_hermans`
+### 23. `simple_hybrid_hermans`
 
 **Tool:** Simple Fits  
 **Model:** Hybrid Hermans  
@@ -586,7 +619,7 @@ Derived (not fitted):
 
 Noise: κ = 4532.15, seed = 1727694051, median relative error 1.01 %, max 13.41 %.
 
-### 23. `waxs_three_gauss`
+### 24. `waxs_three_gauss`
 
 **Tool:** WAXS Peak Fit  
 **Model:** Three Gaussian peaks on a linear background  
@@ -624,7 +657,7 @@ Derived (not fitted):
 
 Noise: κ = 27.75, seed = 1368163545, median relative error 5.32 %, max 6.15 %.
 
-### 24. `waxs_pseudovoigt`
+### 25. `waxs_pseudovoigt`
 
 **Tool:** WAXS Peak Fit  
 **Model:** Two pseudo-Voigt peaks on a cubic-polynomial background  
@@ -660,7 +693,7 @@ Derived (not fitted):
 
 Noise: κ = 30.3851, seed = 4129793739, median relative error 5.48 %, max 6.14 %.
 
-### 25. `merge_usaxs`
+### 26. `merge_usaxs`
 
 **Tool:** Data Merge  
 **Model:** Low-Q (USAXS-like) branch of a two-level Unified curve, correct scale  
@@ -683,7 +716,7 @@ Noise: κ = 30.3851, seed = 4129793739, median relative error 5.48 %, max 6.14 %
 
 Noise: κ = 2240.84, seed = 183252891, median relative error 1.00 %, max 9.51 %.
 
-### 26. `merge_saxs`
+### 27. `merge_saxs`
 
 **Tool:** Data Merge  
 **Model:** High-Q (SAXS-like) branch of the SAME curve, deliberately mis-scaled by 1.15  
@@ -712,7 +745,7 @@ Derived (not fitted):
 
 Noise: κ = 12072.7, seed = 652841110, median relative error 3.93 %, max 6.08 %.
 
-### 27. `manipulate_reference`
+### 28. `manipulate_reference`
 
 **Tool:** Data Manipulation  
 **Model:** Reference curve (single Unified level)  
@@ -728,7 +761,7 @@ Noise: κ = 12072.7, seed = 652841110, median relative error 3.93 %, max 6.08 %.
 
 Noise: κ = 2.36109e+06, seed = 3138783688, median relative error 1.00 %, max 10.66 %.
 
-### 28. `manipulate_input`
+### 29. `manipulate_input`
 
 **Tool:** Data Manipulation  
 **Model:** The reference curve scaled and offset by known constants  
