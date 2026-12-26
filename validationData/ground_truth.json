@@ -1507,6 +1507,115 @@
     }
   },
   {
+    "tool": "Simple Fits",
+    "model": "Hybrid Hermans",
+    "equation": "I(Q) = G3 exp(-Q^2 Rg3^2/3) + B3 (Q3*)^-P3 exp(-Q^2 Rg2^2/3) + G2 exp(-Q^2 Rg2^2/3) + I_Hermans(Q2*); Camara et al., Polymer 237 (2021) 124281, eq. (3)",
+    "parameters": [
+      {
+        "name": "B",
+        "value": 0.0001,
+        "unit": "cm^-1 A^-4",
+        "note": "Porod prefactor B1 of the Hermans term"
+      },
+      {
+        "name": "AmorphThick",
+        "value": 53.0,
+        "unit": "A",
+        "note": "t_a"
+      },
+      {
+        "name": "AmorphSigma",
+        "value": 47.0,
+        "unit": "A",
+        "note": "sigma_a"
+      },
+      {
+        "name": "LamThick",
+        "value": 142.9,
+        "unit": "A",
+        "note": "t_L; held at truth in the fit (amorphous and crystalline parameters can be swapped without changing the curve)"
+      },
+      {
+        "name": "LamSigma",
+        "value": 65.0,
+        "unit": "A",
+        "note": "sigma_L; held at truth, as t_L"
+      },
+      {
+        "name": "G2",
+        "value": 20.0,
+        "unit": "1/cm",
+        "note": ""
+      },
+      {
+        "name": "Rg2",
+        "value": 119.7,
+        "unit": "A",
+        "note": ""
+      },
+      {
+        "name": "G3",
+        "value": 10000.0,
+        "unit": "1/cm",
+        "note": ""
+      },
+      {
+        "name": "Rg3",
+        "value": 2000.0,
+        "unit": "A",
+        "note": ""
+      },
+      {
+        "name": "B3",
+        "value": 8.357877339254661e-05,
+        "unit": "cm^-1 A^-P3",
+        "note": "linked to G3, Rg3, P3 (Hammouda)"
+      },
+      {
+        "name": "P3",
+        "value": 2.5,
+        "unit": "-",
+        "note": ""
+      }
+    ],
+    "derived": [
+      {
+        "name": "long period t_a + t_L",
+        "value": 195.9,
+        "unit": "A",
+        "note": ""
+      },
+      {
+        "name": "Irena setup",
+        "value": "Hybrid Hermans + Unified level 3, 'Link RgCO' checked (level 2 cuts off the level-3 power law)",
+        "unit": "-",
+        "note": ""
+      }
+    ],
+    "name": "simple_hybrid_hermans",
+    "folder": "simple_fits",
+    "generated": "2026-12-26",
+    "q_min": 0.0001,
+    "q_max": 0.29999999999999993,
+    "n_points": 350,
+    "q_spacing": "log",
+    "noise": {
+      "model": "sigma = sqrt(I/kappa + (rel*I)^2); I_obs = I + sigma*N(0,1)",
+      "rel_systematic": 0.01,
+      "target_rel_at_5th_percentile": 0.06,
+      "kappa": 4532.152186365939,
+      "seed": 1727694051,
+      "median_relative_error": 0.010099704178851292,
+      "max_relative_error": 0.1340608206604596,
+      "n_points_redrawn": 0
+    },
+    "files": {
+      "ascii": "simple_fits/simple_hybrid_hermans.dat",
+      "ascii_ideal": "simple_fits/simple_hybrid_hermans_ideal.dat",
+      "nxcansas": "simple_fits/simple_hybrid_hermans.h5"
+    }
+  },
+  {
     "tool": "WAXS Peak Fit",
     "model": "Three Gaussian peaks on a linear background",
     "equation": "I(Q) = bg0 + bg1 Q + SUM_i A_i exp[-4 ln2 (Q-Q0_i)^2/FWHM_i^2]",

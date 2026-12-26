@@ -231,6 +231,12 @@ SIMPLE_MAP = {
     "simple_sphere":        ("Sphere", ["Scale", "R"], {"complex_bg": ["BG_flat"]}),
     "simple_debye_chain":   ("Debye Polymer Chain", ["Scale", "Rg"], {}),
     "simple_debye_bueche":  ("Debye-Bueche", ["Prefactor", "Eta", "CorrLength"], {}),
+    # t_L and sigma_L held, as in Camara et al. (2021): the amorphous and
+    # crystalline pairs can be swapped without changing the curve.
+    "simple_hybrid_hermans": ("Hybrid Hermans",
+                              ["B", "AmorphThick", "AmorphSigma", "G2", "Rg2",
+                               "G3", "Rg3", "B3", "P3"],
+                              {"held": ["LamThick", "LamSigma"]}),
 }
 
 
@@ -253,16 +259,20 @@ def fit_simple(meta):
         m.params[k] = start
 
     fixed = None
+    if "held" in opts:
+        fixed = {k: truth_of(meta, k) for k in opts["held"]}
+        m.params.update(fixed)
     if "complex_bg" in opts:
         m.use_complex_bg = True
         for k in opts["complex_bg"]:
             m.params[k] = truth_of(meta, k) * START_OFFSET
         # Only the flat term of the complex background is present in the truth
-        fixed = {"BG_B": 0.0, "BG_P": 4.0}
+        fixed = {**(fixed or {}), "BG_B": 0.0, "BG_P": 4.0}
 
     res = m.fit(q, I, dI, fixed_params=fixed)
     settings = (f"model '{model_name}', all listed parameters free, "
                 f"start = {START_OFFSET:.2f}x truth"
+                + (f", {' and '.join(opts['held'])} held at truth" if "held" in opts else "")
                 + (", complex background (flat term only)" if "complex_bg" in opts else ""))
 
     if not res.get("success"):
@@ -822,7 +832,7 @@ def write_csv(path):
             "irena_value", "irena_dev_pct", "pyirena_minus_irena_pct",
             "pyirena_settings", "comment"]
     with open(path, "w", newline="") as fh:
-        w = csv.writer(fh)
+        w = csv.writer(fh, lineterminator="\n")  # LF, as committed
         w.writerow(cols)
         for r in ROWS:
             ir_s, ir_dev = irena_for(r)

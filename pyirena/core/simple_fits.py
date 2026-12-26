@@ -21,7 +21,8 @@ From SystemSpecificModels:
   * Teubner-Strey        — Prefactor/(A+C1·Q²+C2·Q⁴)
   * Benedetti-Ciccariello — coated-interface Porod law
   * Hermans               — lamellar structure (complex exponential form)
-  * Hybrid Hermans        — Hermans + two Unified-level contributions
+  * Hybrid Hermans        — Hermans at Q2* + Unified levels 2 and 3
+                            (Camara et al. 2021, eq. 3)
   * Unified Born Green    — two-level Unified with structure factor
 
 Calculation (no least-squares) methods:
@@ -49,6 +50,8 @@ import numpy as np
 from numpy.polynomial.legendre import leggauss
 from scipy.optimize import curve_fit
 from scipy.special import erf
+
+from pyirena.core.unified import unified_K
 
 log = logging.getLogger(__name__)
 
@@ -222,9 +225,18 @@ def _hermans_core(q: np.ndarray, B: float, d1: float, sigma1: float,
     """Hermans lamellar model (complex-plane form).
 
     I(Q) = B/(2π)⁴·s⁴ · Re[(1−H1)(1−H2)/(1−H1·H2)]
-    where s = Q/(2π), H1 and H2 are complex exponentials.
+    where s = Q/(2π) and H_k = exp(2πi·d_k·s − 2π²σ_k²s²).  In Q this is
+    eq. (1) of the reference, I = (B/Q⁴)·Re[(1−H_L)(1−H_a)/(1−H_L·H_a)] with
+    H = exp(i·t·Q − σ²Q²/2); written in s as in Irena's ``IR3S_Hermans``.
 
-    Reference: https://doi.org/10.1016/j.polymer.2021.124281
+    References:
+        J. J. Hermans, Recl. Trav. Chim. Pays-Bas 63 (1944) 211–218,
+        https://doi.org/10.1002/recl.19440631102.
+        R. Hosemann, Z. Phys. 127 (1950) 16–40,
+        https://doi.org/10.1007/BF01338981.
+        M. Camara, K. Rishi, G. Beaucage, S. K. Sukumaran, "A scattering
+        function for correlated lamellae", Polymer 237 (2021) 124281,
+        https://doi.org/10.1016/j.polymer.2021.124281, eq. (1).
     """
     s = q / (2.0 * np.pi)
     H1 = np.exp(2j * np.pi * d1 * s - 2.0 * np.pi**2 * sigma1**2 * s**2)
@@ -244,9 +256,13 @@ def _hermans(q: np.ndarray, B: float, AmorphThick: float, AmorphSigma: float,
     return _hermans_core(q, B, AmorphThick, AmorphSigma, LamThick, LamSigma)
 
 
-def _qstar(q: np.ndarray, Rg: float) -> np.ndarray:
-    """Unified Q* = Q / erf(Q·|Rg|/√6)³ (Beaucage cut-off function)."""
-    arg = q * abs(Rg) / np.sqrt(6.0)
+def _qstar(q: np.ndarray, Rg: float, K: float = 1.0) -> np.ndarray:
+    """Unified Q* = Q / erf(K·Q·|Rg|/√6)³ (Beaucage cut-off function).
+
+    K is the Unified constant: 1.06 for a mass-fractal level (P ≤ 3), 1 for
+    surface scattering (P > 3); see :func:`pyirena.core.unified.unified_K`.
+    """
+    arg = K * q * abs(Rg) / np.sqrt(6.0)
     erf_val = erf(arg)
     with np.errstate(divide='ignore', invalid='ignore'):
         qs = np.where(erf_val > 1e-30, q / erf_val**3, q)
@@ -258,17 +274,42 @@ def _hybrid_hermans(q: np.ndarray,
                     LamThick: float, LamSigma: float,
                     G2: float, Rg2: float,
                     G3: float, Rg3: float, B3: float, P3: float) -> np.ndarray:
-    """Hybrid Hermans model.
+    """Hybrid Hermans/Unified Function (HHF), eq. (3) of Camara et al. (2021).
 
-    Combines the Hermans lamellar model with two additional Unified levels:
-      I = I_Hermans + G2·exp(−Q²Rg2²/3) + G3·exp(−Q²Rg3²/3) + B3·Qstar2⁻P3
-    where Qstar2 uses Rg2 as the cut-off length.
+    Three structural levels: lamellar thickness (1), lamellar lateral size (2)
+    and a meso-structure such as fibrils or stacks of lamellae (3)::
+
+        I = G3·exp(−Q²Rg3²/3) + B3·(Q3*)^(−P3)·exp(−Q²Rg2²/3)
+          + G2·exp(−Q²Rg2²/3) + I_Hermans(Q2*)
+
+        Q2* = Q / erf(1.06·Q·Rg2/√6)³
+        Q3* = Q / erf(K·Q·Rg3/√6)³,  K = 1.06 for P3 ≤ 3, 1 for P3 > 3
+
+    The Hermans term is evaluated at Q2*, not Q: that ends its Q⁻² power law
+    at the lamellar size Rg2, below which the level-2 Guinier term takes over.
+    K for level 3 follows the Unified rule of the paper's eq. (2) and (9);
+    eq. (3) prints 1.06, which is the P3 ≤ 3 case. Level 2 always cuts off the
+    level-3 power law, as in eq. (3) (Irena's ``IR3S_HybridHermans`` with its
+    cut-off switch on).
+
+    Reference:
+        M. Camara, K. Rishi, G. Beaucage, S. K. Sukumaran, "A scattering
+        function for correlated lamellae", Polymer 237 (2021) 124281,
+        https://doi.org/10.1016/j.polymer.2021.124281, eq. (3).
     """
-    I_herm = _hermans_core(q, B, AmorphThick, AmorphSigma, LamThick, LamSigma)
-    qs2 = _qstar(q, Rg2)
-    level2 = G2 * np.exp(-q**2 * Rg2**2 / 3.0)
-    level3 = (G3 * np.exp(-q**2 * Rg3**2 / 3.0)
-              + B3 * np.exp(-q**2 * Rg2**2 / 3.0) * qs2**(-abs(P3)))
+    qs2 = _qstar(q, Rg2, 1.06)
+    qs3 = _qstar(q, Rg3, unified_K(abs(P3)))
+    with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
+        # Q → 0 sends Q* → ∞, where the Hermans term and the level-3 power
+        # law both vanish; q = 0 itself would give Q* = 0, so pin it there.
+        I_herm = np.where(
+            q > 0,
+            _hermans_core(qs2, B, AmorphThick, AmorphSigma, LamThick, LamSigma),
+            0.0)
+        cut2 = np.exp(-q**2 * Rg2**2 / 3.0)
+        power3 = np.where(q > 0, B3 * qs3**(-abs(P3)) * cut2, 0.0)
+    level2 = G2 * cut2
+    level3 = G3 * np.exp(-q**2 * Rg3**2 / 3.0) + power3
     return I_herm + level2 + level3
 
 
@@ -744,8 +785,8 @@ MODEL_REGISTRY: dict[str, dict] = {
             ('AmorphSigma', 23.0,  0.0,   10_000.0),
             ('LamThick',   146.0,  0.1,   10_000.0),
             ('LamSigma',    65.0,  0.0,   10_000.0),
-            ('G2',           1.0,  1e-30, None),
-            ('Rg2',         50.0,  0.1,   10_000.0),
+            ('G2',          20.0,  1e-30, None),    # G2, Rg2: Irena's defaults,
+            ('Rg2',        120.0,  0.1,   10_000.0),  # Camara et al. Table 2
             ('G3',           0.1,  1e-30, None),
             ('Rg3',        200.0,  0.1,   100_000.0),
             ('B3',          1e-4,  1e-30, None),

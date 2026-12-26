@@ -411,8 +411,8 @@ complex background option (set B = 0, flat = desired value).
 | **Debye-Bueche** | `I(Q) = Prefactor·Eta²·ξ³/(1+Q²ξ²)²` — two-phase random media |
 | **Teubner-Strey** | `I(Q) = Prefactor/(A + C1·Q² + C2·Q⁴)` — micro-emulsion / lamellar |
 | **Benedetti-Ciccariello** | Correlated two-phase model with interfacial layer; derives from SLD contrast |
-| **Hermans** | Paracrystalline lamellar model; complex exponentials for d1, d2, σ1, σ2 |
-| **Hybrid Hermans** | Hermans + one Guinier term + one Unified Fit level |
+| **Hermans** | Stacked lamellae with Gaussian-distributed amorphous and crystalline thicknesses: `I = (B/Q⁴)·Re[(1−H_L)(1−H_a)/(1−H_L·H_a)]`, `H = exp(i·t·Q − σ²Q²/2)` (Camara et al. 2021, eq. 1) |
+| **Hybrid Hermans** | Hermans term evaluated at Q2* (its Q⁻² law ends at the lamellar size Rg2), plus a Guinier term G2, Rg2 and a Unified level 3 (G3, Rg3, B3, P3) whose power law is cut off at Rg2 (Camara et al. 2021, eq. 3). Q2* = Q/erf(1.06·Q·Rg2/√6)³; Q3* uses 1.06 for P3 ≤ 3 and 1 for P3 > 3 |
 | **Unified Born Green** | Two-level Unified model with Born-Green structure factor S(Q); gives correlation length ξ and inter-particle distance |
 
 Teubner-Strey derives correlation length ξ = (A/C2)^¼/√2 and repeat distance d.
@@ -489,9 +489,17 @@ full reference.
   Chain model).
 - Irena: Igor Pro `IR3_SimpleFits.ipf` and `IR3_SystemSpecificModels.ipf`; see
   {doc}`Irena Simple Fits <igor:Irena/SimpleFits>`.
+- M. Camara, K. Rishi, G. Beaucage, S. K. Sukumaran, "A scattering function for
+  correlated lamellae", *Polymer* **237** (2021) 124281,
+  [doi:10.1016/j.polymer.2021.124281](https://doi.org/10.1016/j.polymer.2021.124281).
+  Hermans (eq. 1), Hybrid Hermans (eq. 3) and Unified Born Green (eq. 8).
+- J. J. Hermans, *Recl. Trav. Chim. Pays-Bas* **63** (1944) 211–218,
+  [doi:10.1002/recl.19440631102](https://doi.org/10.1002/recl.19440631102);
+  R. Hosemann, *Z. Phys.* **127** (1950) 16–40,
+  [doi:10.1007/BF01338981](https://doi.org/10.1007/BF01338981). The Hermans function.
 
 % CHECK(Jan): the old page had no References section; the two entries above come from the
-% text. Add the papers for Teubner-Strey, Debye-Bueche, Benedetti-Ciccariello and Hermans.
+% text. Add the papers for Teubner-Strey, Debye-Bueche and Benedetti-Ciccariello.
 
 (simple-fits-invariant)=
 ## Invariant (calculation — no fitting)

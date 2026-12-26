@@ -515,6 +515,37 @@ def simple_debye_bueche():
     return q, M.debye_bueche(q, pref, eta, xi), meta
 
 
+def simple_hybrid_hermans():
+    # Hermans part and level 2: the HHF fit of Equistar 1 HDPE, Camara et al.,
+    # Polymer 237 (2021) 124281, Table 2 (B1 is not tabulated there).
+    # Level 3: a mass-fractal meso-structure with a smooth Guinier/power-law join.
+    B1, ta, sa, tL, sL = 1.0e-4, 53.0, 47.0, 142.9, 65.0
+    G2, Rg2 = 20.0, 119.7
+    G3, Rg3, P3 = 1.0e4, 2000.0, 2.5
+    B3 = float(M.unified_B_from_G(G3, Rg3, P3))
+    q = logq(1e-4, 0.300, 350)
+    meta = dict(tool="Simple Fits", model="Hybrid Hermans",
+                equation=("I(Q) = G3 exp(-Q^2 Rg3^2/3) + B3 (Q3*)^-P3 exp(-Q^2 Rg2^2/3)"
+                          " + G2 exp(-Q^2 Rg2^2/3) + I_Hermans(Q2*);"
+                          " Camara et al., Polymer 237 (2021) 124281, eq. (3)"),
+                parameters=[P("B", B1, "cm^-1 A^-4", "Porod prefactor B1 of the Hermans term"),
+                            P("AmorphThick", ta, "A", "t_a"),
+                            P("AmorphSigma", sa, "A", "sigma_a"),
+                            P("LamThick", tL, "A",
+                              "t_L; held at truth in the fit (amorphous and crystalline "
+                              "parameters can be swapped without changing the curve)"),
+                            P("LamSigma", sL, "A", "sigma_L; held at truth, as t_L"),
+                            P("G2", G2, "1/cm"), P("Rg2", Rg2, "A"),
+                            P("G3", G3, "1/cm"), P("Rg3", Rg3, "A"),
+                            P("B3", B3, "cm^-1 A^-P3", "linked to G3, Rg3, P3 (Hammouda)"),
+                            P("P3", P3, "-")],
+                derived=[P("long period t_a + t_L", ta + tL, "A"),
+                         P("Irena setup", "Hybrid Hermans + Unified level 3, "
+                           "'Link RgCO' checked (level 2 cuts off the level-3 power law)",
+                           "-")])
+    return q, M.hybrid_hermans(q, B1, ta, sa, tL, sL, G2, Rg2, G3, Rg3, B3, P3), meta
+
+
 # ===========================================================================
 # WAXS Peak Fit
 # ===========================================================================

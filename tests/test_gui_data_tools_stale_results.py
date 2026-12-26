@@ -269,14 +269,12 @@ def test_match_files_pairs_by_full_name_and_integer_number():
 def test_saxs_morph_new_data_drops_result_and_late_calculation(app):
     """The panel cannot be built headless (its VTK view aborts offscreen), so
     the methods run on a stand-in carrying the attributes they use."""
+    import threading
     from unittest.mock import MagicMock
 
+    from pyirena.gui.fit_worker import FitJobRunner
     from pyirena.gui.saxs_morph_panel import SaxsMorphPanel
     from pyirena.state.state_manager import StateManager
-
-    import threading
-
-    from pyirena.gui.fit_worker import FitJobRunner
 
     stub = MagicMock()
     stub._state = StateManager()

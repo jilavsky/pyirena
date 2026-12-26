@@ -66,6 +66,7 @@ DATASETS = [
     (S.simple_sphere,                   "simple_fits"),
     (S.simple_debye_chain,              "simple_fits"),
     (S.simple_debye_bueche,             "simple_fits"),
+    (S.simple_hybrid_hermans,           "simple_fits"),
 
     (S.waxs_three_gauss,                "waxs"),
     (S.waxs_pseudovoigt,                "waxs"),

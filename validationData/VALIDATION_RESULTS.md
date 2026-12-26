@@ -22,9 +22,9 @@ Starting values for every fit were offset from the truth (typically 0.6x) so
 that the tables demonstrate convergence rather than assume it.
 
 
-Generated 2026-12-25 by `validationData/run_validation_report.py` with pyIrena 1.4.0, commit `0e56457`; Python 3.13.13, NumPy 2.5.3, SciPy 1.18.0, h5py 3.16.0, Darwin arm64.
+Generated 2026-12-26 by `validationData/run_validation_report.py` with pyIrena 1.4.0, commit `892b23e+modified`; Python 3.13.13, NumPy 2.5.3, SciPy 1.18.0, h5py 3.16.0, Darwin arm64.
 
-**Summary: 195 of 195 scored comparisons within tolerance** (225 rows in total).
+**Summary: 206 of 206 scored comparisons within tolerance** (237 rows in total).
 
 Over the 98 quantities both packages report, the median deviation from the known truth is **0.19 % for pyIrena and 0.31 % for Irena**, and the median difference **between the two packages is 0.04 %**.
 
@@ -414,6 +414,27 @@ Over the 98 quantities both packages report, the median deviation from the known
 > degenerate with the other prefactor - only the product is determined by the data
 
 > the combination the data actually determine
+
+> fitted model compared point-by-point with <name>_ideal.dat
+
+### `simple_hybrid_hermans`
+
+*pyIrena settings — use the same in Irena:* model 'Hybrid Hermans', all listed parameters free, start = 0.60x truth, LamThick and LamSigma held at truth
+
+| quantity | unit | true | pyIrena | dev % | tol % | in tol? | **Irena** | **Irena dev %** |
+|---|---|---|---|---|---|---|---|---|
+| B | cm^-1 A^-4 | 1.00000e-04 | 9.99930e-05 | -0.007 | 3 | yes |  |  |
+| AmorphThick | A | 53 | 53.2959 | +0.558 | 3 | yes |  |  |
+| AmorphSigma | A | 47 | 46.8639 | -0.289 | 3 | yes |  |  |
+| G2 | 1/cm | 20 | 20.033 | +0.165 | 3 | yes |  |  |
+| Rg2 | A | 119.7 | 119.622 | -0.065 | 3 | yes |  |  |
+| G3 | 1/cm | 10000 | 10005.3 | +0.053 | 3 | yes |  |  |
+| Rg3 | A | 2000 | 1998.68 | -0.066 | 3 | yes |  |  |
+| B3 | cm^-1 A^-P3 | 8.35788e-05 | 8.18655e-05 | -2.050 | 3 | yes |  |  |
+| P3 | - | 2.5 | 2.50387 | +0.155 | 3 | yes |  |  |
+| reduced chi^2 | - | 1 | 0.938627 | -6.137 |  | - |  |  |
+| model vs exact curve: median abs. deviation | % | 0 | 0.0755931 |  | 2 | yes |  |  |
+| model vs exact curve: max abs. deviation | % | 0 | 0.340621 |  | 12 | yes |  |  |
 
 > fitted model compared point-by-point with <name>_ideal.dat
 

@@ -554,9 +554,9 @@ result = fit_simple("sample.h5",
 | `Debye-Bueche` | Prefactor, Eta, CorrLength |
 | `Teubner-Strey` | Prefactor, A, C1, C2 |
 | `Benedetti-Ciccariello` | SolidSLD, VoidSLD, LayerSLD, Sp, t |
-| `Hermans` | B, s, d1, d2, sigma1, sigma2 |
+| `Hermans` | B, AmorphThick, AmorphSigma, LamThick, LamSigma |
 | `Hybrid Hermans` | Hermans params + G2, Rg2, G3, Rg3, B3, P3 |
-| `Unified Born Green` | G1, Rg1, B1, P1, G2, Rg2, B2, P2, eta, ksi |
+| `Unified Born Green` | Rg1, B1, Pack, CorrDist, StackIrreg, kI |
 
 Use `from pyirena import MODEL_NAMES` for the full list at runtime.
 

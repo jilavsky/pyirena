@@ -89,12 +89,13 @@ known and deliberately not hidden:
 | 19 | `simple_fits/simple_sphere` | Simple Fits | Sphere (monodisperse) + flat background | 0.002 – 0.15 | 500 |
 | 20 | `simple_fits/simple_debye_chain` | Simple Fits | Debye Polymer Chain | 0.003 – 0.3 | 300 |
 | 21 | `simple_fits/simple_debye_bueche` | Simple Fits | Debye-Bueche | 0.002 – 0.2 | 300 |
-| 22 | `waxs/waxs_three_gauss` | WAXS Peak Fit | Three Gaussian peaks on a linear background | 1.2 – 4 | 700 |
-| 23 | `waxs/waxs_pseudovoigt` | WAXS Peak Fit | Two pseudo-Voigt peaks on a cubic-polynomial background | 1.5 – 4 | 650 |
-| 24 | `merge/merge_usaxs` | Data Merge | Low-Q (USAXS-like) branch of a two-level Unified curve, correct scale | 0.0001 – 0.05 | 300 |
-| 25 | `merge/merge_saxs` | Data Merge | High-Q (SAXS-like) branch of the SAME curve, deliberately mis-scaled by 1.15 | 0.005 – 0.5 | 320 |
-| 26 | `manipulation/manipulate_reference` | Data Manipulation | Reference curve (single Unified level) | 0.001 – 0.3 | 300 |
-| 27 | `manipulation/manipulate_input` | Data Manipulation | The reference curve scaled and offset by known constants | 0.001 – 0.3 | 300 |
+| 22 | `simple_fits/simple_hybrid_hermans` | Simple Fits | Hybrid Hermans | 0.0001 – 0.3 | 350 |
+| 23 | `waxs/waxs_three_gauss` | WAXS Peak Fit | Three Gaussian peaks on a linear background | 1.2 – 4 | 700 |
+| 24 | `waxs/waxs_pseudovoigt` | WAXS Peak Fit | Two pseudo-Voigt peaks on a cubic-polynomial background | 1.5 – 4 | 650 |
+| 25 | `merge/merge_usaxs` | Data Merge | Low-Q (USAXS-like) branch of a two-level Unified curve, correct scale | 0.0001 – 0.05 | 300 |
+| 26 | `merge/merge_saxs` | Data Merge | High-Q (SAXS-like) branch of the SAME curve, deliberately mis-scaled by 1.15 | 0.005 – 0.5 | 320 |
+| 27 | `manipulation/manipulate_reference` | Data Manipulation | Reference curve (single Unified level) | 0.001 – 0.3 | 300 |
+| 28 | `manipulation/manipulate_input` | Data Manipulation | The reference curve scaled and offset by known constants | 0.001 – 0.3 | 300 |
 
 ## Ground truth, dataset by dataset
 
@@ -555,7 +556,37 @@ Derived (not fitted):
 
 Noise: κ = 5731.79, seed = 1541744988, median relative error 1.01 %, max 9.54 %.
 
-### 22. `waxs_three_gauss`
+### 22. `simple_hybrid_hermans`
+
+**Tool:** Simple Fits  
+**Model:** Hybrid Hermans  
+**Equation:** `I(Q) = G3 exp(-Q^2 Rg3^2/3) + B3 (Q3*)^-P3 exp(-Q^2 Rg2^2/3) + G2 exp(-Q^2 Rg2^2/3) + I_Hermans(Q2*); Camara et al., Polymer 237 (2021) 124281, eq. (3)`  
+**Q:** 0.0001 – 0.3 Å⁻¹, 350 points, log-spaced  
+
+| parameter | value | unit | note |
+|---|---|---|---|
+| `B` | 0.0001 | cm^-1 A^-4 | Porod prefactor B1 of the Hermans term |
+| `AmorphThick` | 53 | A | t_a |
+| `AmorphSigma` | 47 | A | sigma_a |
+| `LamThick` | 142.9 | A | t_L; held at truth in the fit (amorphous and crystalline parameters can be swapped without changing the curve) |
+| `LamSigma` | 65 | A | sigma_L; held at truth, as t_L |
+| `G2` | 20 | 1/cm |  |
+| `Rg2` | 119.7 | A |  |
+| `G3` | 10000 | 1/cm |  |
+| `Rg3` | 2000 | A |  |
+| `B3` | 8.35788e-05 | cm^-1 A^-P3 | linked to G3, Rg3, P3 (Hammouda) |
+| `P3` | 2.5 | - |  |
+
+Derived (not fitted):
+
+| quantity | value | unit | note |
+|---|---|---|---|
+| `long period t_a + t_L` | 195.9 | A |  |
+| `Irena setup` | Hybrid Hermans + Unified level 3, 'Link RgCO' checked (level 2 cuts off the level-3 power law) | - |  |
+
+Noise: κ = 4532.15, seed = 1727694051, median relative error 1.01 %, max 13.41 %.
+
+### 23. `waxs_three_gauss`
 
 **Tool:** WAXS Peak Fit  
 **Model:** Three Gaussian peaks on a linear background  
@@ -593,7 +624,7 @@ Derived (not fitted):
 
 Noise: κ = 27.75, seed = 1368163545, median relative error 5.32 %, max 6.15 %.
 
-### 23. `waxs_pseudovoigt`
+### 24. `waxs_pseudovoigt`
 
 **Tool:** WAXS Peak Fit  
 **Model:** Two pseudo-Voigt peaks on a cubic-polynomial background  
@@ -629,7 +660,7 @@ Derived (not fitted):
 
 Noise: κ = 30.3851, seed = 4129793739, median relative error 5.48 %, max 6.14 %.
 
-### 24. `merge_usaxs`
+### 25. `merge_usaxs`
 
 **Tool:** Data Merge  
 **Model:** Low-Q (USAXS-like) branch of a two-level Unified curve, correct scale  
@@ -652,7 +683,7 @@ Noise: κ = 30.3851, seed = 4129793739, median relative error 5.48 %, max 6.14 %
 
 Noise: κ = 2240.84, seed = 183252891, median relative error 1.00 %, max 9.51 %.
 
-### 25. `merge_saxs`
+### 26. `merge_saxs`
 
 **Tool:** Data Merge  
 **Model:** High-Q (SAXS-like) branch of the SAME curve, deliberately mis-scaled by 1.15  
@@ -681,7 +712,7 @@ Derived (not fitted):
 
 Noise: κ = 12072.7, seed = 652841110, median relative error 3.93 %, max 6.08 %.
 
-### 26. `manipulate_reference`
+### 27. `manipulate_reference`
 
 **Tool:** Data Manipulation  
 **Model:** Reference curve (single Unified level)  
@@ -697,7 +728,7 @@ Noise: κ = 12072.7, seed = 652841110, median relative error 3.93 %, max 6.08 %.
 
 Noise: κ = 2.36109e+06, seed = 3138783688, median relative error 1.00 %, max 10.66 %.
 
-### 27. `manipulate_input`
+### 28. `manipulate_input`
 
 **Tool:** Data Manipulation  
 **Model:** The reference curve scaled and offset by known constants  

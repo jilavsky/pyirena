@@ -9,28 +9,6 @@ record the decision where the code will cite it and remove it here.
 
 ---
 
-## Simple Fits "Hybrid Hermans": what is the correct model?
-
-*Raised 24-12-2026 by the year-end code review, finding 16. Moved here by
-Jan the same day.*
-
-**Today.** `core/simple_fits.py` (lines 253–272) differs from Igor's
-`IR3S_HybridHermans` (`IR3_SystemSpecificModels.ipf`, line 2321) in three
-ways: Igor evaluates the Hermans term at `s = Q*₂/2π` with
-`Q*₂ = q / erf(1.06·q·Rg2/√6)³`, pyIrena at the raw q (so `B/s⁴` diverges
-at low Q). Igor builds the level-3 power law on `Q*₃` from Rg3 with 1.06 for
-P3 ≤ 3, pyIrena from Rg2 with 1.0. Igor has a switch for whether level 2
-cuts off level 3, pyIrena always cuts off. With the registry defaults pyIrena
-gives 7058 at Q = 0.002 where the Igor formula gives 1.09. Probe
-`core_b/sf1.py`.
-
-**Why it is a question.** Igor may itself be wrong. Jan will not port Igor
-literally without knowing which model is correct: check the source papers
-for the hybrid Hermans/Unified model, decide, then fix one or both codes and
-add a validation row (there is none today).
-
----
-
 ## Core-shell particles: which volume does the volume fraction refer to?
 
 *Raised 24-12-2026 with the year-end code review, finding 18. Jan the same
@@ -80,7 +58,6 @@ these need real work, a decision, or carry risk of breaking scripts.*
 
 - A slit-smeared Unified case with Qmin near 1e-4 (#14).
 - Core-shell-shell with a number distribution (#18).
-- Hybrid Hermans, once that question above is decided.
 
 ### Follow-ups from finding 37 (fixed 26-12-2026)
 
