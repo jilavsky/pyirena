@@ -12,7 +12,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from pyirena.gui._qt import QFileDialog, QMessageBox
+from pyirena.gui._qt import QFileDialog, QMessageBox, Qt, QVBoxLayout, QWidget
+from pyirena.gui.shortcuts import install_standard_shortcuts
 
 if TYPE_CHECKING:
     from .graph_window import GraphWindow
@@ -310,25 +311,37 @@ def save_itx(gw: "GraphWindow", filepath: str | None = None) -> bool:
 
 # ── Matplotlib ─────────────────────────────────────────────────────────────
 
-def open_matplotlib(gw: "GraphWindow") -> None:
-    """Reproduce the graph as a matplotlib figure in a new window."""
+def open_matplotlib(gw: "GraphWindow") -> QWidget | None:
+    """Reproduce the graph as a matplotlib figure in a new window.
+
+    The figure is drawn on a plain :class:`matplotlib.figure.Figure` shown in a
+    ``FigureCanvasQTAgg`` (with matplotlib's navigation toolbar) inside a small
+    non-modal top-level window parented to *gw*. It used to call
+    ``matplotlib.use("TkAgg")`` and ``plt.show()``: that switched the backend of
+    the whole process, ran a Tk event loop inside the Qt application (fragile on
+    macOS) and blocked the pyIrena window until the figure was closed. No
+    pyplot, no backend switch: the canvas uses the PySide6 binding pyIrena has
+    already imported.
+
+    Args:
+        gw: The graph window whose curves, axis modes and labels are copied.
+
+    Returns:
+        The new window (already shown), or ``None`` when there is nothing to
+        show or matplotlib is not installed.
+    """
     curves = gw.get_curves()
     if not curves:
         QMessageBox.warning(gw, "No data", "No curves to display.")
-        return
+        return None
 
     try:
-        import matplotlib
-        matplotlib.use("TkAgg")
-    except Exception:
-        try:
-            import matplotlib
-        except ImportError:
-            QMessageBox.warning(gw, "matplotlib not found",
-                                "Install matplotlib to use this feature.")
-            return
-
-    import matplotlib.pyplot as plt
+        from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
+        from matplotlib.figure import Figure
+    except ImportError:
+        QMessageBox.warning(gw, "matplotlib not found",
+                            "Install matplotlib to use this feature.")
+        return None
 
     log_x = gw.is_log_x()
     log_y = gw.is_log_y()
@@ -336,7 +349,8 @@ def open_matplotlib(gw: "GraphWindow") -> None:
     x_label = gw.get_x_label()
     y_label = gw.get_y_label()
 
-    fig, ax = plt.subplots(figsize=(8, 6))
+    fig = Figure(figsize=(8, 6))
+    ax = fig.add_subplot()
 
     for curve in curves:
         x = np.asarray(curve["x"], float)
@@ -369,7 +383,21 @@ def open_matplotlib(gw: "GraphWindow") -> None:
     ax.legend(loc="best")
     ax.grid(True, which="both", linestyle="--", alpha=0.4)
     fig.tight_layout()
-    plt.show()
+
+    # Top-level window owned by the graph window: it closes with it and does
+    # not outlive it, but it is not modal, so pyIrena stays usable.
+    win = QWidget(gw, Qt.WindowType.Window)
+    win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    win.setWindowTitle(f"{title} (matplotlib)" if title else "matplotlib figure")
+    canvas = FigureCanvasQTAgg(fig)
+    layout = QVBoxLayout(win)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.addWidget(NavigationToolbar2QT(canvas, win))
+    layout.addWidget(canvas)
+    install_standard_shortcuts(win)
+    win.resize(800, 640)
+    win.show()
+    return win
 
 
 def _pg_symbol_to_mpl(symbol: str | None) -> str:
