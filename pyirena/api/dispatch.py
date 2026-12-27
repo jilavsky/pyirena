@@ -115,7 +115,8 @@ _CATEGORY_BLURBS = {
     ),
     "calculators": (
         "Calculators — stateless support calculations that need no dataset "
-        "and open no session (scattering contrast, SLDs, element lookup)."
+        "and open no session (scattering contrast, SLDs, radiation dose, "
+        "element lookup)."
     ),
     "data": (
         "Data operations — average, subtract, divide, scale, trim, rebin and "

@@ -72,8 +72,8 @@ exposes five families of tools — see
   and open no session: scattering contrast and scattering length
   densities from chemical formulas and densities, anomalous contrast and
   transmission at a given energy, contrast-vs-energy scans for anomalous
-  SAXS planning, element lookup, and read-only access to the user's saved
-  compound library. Reached through the same dispatcher, as category
+  SAXS planning, the radiation dose a beam delivers to a sample, element
+  lookup, and read-only access to the user's saved compound library. Reached through the same dispatcher, as category
   `calculators`, so they add no registered MCP tools at all. They need
   the `pyirena[contrast]` extra (included in `pyirena[mcp]`).
 - **Data operations** — average, subtract, divide, scale, trim, rebin and

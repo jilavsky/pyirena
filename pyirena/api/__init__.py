@@ -39,7 +39,7 @@ Plotting
 
 Calculators (stateless; no dataset, no file access)
     calc_contrast, calc_compound, calc_contrast_energy_scan,
-    lookup_element, list_compound_library, load_compound
+    calc_radiation_dose, lookup_element, list_compound_library, load_compound
 
 Data operations (the only group that WRITES data files)
     average_data, subtract_data, divide_data, scale_data, trim_data,
@@ -52,6 +52,7 @@ from pyirena.api.calculators import (
     calc_compound,
     calc_contrast,
     calc_contrast_energy_scan,
+    calc_radiation_dose,
     list_compound_library,
     load_compound,
     lookup_element,
@@ -98,7 +99,7 @@ __all__ = [
     "plot_iq", "plot_parameter_trend",
     # calculators
     "calc_contrast", "calc_compound", "calc_contrast_energy_scan",
-    "lookup_element", "list_compound_library", "load_compound",
+    "calc_radiation_dose", "lookup_element", "list_compound_library", "load_compound",
     # data operations (write files)
     "average_data", "subtract_data", "divide_data", "scale_data",
     "trim_data", "rebin_data", "merge_datasets", "match_merge_files",

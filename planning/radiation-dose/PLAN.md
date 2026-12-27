@@ -1,7 +1,9 @@
 # Radiation dose calculator (Scattering Contrast tool + MCP)
 
-Planning, 26-12-2026. Status: **phases 1–2 done 27-12-2026** (core module,
-`mu_en` in `scattering_contrast.py`, GUI, state, CSV, docs); phase 3 (API/MCP) next.
+Planning, 26-12-2026. Status: **phases 1–3 done 27-12-2026** (core module,
+`mu_en` in `scattering_contrast.py`, GUI, state, CSV, docs, API/MCP
+`calc_radiation_dose`). Left: phase 4 (dose-vs-energy plot, fluorescence
+escape) and phase 5 (Matilda port).
 Port to Matilda later; pyIrena is where the method is developed and validated.
 
 Source: Möller et al., *IUCrJ* 6, 794–803 (2019), Eq. 10, which cites
@@ -363,3 +365,27 @@ Where the code differs from, or adds to, §3.1–3.2:
   and assumptions; omitted when the caller passes no `dose`.
 - Docs screenshots: `scattering-contrast-01-window` regenerated (callout 6 =
   dose group, window 1120×1380); new `scattering-contrast-04-dose`.
+
+## 9. Phase 3 as built (27-12-2026)
+
+- `api.calc_radiation_dose(energy_keV, flux_ph_s, thickness_mm, ...)`.
+  `thickness_mm` is positional and required: every tier needs it, and
+  `tests/api/test_calculators.py` requires the schema's `required` list to
+  equal the parameters without defaults.
+- Second compound named as in `calc_contrast` (`formula_2`, `density_2`,
+  `isotopes_2`, `vol_frac_1`), not `formula2` / `vol_frac_comp1` as in §3.5,
+  so the two tools read alike. `vol_frac_1` has no default and is required
+  with `formula_2` (`DOSE_MISSING_VOL_FRAC`); both densities are required
+  for two compounds.
+- Calculated T needs formula + density (`DOSE_NO_MASS` otherwise). Measured
+  T with a formula but no density evaluates μ/ρ and μ_en/μ_tot at ρ = 1
+  (they do not depend on ρ), so the packing-independent dose needs no
+  density.
+- Extra error codes beyond §3.5: `DOSE_MISSING_THICKNESS`,
+  `DOSE_MISSING_VOL_FRAC`, `DOSE_NOT_COMPUTED` (core returned not computed,
+  e.g. flux ≤ 0; the reason is in the message), `BAD_VALUE`. A beam area
+  that disagrees with W × H is `DOSE_MISSING_BEAM`.
+- Output adds `reported_as` and `sample` (echo of the sample inputs).
+- No locked tool counts needed updating: the dispatcher builds the
+  `calculators` category from `CALCULATOR_SCHEMA_BY_NAME`. The tool touches
+  no files, so the path-free ZMQ profile serves it too.

@@ -287,6 +287,146 @@ CALCULATOR_TOOL_SCHEMAS: list[dict] = [
         },
     },
 
+    # -----------------------------------------------------------------------
+    # Radiation dose
+    # -----------------------------------------------------------------------
+    {
+        "name": "calc_radiation_dose",
+        "description": (
+            "Estimate the radiation dose (Gy) an X-ray beam delivers to a sample, "
+            "to check whether a SAXS/USAXS/WAXS exposure risks radiation damage "
+            "and how long the sample can be exposed. Uses Möller et al. 2019 "
+            "Eq. 10 with (1 − T) corrected by mu_en/mu_tot (scattered photons "
+            "leave the sample): 'dose_Gy' is the headline, 'dose_upper_Gy' the "
+            "literal Eq. 10 upper bound, 'energy_density_J_cm3' the energy per "
+            "irradiated volume. "
+            "Rules for advising the user: (1) This is a PHYSICAL dose, not a "
+            "damage prediction. (2) Reference critical doses for proteins in "
+            "solution at room temperature are about 0.3 kGy (RNase) to 7–10 kGy "
+            "(BSA) (Möller et al. 2019 and the work it cites); other materials "
+            "differ widely. (3) flux_ph_s and the beam size must come from the "
+            "user or the beamline; never invent them. (4) If 'reported_as' is "
+            "'upper_bound' (only dose_upper_Gy), give it as an upper bound and "
+            "ask the user for the sample composition (formula) to tighten it. "
+            "(5) If 'reported_as' is 'energy_per_volume' (no density), report "
+            "energy_density_J_cm3 as is and ask for the density; dividing by "
+            "the density in g/cm^3 gives kGy. Do NOT assume water density "
+            "yourself. (6) Mention any 'warnings'. "
+            "Two ways to describe the sample: calculated transmission (formula, "
+            "density, thickness_mm; optionally formula_2/density_2/vol_frac_1 "
+            "for particles in a solvent), or measured_transmission + thickness_mm "
+            "with whatever is known (formula and/or density optional)."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "energy_keV": {
+                    "type": "number",
+                    "description": "Photon energy in keV.",
+                },
+                "flux_ph_s": {
+                    "type": "number",
+                    "description": (
+                        "Photon flux on the sample in ph/s (ph/s/mm^2 when "
+                        "flux_is_per_mm2 is true). Required: ask the user, never "
+                        "guess."
+                    ),
+                },
+                "beam_width_mm": {
+                    "type": ["number", "null"],
+                    "description": (
+                        "Illuminated beam width on the sample in mm. For a "
+                        "Gaussian beam use 1.065·FWHM; the dose is then the peak "
+                        "dose."
+                    ),
+                },
+                "beam_height_mm": {
+                    "type": ["number", "null"],
+                    "description": "Illuminated beam height on the sample in mm.",
+                },
+                "beam_area_mm2": {
+                    "type": ["number", "null"],
+                    "description": "Illuminated area in mm^2, instead of width × height.",
+                },
+                "flux_is_per_mm2": {
+                    "type": "boolean",
+                    "description": (
+                        "True if flux_ph_s is a flux density in ph/s/mm^2; then "
+                        "no beam size is needed."
+                    ),
+                    "default": False,
+                },
+                "exposure_s": {
+                    "type": "number",
+                    "description": "Total exposure time in s.",
+                    "default": 1.0,
+                },
+                "dose_limit_Gy": {
+                    "type": ["number", "null"],
+                    "description": (
+                        "Optional dose limit in Gy; adds 'time_to_limit_s', the "
+                        "exposure that reaches it (frames = this / frame time)."
+                    ),
+                },
+                "formula": {
+                    "type": "string",
+                    "description": (
+                        "Chemical formula of the sample (compound 1), e.g. "
+                        "'C5H8N1O2' or 'SiO2'. Empty if unknown."
+                    ),
+                    "default": "",
+                },
+                "density": {
+                    "type": ["number", "null"],
+                    "description": "Mass density of compound 1 in g/cm^3.",
+                },
+                "mode": _MODE_PROPERTY,
+                "isotopes": {
+                    "type": ["object", "null"],
+                    "description": _ISOTOPES_PROPERTY_DESC,
+                },
+                "thickness_mm": {
+                    "type": "number",
+                    "description": "Sample thickness (beam path length) in mm.",
+                },
+                "formula_2": {
+                    "type": "string",
+                    "description": (
+                        "Optional second compound (solvent or matrix), e.g. 'H2O'. "
+                        "Needs density_2 and vol_frac_1."
+                    ),
+                    "default": "",
+                },
+                "density_2": {
+                    "type": ["number", "null"],
+                    "description": "Mass density of compound 2 in g/cm^3.",
+                },
+                "isotopes_2": {
+                    "type": ["object", "null"],
+                    "description": _ISOTOPES_PROPERTY_DESC,
+                },
+                "vol_frac_1": {
+                    "type": ["number", "null"],
+                    "minimum": 0.0,
+                    "maximum": 1.0,
+                    "description": (
+                        "Volume fraction of compound 1 in compound 2. Required "
+                        "with formula_2."
+                    ),
+                },
+                "measured_transmission": {
+                    "type": ["number", "null"],
+                    "description": (
+                        "Measured sample transmission (0-1]. When given, the mass "
+                        "in the beam comes from the measurement, which is right "
+                        "for powders; formula and density become optional."
+                    ),
+                },
+            },
+            "required": ["energy_keV", "flux_ph_s", "thickness_mm"],
+        },
+    },
+
     {
         "name": "lookup_element",
         "description": (

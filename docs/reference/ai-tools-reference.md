@@ -605,7 +605,9 @@ whether they will scatter against each other, and always before setting
 
 One material's scattering length densities and molar properties. Use when
 the question is about a single material rather than a pair. `energy_keV`
-adds the anomalous SLD, linear absorption and transmission.
+adds the anomalous SLD, linear absorption, transmission and the
+energy-absorption coefficient `mu_en` (cm⁻¹, Elam + Klein–Nishina; `None`
+outside 0.1–800 keV).
 
 #### `calc_contrast_energy_scan(formula_1, density_1, formula_2, density_2, e_start_keV, e_end_keV, n_points=200, ..., max_points=None)`
 
@@ -620,6 +622,38 @@ sits at an energy where the sample is effectively opaque; the useful answer
 is the best compromise between contrast and transmission, not the peak.
 Cost is linear in `n_points` — scan wide at the default 200, then rescan a
 narrow range around the edge.
+
+#### `calc_radiation_dose(energy_keV, flux_ph_s, thickness_mm, beam_width_mm=None, beam_height_mm=None, beam_area_mm2=None, flux_is_per_mm2=False, exposure_s=1.0, dose_limit_Gy=None, formula="", density=None, mode="atomic_ratio", isotopes=None, formula_2="", density_2=None, isotopes_2=None, vol_frac_1=None, measured_transmission=None)`
+
+The radiation dose a beam delivers to a sample, for radiation-damage
+questions ("is 10 s at 21 keV safe for my protein?", "how many frames can
+I take?"). Möller et al. 2019, Eq. 10, with (1 − T) corrected by μ_en/μ_tot
+because scattered photons leave the sample. Same engine as the Scattering
+Contrast panel's *Radiation dose* rows.
+
+- `dose_Gy` — the headline (absorbed) dose; `dose_rate_Gy_s` per second.
+- `dose_upper_Gy` — the literal Eq. 10 value, an upper bound.
+- `energy_density_J_cm3` — energy per irradiated volume, in every case;
+  divided by the density in g/cm³ it gives kGy.
+- `time_to_limit_s` — with `dose_limit_Gy`, the exposure that reaches it.
+- `reported_as` — `"dose"`, `"upper_bound"` or `"energy_per_volume"`;
+  `method`, `assumptions`, `warnings`, `transmission_source`, `units`.
+
+Describe the sample in one of two ways. **Calculated:** `formula`,
+`density`, `thickness_mm` (plus `formula_2`, `density_2`, `vol_frac_1` for
+particles in a solvent). **Measured:** `measured_transmission` and
+`thickness_mm`; then a formula gives the dose (the mass in the beam comes
+from the measurement, right for powders), a density alone gives only the
+upper bound, and neither gives only the energy per volume.
+
+**Rules.** Never invent `flux_ph_s` or the beam size — ask (error
+`DOSE_MISSING_BEAM` otherwise). It is a physical dose, not a damage
+prediction; reference critical doses for proteins in solution at room
+temperature are about 0.3 kGy (RNase) to 7–10 kGy (BSA). With only an upper
+bound, say so and ask for the composition. With only the energy per volume,
+report it and ask for the density; do not assume water density. Error
+codes: `DOSE_MISSING_BEAM`, `DOSE_MISSING_THICKNESS`, `DOSE_NO_MASS`,
+`DOSE_MISSING_VOL_FRAC`, `DOSE_NOT_COMPUTED`, `ANOMALOUS_UNAVAILABLE`.
 
 #### `lookup_element(symbol)`
 

@@ -7,10 +7,10 @@
 **Launch:** `pyirena-gui` → **Tools → Scattering Contrast**, or the **Scattering Contrast
 Calculator** button. Standalone: `pyirena-contrast`. \
 **Python:** `pyirena.api.calc_contrast(...)`, `calc_compound(...)`,
-`calc_contrast_energy_scan(...)`. \
+`calc_contrast_energy_scan(...)`, `calc_radiation_dose(...)`. \
 **MCP:** `pyirena_call` with the category `"calculators"` tools (`calc_contrast`,
-`calc_compound`, `calc_contrast_energy_scan`, `lookup_element`, `list_compound_library`,
-`load_compound`). \
+`calc_compound`, `calc_contrast_energy_scan`, `calc_radiation_dose`, `lookup_element`,
+`list_compound_library`, `load_compound`). \
 **Igor equivalent:** {doc}`Irena Scattering contrast calculator <igor:Irena/ScatteringContrastCalculator>`
 :::
 
@@ -386,6 +386,17 @@ api.calc_compound("SiO2", 2.2, energy_keV=12.0)   # one material, anomalous
 api.calc_contrast_energy_scan("TiO", 4.95, "Ti2O3", 4.49,
                               e_start_keV=4.5, e_end_keV=5.5)
 api.lookup_element("Ti")
+
+# Radiation dose: 1 mm water, 21 keV, 1e13 ph/s on 0.8 × 0.8 mm, 10 s
+api.calc_radiation_dose(21.0, 1e13, beam_width_mm=0.8, beam_height_mm=0.8,
+                        exposure_s=10, formula="H2O", density=1.0,
+                        thickness_mm=1.0, dose_limit_Gy=1000)
+# -> {"dose_Gy": 23784, "dose_upper_Gy": 36600, "time_to_limit_s": 0.42,
+#     "reported_as": "dose", "warnings": [], "assumptions": [...], ...}
+
+# With a measured transmission; formula and density are optional
+api.calc_radiation_dose(21.0, 1e13, beam_area_mm2=0.64, thickness_mm=1.0,
+                        measured_transmission=0.93, formula="H2O")
 ```
 
 Compounds you save in the [compound library](#scattering-contrast-library) are
@@ -400,7 +411,10 @@ parameter, so the value transfers directly into a fit.
 :::{tab-item} AIDA / MCP
 Ask in plain language, for example *"What is the X-ray and neutron contrast of magnetite
 (5.17 g/cm³) in water?"* The agent calls `pyirena_call` with `calc_contrast`; for one material
-`calc_compound`, for an energy dependence `calc_contrast_energy_scan`. See
+`calc_compound`, for an energy dependence `calc_contrast_energy_scan`. *"What dose does
+1 mm of water get at 21 keV with 10¹³ ph/s on 0.8 × 0.8 mm for 10 s?"* calls
+`calc_radiation_dose`; the agent asks for the flux and beam size if you do not give
+them. See
 [ai_tools_reference.md](../reference/ai-tools-reference.md) for the agent-facing tool
 descriptions.
 :::

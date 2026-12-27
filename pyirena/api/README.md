@@ -36,6 +36,9 @@ api.calc_contrast("TiO", 4.95, "Ti2O3", 4.49)   # -> xray_contrast 11.63
 api.calc_compound("SiO2", 2.2)                  # -> xray_sld 18.8
 api.calc_contrast_energy_scan("TiO", 4.95, "Ti2O3", 4.49,
                               e_start_keV=4.5, e_end_keV=5.5)
+api.calc_radiation_dose(21.0, 1e13, beam_width_mm=0.8, beam_height_mm=0.8,
+                        formula="H2O", density=1.0, thickness_mm=1.0)
+                                                # -> dose_Gy 2378 (1 s)
 api.lookup_element("Ti")
 api.list_compound_library(); api.load_compound("Alumina")
 
