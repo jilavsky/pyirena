@@ -32,12 +32,13 @@ Energy absorption (for the radiation dose, see core/radiation_dose.py):
 
 from __future__ import annotations
 
-import functools
 import logging
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
+
+from pyirena.core import radiation_dose_tables as rdt
 
 log = logging.getLogger(__name__)
 
@@ -436,51 +437,13 @@ def _xray_symbol(symbol: str) -> str:
     return _parent_element(symbol).symbol
 
 
-def _chantler_range_eV(xsym: str) -> Tuple[float, float]:
-    """Energy span [eV] of the Chantler tables for an element, or ValueError."""
-    import xraydb
-    try:
-        e = np.asarray(xraydb.chantler_energies(xsym), dtype=float)
-    except Exception as exc:
-        raise ValueError(
-            f"Element '{xsym}' has no Chantler X-ray table (xraydb covers "
-            f"Z = 1–92); anomalous SLD and absorption cannot be computed.") from exc
-    return float(e.min()), float(e.max())
-
-
-def _check_energies_eV(xsym: str, energies_eV) -> None:
-    """Raise unless every energy lies inside the element's Chantler table.
-
-    Outside the table xraydb either raises an unhelpful error (low end) or
-    silently returns the last tabulated value (high end).
-    """
-    e = np.atleast_1d(np.asarray(energies_eV, dtype=float))
-    if not np.all(np.isfinite(e)):
-        raise ValueError("X-ray energy must be finite.")
-    lo, hi = _chantler_range_eV(xsym)
-    bad = (e < lo) | (e > hi)
-    if np.any(bad):
-        raise ValueError(
-            f"Energy {e[bad][0] / 1000.0:.6g} keV is outside the Chantler table "
-            f"for {xsym} ({lo / 1000.0:.4g}–{hi / 1000.0:.6g} keV).")
-
-
+# Energy-range checks live with the tables in radiation_dose_tables (shared
+# with Matilda); the private names are kept for this module's callers.
+_chantler_range_eV = rdt.chantler_range_eV
+_check_energies_eV = rdt.check_chantler_energies_eV
 #: Energy span of the Elam tables [eV]; xraydb warns, rather than raises, outside it.
-_ELAM_RANGE_EV = (100.0, 800.0e3)
-
-
-def _check_elam_energies_eV(energies_eV) -> None:
-    """Raise unless every energy lies inside the Elam tables (0.1–800 keV)."""
-    e = np.atleast_1d(np.asarray(energies_eV, dtype=float))
-    if not np.all(np.isfinite(e)):
-        raise ValueError("X-ray energy must be finite.")
-    lo, hi = _ELAM_RANGE_EV
-    bad = (e < lo) | (e > hi)
-    if np.any(bad):
-        raise ValueError(
-            f"Energy {e[bad][0] / 1000.0:.6g} keV is outside the Elam tables "
-            f"({lo / 1000.0:g}–{hi / 1000.0:g} keV); the energy-absorption "
-            f"coefficient cannot be computed.")
+_ELAM_RANGE_EV = rdt.ELAM_RANGE_EV
+_check_elam_energies_eV = rdt.check_elam_energies_eV
 
 
 def _weight_fraction(comp: CompoundProperties, sym: str, cnt: float) -> float:
@@ -518,35 +481,22 @@ def compute_mu_energy_absorption(comp: CompoundProperties, energy_keV):
         ValueError: Energy outside 0.1–800 keV, or an element the tables do
             not cover.
     """
-    import xraydb
+    return rdt.mu_energy_absorption(_partial_densities(comp), energy_keV)
 
-    from pyirena.core.radiation_dose import klein_nishina_energy_transfer_fraction
 
-    E_keV = np.asarray(energy_keV, dtype=float)
-    scalar = E_keV.ndim == 0
-    e_eV = np.atleast_1d(E_keV) * 1000.0
-    _check_elam_energies_eV(e_eV)
+def _partial_densities(comp: CompoundProperties, scale: float = 1.0) -> Dict[str, float]:
+    """``{xray_element: scale · ρ · wᵢ}`` [g/cm³] for the shared dose tables.
 
-    mu_en = np.zeros(e_eV.shape)
-    mu_tot = np.zeros(e_eV.shape)
-    if comp._element_counts and comp.density > 0 and comp.mol_weight > 0:
-        f_kn = klein_nishina_energy_transfer_fraction(e_eV / 1000.0)
-        for sym, cnt in comp._element_counts.items():
-            xsym = _xray_symbol(sym)
-            try:
-                photo = np.asarray(xraydb.mu_elam(xsym, e_eV, kind='photo'), dtype=float)
-                incoh = np.asarray(xraydb.mu_elam(xsym, e_eV, kind='incoh'), dtype=float)
-                coh = np.asarray(xraydb.mu_elam(xsym, e_eV, kind='coh'), dtype=float)
-            except Exception as exc:
-                raise ValueError(
-                    f"Element '{xsym}' has no Elam X-ray table; the energy-absorption "
-                    f"coefficient cannot be computed.") from exc
-            rho_w = comp.density * _weight_fraction(comp, sym, cnt)
-            mu_en += rho_w * (photo + incoh * f_kn)
-            mu_tot += rho_w * (photo + coh + incoh)
-    if scalar:
-        return float(mu_en[0]), float(mu_tot[0])
-    return mu_en.reshape(E_keV.shape), mu_tot.reshape(E_keV.shape)
+    Isotopes map to their parent element's X-ray tables with their own mass
+    (D and H merge into ``'H'``). Empty for vacuum or zero density.
+    """
+    out: Dict[str, float] = {}
+    if not comp._element_counts or comp.density <= 0 or comp.mol_weight <= 0:
+        return out
+    for sym, cnt in comp._element_counts.items():
+        xsym = _xray_symbol(sym)
+        out[xsym] = out.get(xsym, 0.0) + scale * (comp.density * _weight_fraction(comp, sym, cnt))
+    return out
 
 
 def _isotope(el, element_symbol: str, iso_str):
@@ -754,44 +704,6 @@ def compute_contrast_anomalous(
 # Fluorescence escape and absorbed share (for the radiation dose)
 # ---------------------------------------------------------------------------
 
-#: Fluorescence lines below this energy [eV] are left out (counted as
-#: absorbed): they are reabsorbed within micrometres and lie below the Elam
-#: tables used for their attenuation.
-_MIN_LINE_EV = 100.0
-
-
-@functools.lru_cache(maxsize=None)
-def _shell_lines(xsym: str):
-    """Shells of an element for the fluorescence correction, from xraydb.
-
-    Returns a tuple of ``(edge_eV, jump_ratio, fluorescence_yield,
-    line_energies_eV, line_weights)`` sorted by decreasing edge energy. The
-    line weights are each line's share of its shell's emission (intensities
-    normalised over all lines of the shell, so dropped low-energy lines just
-    count as absorbed).
-    """
-    import xraydb
-    shells = []
-    for name, edge in xraydb.xray_edges(xsym).items():
-        jump = float(edge.jump_ratio or 0.0)
-        if jump <= 1.0:
-            continue          # takes no share of the photoabsorption
-        fyield = float(edge.fyield or 0.0)
-        energies = np.zeros(0)
-        weights = np.zeros(0)
-        if fyield > 0:
-            lines = xraydb.xray_lines(xsym, initial_level=name)
-            if lines:
-                en = np.array([ln.energy for ln in lines.values()], dtype=float)
-                inten = np.array([ln.intensity for ln in lines.values()], dtype=float)
-                if inten.sum() > 0:
-                    keep = en >= _MIN_LINE_EV
-                    energies, weights = en[keep], inten[keep] / inten.sum()
-        shells.append((float(edge.energy), jump, fyield, energies, weights))
-    shells.sort(key=lambda sh: -sh[0])
-    return tuple(shells)
-
-
 def fluorescence_emission(comp: CompoundProperties, energy_keV):
     """Fluorescence emitted by a compound, as attenuation-like coefficients.
 
@@ -813,31 +725,7 @@ def fluorescence_emission(comp: CompoundProperties, energy_keV):
         ``(coef, line_keV)``: coef of shape (n_lines, n_E) [cm⁻¹], line_keV of
         shape (n_lines,).
     """
-    import xraydb
-
-    e_eV = np.atleast_1d(np.asarray(energy_keV, dtype=float)) * 1000.0
-    _check_elam_energies_eV(e_eV)
-    coefs: List[np.ndarray] = []
-    line_keV: List[float] = []
-    if not comp._element_counts or comp.density <= 0 or comp.mol_weight <= 0:
-        return np.zeros((0, e_eV.size)), np.zeros(0)
-    for sym, cnt in comp._element_counts.items():
-        xsym = _xray_symbol(sym)
-        tau = np.asarray(xraydb.mu_elam(xsym, e_eV, kind='photo'), dtype=float)
-        rho_tau = comp.density * _weight_fraction(comp, sym, cnt) * tau
-        remaining = np.ones_like(e_eV)
-        for edge_eV, jump, fyield, energies, weights in _shell_lines(xsym):
-            above = e_eV > edge_eV
-            share = np.where(above, remaining * (1.0 - 1.0 / jump), 0.0)
-            remaining = np.where(above, remaining / jump, remaining)
-            if fyield <= 0 or energies.size == 0 or not above.any():
-                continue
-            for E_l, w_l in zip(energies, weights, strict=True):
-                coefs.append(rho_tau * share * fyield * w_l * E_l / e_eV)
-                line_keV.append(E_l / 1000.0)
-    if not coefs:
-        return np.zeros((0, e_eV.size)), np.zeros(0)
-    return np.vstack(coefs), np.asarray(line_keV)
+    return rdt.fluorescence_emission(_partial_densities(comp), energy_keV)
 
 
 def compute_absorbed_share(
@@ -864,49 +752,13 @@ def compute_absorbed_share(
         NaN (arrays) or None (scalars) outside the Elam tables (0.1–800 keV)
         or for a sample with no material.
     """
-    from pyirena.core.radiation_dose import slab_escape_probability
-
-    E = np.asarray(energy_keV, dtype=float)
-    scalar = E.ndim == 0
-    E1 = np.atleast_1d(E)
-    share = np.full(E1.shape, np.nan)
-    esc_share = np.full(E1.shape, np.nan)
-    lo, hi = _ELAM_RANGE_EV
-    ok = np.isfinite(E1) & (E1 * 1000.0 >= lo) & (E1 * 1000.0 <= hi)
-    phases = [(c, float(vf)) for c, vf in phases if vf > 0 and c.density > 0
-              and c._element_counts]
-    correct = fluorescence_escape and optical_depth_in is not None
-    if ok.any() and phases:
-        Ek = E1[ok]
-        mu_en = np.zeros(Ek.shape)
-        mu_tot = np.zeros(Ek.shape)
-        for comp, vf in phases:
-            en, tot = compute_mu_energy_absorption(comp, Ek)
-            mu_en += vf * en
-            mu_tot += vf * tot
-        mu_esc = np.zeros(Ek.shape)
-        if correct:
-            tau_in = np.broadcast_to(np.atleast_1d(
-                np.asarray(optical_depth_in, dtype=float)), E1.shape)[ok]
-            for comp, vf in phases:
-                coef, line_keV = fluorescence_emission(comp, Ek)
-                if line_keV.size == 0:
-                    continue
-                mu_f = np.zeros(line_keV.shape)            # sample attenuation at the lines
-                for c2, vf2 in phases:
-                    mu_f += vf2 * compute_mu_energy_absorption(c2, line_keV)[1]
-                with np.errstate(divide='ignore', invalid='ignore'):
-                    tau_f = tau_in[None, :] * mu_f[:, None] / mu_tot[None, :]
-                p_esc = slab_escape_probability(tau_in[None, :], tau_f)
-                mu_esc += vf * (coef * p_esc).sum(axis=0)
-        with np.errstate(divide='ignore', invalid='ignore'):
-            share[ok] = np.where(mu_tot > 0, (mu_en - mu_esc) / mu_tot, np.nan)
-            esc_share[ok] = np.where(mu_en > 0, mu_esc / mu_en, np.nan)
-    if scalar:
-        s0, e0 = float(share[0]), float(esc_share[0])
-        return ((s0 if np.isfinite(s0) else None),
-                (e0 if (correct and np.isfinite(e0)) else None))
-    return share, (esc_share if correct else None)
+    sample: Dict[str, float] = {}
+    for comp, vf in phases:
+        if float(vf) > 0:
+            for sym, rho_w in _partial_densities(comp, float(vf)).items():
+                sample[sym] = sample.get(sym, 0.0) + rho_w
+    return rdt.absorbed_share(sample, energy_keV, optical_depth_in,
+                              fluorescence_escape=fluorescence_escape)
 
 
 def compute_sample_dose(

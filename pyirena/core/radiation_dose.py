@@ -1,9 +1,11 @@
 """
 Radiation dose delivered to a sample by an X-ray beam — core engine.
 
-numpy only, so Matilda can vendor this file unchanged. The tabulated
-absorption coefficients come from the caller; in pyIrena that is
-:func:`pyirena.core.scattering_contrast.compute_mu_energy_absorption`.
+numpy only. The tabulated absorption coefficients come from the caller,
+normally :mod:`radiation_dose_tables` (numpy + xraydb). Matilda carries
+byte-identical copies of both files in ``matilda/dose/``: **edit only
+pyIrena's copy**, bump ``__version__``, then run
+``python scripts/sync_dose_modules.py --write`` from the pyIrena checkout.
 
 Physics (Möller et al., *IUCrJ* 6, 794–803 (2019), Eq. 10, after Meisburger
 et al. 2013), the mean absorbed dose over the irradiated volume::
@@ -38,6 +40,8 @@ import math
 from dataclasses import asdict, dataclass, field, fields
 
 import numpy as np
+
+__version__ = "1.0.0"
 
 # Physical constants
 KEV_TO_J = 1.602176634e-16        # 1 keV in J (exact, SI 2019)

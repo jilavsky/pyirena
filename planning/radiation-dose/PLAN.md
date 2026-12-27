@@ -3,7 +3,8 @@
 Planning, 26-12-2026. Status: **phases 1–4 done 27-12-2026** (core module,
 `mu_en` in `scattering_contrast.py`, GUI, state, CSV, docs, API/MCP
 `calc_radiation_dose`, dose-vs-energy plot, fluorescence-escape correction).
-Left: phase 5 (Matilda port).
+Phase 5 step P0 (pyIrena side of the Matilda port) done 27-12-2026; the
+Matilda side (M1–M5) is in `~/GitHub/Matilda/plans/radiation_dose.md`.
 Port to Matilda later; pyIrena is where the method is developed and validated.
 
 Source: Möller et al., *IUCrJ* 6, 794–803 (2019), Eq. 10, which cites
@@ -431,3 +432,48 @@ the μ_en-based ones, the upper bound stays. The graph window's fourth plot
 shows ×10¹² (Gy per 10¹² ph/mm², = the panel's default beam), log Y by
 default. The scan matches the single-energy dose to 1e-10. Scan CSV and
 HDF5 (write-only export, no reader in pyIrena) gain the arrays.
+
+## 11. Phase 5 — Matilda port (planned 27-12-2026)
+
+JIL decided xraydb becomes a Matilda dependency. Plan:
+`~/GitHub/Matilda/plans/radiation_dose.md` (implemented by an agent in the
+Matilda repo). Prerequisite **P0 is pyIrena-side**: move the xraydb code the
+dose needs out of `scattering_contrast.py` (which also needs periodictable)
+into `pyirena/core/radiation_dose_tables.py` (numpy + xraydb, works on
+element weight fractions, imports `radiation_dose` relatively), make
+`scattering_contrast.py` delegate with unchanged numbers, and add a sync
+script for the two vendored files (`Matilda/matilda/dose/`). Facts found in
+Matilda: no flux in ph/s (only I0 counts/gains) → first version records the
+dose per 10¹² ph/mm²; slit gaps are in the raw metadata; no formula field.
+
+### 11.1 P0 as built (27-12-2026)
+
+- `pyirena/core/radiation_dose_tables.py` (`__version__` 1.0.0), numpy +
+  xraydb, xraydb imported inside functions. Materials are partial densities
+  `{element: ρ·wᵢ}`, so mixtures are dict merges. Public: `ELAM_RANGE_EV`,
+  `MIN_LINE_EV`, `check_elam_energies_eV`, `chantler_range_eV`,
+  `check_chantler_energies_eV`, `formula_weight_fractions` (xraydb
+  `chemparse`; D/T as hydrogen with their own mass, via placeholder
+  symbols), `resolve_material` (formula first, then `xraydb.find_material`,
+  which also returns the tabulated density), `partial_densities`,
+  `mu_energy_absorption`, `mu_chantler`, `shell_lines`,
+  `fluorescence_emission`, `absorbed_share`, and `measured_dose_inputs`
+  (formula, E, T) → `mu_tot_over_rho`, `mu_en_over_mu_tot`,
+  `fluorescence_escape_share` (what `dose_from_measurement` takes).
+- `radiation_dose.py` gains `__version__` 1.0.0 and a note on how it is vendored.
+- `scattering_contrast.py`: `compute_mu_energy_absorption`,
+  `fluorescence_emission` and `compute_absorbed_share` keep their signatures
+  and call the tables through `_partial_densities(comp, scale)`. The phases
+  merge into one partial-density dict, which is the same sum, so the numbers
+  agree to rounding: 6e-16 relative over 145 results, covering single- and
+  two-phase samples, the energy scan, measured T and the API calls.
+  `_shell_lines` and `_MIN_LINE_EV` are gone from there.
+- Atomic masses: the pyIrena compound path still uses periodictable; the
+  tables' own formula parser uses xraydb masses. The two differ by < 1e-4 in
+  every coefficient (tested), and Matilda reproduces the golden numbers
+  within 2e-4.
+- `scripts/sync_dose_modules.py`: status / `--write` / `--write --add` for
+  `Matilda/matilda/dose/`, the `sync_raised_buttons.py` pattern.
+- Matilda's flux (decided 27-12-2026, Matilda plan §4a) comes from the FX4 I0
+  ion-chamber current through the Igor `IonChamber3.3.ipf` model, ported into
+  Matilda as its own module. pyIrena is not involved; no change here.
