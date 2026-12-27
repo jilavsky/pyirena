@@ -59,6 +59,10 @@ modeling_hardsphere,hard-sphere radius,A,49.9542,,
 modeling_hardsphere,hard-sphere volume fraction,-,0.2497,,
 modeling_hardsphere,background,1/cm,0.00936,,
 modeling_hardsphere,reduced chi^2,-,1.1246,,
+modeling_coreshellshell_number,pop1 mean_size (log-normal median),A,60.1006,,Irena Mean 57.1006 + Min size 3 A (Igor floor; see irena_notes.md)
+modeling_coreshellshell_number,pop1 sdeviation,-,0.258996,,fitted with Igor Min size 3 A; pyIrena with min_size 3 gives 0.2591
+modeling_coreshellshell_number,pop1 scale,-,0.0100064,,
+modeling_coreshellshell_number,background,1/cm,0.0100173,,
 simple_guinier,I0,1/cm,250.77,,
 simple_guinier,Rg,A,46.065,,
 simple_guinier,reduced chi^2,-,0.88,,

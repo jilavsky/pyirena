@@ -67,14 +67,6 @@ grid has an equivalent problem (it should not: it does not cut tails).
 and "Housekeeping". The quick items were done the same day (see CHANGELOG);
 these need real work, a decision, or carry risk of breaking scripts.*
 
-### Validation rows for fixed findings
-
-- Core-shell-shell with a number distribution (#18): dataset
-  `modeling_coreshellshell_number` added 26-12-2026; the Irena values (Jan, in
-  Igor Modeling II with R dist neglect tails 1e-4 and as many points as Igor
-  allows, see "Modeling radius grid" above) are still to be entered in
-  `validationData/irena_values.csv`.
-
 ### Follow-ups from finding 37 (fixed 26-12-2026)
 
 - **`matplotlib.use("Agg", force=True)` in `api/plotting.py` and the

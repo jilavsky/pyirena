@@ -86,6 +86,24 @@ in `unified_two_level` (`B_1`, `B_2`) arrived as `2.3206-7` and `1.4765-6`, with
 the exponent's `e` lost in transcription, and have been rewritten as `2.3206e-7`
 and `1.4765e-6`.
 
+### Igor's log-normal min size
+
+Irena's Modeling II log-normal has a location parameter, *Min size*, and the
+panel does not accept a value below about 2 Å ("small-angle scattering theory
+fails" at atomic distances; it stores 1 Å). The datasets are generated with
+min size 0, and Irena's *Mean* is the median of r − min size, so its fitted
+*Mean* sits low by about the min size, with `sdeviation` slightly wider to
+compensate. On `modeling_coreshellshell_number` Irena was run with min size
+3 Å and returned Mean 57.10, σ 0.2590; pyIrena fitted with min_size held at
+3 Å returns 57.10 and 0.2591, and min size + Mean = 60.10 against the true
+60. That dataset's median row therefore carries **Mean + 3 Å**, and its σ row
+the value fitted at 3 Å (not directly comparable with the truth). The
+earlier Modeling rows (`modeling_hardsphere`, `modeling_sizedist_plus_peak`,
+Irena medians 0.78 and 0.88 Å below the truth) were most likely fitted with
+the 1 Å Igor stores and carry the raw *Mean*. The radius grid itself starts
+at 1 Å in both packages, so this is about the distribution's location
+parameter, not a size cut-off.
+
 ### Provenance of the numbers
 
 The pyIrena column was produced by `validationData/run_validation_report.py`

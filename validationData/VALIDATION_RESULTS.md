@@ -22,11 +22,11 @@ Starting values for every fit were offset from the truth (typically 0.6x) so
 that the tables demonstrate convergence rather than assume it.
 
 
-Generated 2026-12-26 by `validationData/run_validation_report.py` with pyIrena 1.4.0, commit `060a300+modified`; Python 3.13.13, NumPy 2.5.3, SciPy 1.18.0, h5py 3.16.0, Darwin arm64.
+Generated 2026-12-26 by `validationData/run_validation_report.py` with pyIrena 1.4.0, commit `6530919+modified`; Python 3.13.13, NumPy 2.5.3, SciPy 1.18.0, h5py 3.16.0, Darwin arm64.
 
 **Summary: 224 of 224 scored comparisons within tolerance** (257 rows in total).
 
-Over the 105 quantities both packages report, the median deviation from the known truth is **0.22 % for pyIrena and 0.33 % for Irena**, and the median difference **between the two packages is 0.05 %**.
+Over the 109 quantities both packages report, the median deviation from the known truth is **0.19 % for pyIrena and 0.32 % for Irena**, and the median difference **between the two packages is 0.06 %**.
 
 ## Size Distribution
 
@@ -326,13 +326,13 @@ Over the 105 quantities both packages report, the median deviation from the know
 
 | quantity | unit | true | pyIrena | dev % | tol % | in tol? | **Irena** | **Irena dev %** |
 |---|---|---|---|---|---|---|---|---|
-| pop1 mean_size (log-normal median) | A | 60 | 60.0918 | +0.153 | 4 | yes |  |  |
-| pop1 sdeviation | - | 0.25 | 0.248749 | -0.500 | 6 | yes |  |  |
-| pop1 scale | - | 0.01 | 0.00999981 | -0.002 | 6 | yes |  |  |
+| pop1 mean_size (log-normal median) | A | 60 | 60.0918 | +0.153 | 4 | yes | 60.1006 | +0.168 |
+| pop1 sdeviation | - | 0.25 | 0.248749 | -0.500 | 6 | yes | 0.258996 | +3.598 |
+| pop1 scale | - | 0.01 | 0.00999981 | -0.002 | 6 | yes | 0.0100064 | +0.064 |
 | number density | 1/cm^3 | 3.29832e+15 | 3.28909e+15 | -0.280 | 3 | yes |  |  |
 | number-mean core radius | A | 61.9046 | 61.9969 | +0.149 | 3 | yes |  |  |
 | Rg (Guinier) | A | 81.9339 | 81.617 | -0.387 | 2 | yes |  |  |
-| background | 1/cm | 0.01 | 0.00999099 | -0.090 | 30 | yes |  |  |
+| background | 1/cm | 0.01 | 0.00999099 | -0.090 | 30 | yes | 0.0100173 | +0.173 |
 | reduced chi^2 | - | 1 | 1.01871 | +1.871 |  | - |  |  |
 | model vs exact curve: median abs. deviation | % | 0 | 0.0981997 |  | 3 | yes |  |  |
 | model vs exact curve: max abs. deviation | % | 0 | 0.676021 |  | 15 | yes |  |  |
@@ -771,6 +771,24 @@ meaning.
 in `unified_two_level` (`B_1`, `B_2`) arrived as `2.3206-7` and `1.4765-6`, with
 the exponent's `e` lost in transcription, and have been rewritten as `2.3206e-7`
 and `1.4765e-6`.
+
+### Igor's log-normal min size
+
+Irena's Modeling II log-normal has a location parameter, *Min size*, and the
+panel does not accept a value below about 2 Å ("small-angle scattering theory
+fails" at atomic distances; it stores 1 Å). The datasets are generated with
+min size 0, and Irena's *Mean* is the median of r − min size, so its fitted
+*Mean* sits low by about the min size, with `sdeviation` slightly wider to
+compensate. On `modeling_coreshellshell_number` Irena was run with min size
+3 Å and returned Mean 57.10, σ 0.2590; pyIrena fitted with min_size held at
+3 Å returns 57.10 and 0.2591, and min size + Mean = 60.10 against the true
+60. That dataset's median row therefore carries **Mean + 3 Å**, and its σ row
+the value fitted at 3 Å (not directly comparable with the truth). The
+earlier Modeling rows (`modeling_hardsphere`, `modeling_sizedist_plus_peak`,
+Irena medians 0.78 and 0.88 Å below the truth) were most likely fitted with
+the 1 Å Igor stores and carry the raw *Mean*. The radius grid itself starts
+at 1 Å in both packages, so this is about the distribution's location
+parameter, not a size cut-off.
 
 ### Provenance of the numbers
 
