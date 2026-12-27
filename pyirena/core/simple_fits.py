@@ -1331,8 +1331,8 @@ class SimpleFitModel:
         intensity : array
             Measured intensity.
         error : array or None
-            Measurement uncertainty.  If None, relative weights
-            ``|intensity| × 0.05`` are used.  Points with σ ≤ 0 or non-finite
+            Measurement uncertainty.  If None, σ is estimated from the data
+            (as on every other path).  Points with σ ≤ 0 or non-finite
             σ get ``|I| × 0.05`` (the shared rule of
             :func:`pyirena.core.fit_data.prepare_fit_arrays`, which the GUI,
             batch and API apply first with the user's generated-uncertainty
@@ -1357,35 +1357,27 @@ class SimpleFitModel:
 
         q = np.asarray(q, dtype=float)
         I = np.asarray(intensity, dtype=float)
-        # Track whether sigma is a true measurement uncertainty so we can
-        # tell curve_fit how to compute the covariance matrix.  Synthesised
-        # 5%-of-intensity weights are NOT true 1-σ errors; treating them as
-        # such would yield meaningless parameter uncertainties (pcov absolute).
-        # When no real error is supplied, absolute_sigma=False makes scipy
-        # rescale pcov by reduced χ² so parameter stds reflect the actual
-        # residual scatter (the textbook "unknown σ scale" behaviour).
-        # σ ≤ 0 used to be floored at 1e-30 here, giving that one point ~1e60
-        # weight (a Guinier Rg moved from 59.4 to 14.8 Å with success
-        # reported). Use the shared point/σ rule instead.
-        from pyirena.core.fit_data import _usable_sigma, prepare_fit_arrays
-        if error is None:
-            error_in = np.abs(I) * 0.05
-            absolute_sigma_for_cov = False
-        else:
-            error_in = np.asarray(error, dtype=float)
-            absolute_sigma_for_cov = True
-        prep = prepare_fit_arrays(q, I, error_in, error_fraction=0.05)
+        # The shared point/σ rule (core/fit_data.py). The GUI, batch and API
+        # have already applied it with the user's generated-uncertainty
+        # fraction, so for them this is a no-op; a direct call gets the same
+        # treatment (σ ≤ 0 repaired, missing σ estimated). σ ≤ 0 used to be
+        # floored at 1e-30 here, giving that one point ~1e60 weight (a Guinier
+        # Rg moved from 59.4 to 14.8 Å with success reported); missing σ used
+        # to mean |I| × 5 % relative weights.
+        from pyirena.core.fit_data import prepare_fit_arrays, residual_sigma
+        prep = prepare_fit_arrays(q, I, error, error_fraction=0.05)
         qf, If, dIf = prep.q, prep.intensity, prep.error
+        # σ always exists after prepare_fit_arrays and is taken as a 1-σ
+        # uncertainty, exactly as the runner-path fits have done since 1.5.0.
+        absolute_sigma_for_cov = True
 
         if len(qf) < 2:
             return self._failure('Not enough valid data points (need ≥ 2).')
 
         # Per-point σ aligned with the caller's arrays, for the full-range
         # residuals (NaN where a point was dropped).
-        dI = np.full(q.shape, np.nan)
-        e_kept = error_in[prep.mask]
-        dI[prep.mask] = np.where(_usable_sigma(e_kept),
-                                 e_kept, np.abs(I[prep.mask]) * 0.05)
+        dI = residual_sigma(I, error, 0.05, q)
+        dI[~prep.mask] = np.nan
 
         fixed = dict(fixed_params) if fixed_params else {}
         specs = self._active_param_specs()

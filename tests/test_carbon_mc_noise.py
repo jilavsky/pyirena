@@ -47,20 +47,35 @@ def test_mc_agrees_with_covariance_under_relative_weighting(data):
     assert r_mc.errors[key] < 3.0 * r_cov.errors[key]
 
 
-def test_mc_without_uncertainties_is_refused_and_keeps_covariance(data):
-    r = _fit(data, "relative", error=None)
-    assert r.mc["available"] is False
-    assert "no measured uncertainties" in r.mc["reason"]
-    assert any("Monte-Carlo uncertainty not computed" in w for w in r.warnings)
-    cov = _fit(data, "relative", n_mc=0, error=None)
-    assert r.errors == pytest.approx(cov.errors, nan_ok=True)
-
-
-def test_mc_without_uncertainties_uses_explicit_noise(data):
+def test_mc_without_uncertainties_uses_estimated_sigma(data):
+    """A direct call without σ estimates it (shared point/σ rule), exactly as
+    run_carbon does, and MC is labelled with where σ came from. Until 1.5.0
+    the core refused MC here unless the caller passed mc_noise_sigma."""
     q, I, _ = data
-    r = _fit(data, "relative", error=None, mc_noise_sigma=0.01 * np.abs(I))
+    r = _fit(data, "relative", error=None)
     assert r.mc["available"] is True
-    assert r.mc["sigma_source"] == "generated"
+    assert r.mc["sigma_source"] in ("estimated", "generated")
+    assert r.I_error is not None and np.all(r.I_error > 0)
+    # The estimated σ wins over an explicit mc_noise_sigma, as on the runner path.
+    r2 = _fit(data, "relative", error=None, mc_noise_sigma=0.5 * np.abs(I))
+    assert r2.mc["sigma_source"] == r.mc["sigma_source"]
+    assert r2.errors == pytest.approx(r.errors, rel=1e-12, nan_ok=True)
+
+
+def test_zero_sigma_is_repaired_not_whole_curve_relative(data):
+    """One σ = 0 point on a direct call: repaired to |I| × 0.05 (shared rule).
+    It used to switch 'auto' to relative weighting for the whole curve."""
+    q, I, err = data
+    e2 = err.copy()
+    e2[100] = 0.0
+    ref = CarbonFitModel()
+    ref.weighting = "auto"
+    r_ref = ref.fit(q, I, err)
+    m = CarbonFitModel()
+    m.weighting = "auto"
+    r = m.fit(q, I, e2)
+    assert r.I_error[100] == pytest.approx(0.05 * abs(I[100]))
+    assert r.chi_squared == pytest.approx(r_ref.chi_squared, rel=0.05)
 
 
 def test_mc_records_counts_and_seed(data):

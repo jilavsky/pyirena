@@ -74,5 +74,3 @@ these need real work, a decision, or carry risk of breaking scripts.*
 ### Larger refactors
 
 - **23 functions exceed 200 lines**; longest `sizes_panel._create_control_panel` (783) and `core/reporting._build_report` (688). Split when touched (PLAN.md).
-- **One decision, several copies** — consolidations still open from the section F table:
-  - σ ≤ 0 or missing: Modeling (GUI) and SAXS Morph moved to the shared rule 26-12-2026. Simple Fits, WAXS and Carbon keep a fallback that only direct core calls reach (GUI, batch and API run `prepare_fit_arrays` first); remove when touched.

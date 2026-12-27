@@ -77,10 +77,29 @@ def test_result_states_which_weighting_produced_chi2(mode):
     assert np.nansum(r["residuals"] ** 2) / r["dof"] == pytest.approx(0.83, abs=0.05)
 
 
-def test_standard_without_uncertainties_says_unweighted():
-    q, I, _ = _data()
+def test_standard_without_uncertainties_estimates_sigma():
+    """A direct call without σ estimates it (shared rule), as the GUI, batch
+    and API do — it used to fit unweighted."""
+    q, I, dI = _data()
     r = _fit("Linear", I, None, q)
-    assert r["chi2_weighting"].startswith("unweighted")
+    assert r["success"], r["message"]
+    assert r["chi2_weighting"] == W._CHI2_WEIGHTING["standard"]
+    # The estimate is close to the true noise (0.2), so χ²/dof is near 1.
+    assert 0.5 < r["reduced_chi2"] < 1.5
+    ref = _fit("Linear", I, dI, q)
+    assert r["peaks"][0]["Q0"]["value"] == pytest.approx(
+        ref["peaks"][0]["Q0"]["value"], rel=1e-3)
+
+
+def test_zero_sigma_point_is_repaired_not_dropped():
+    """σ ≤ 0 on a direct call: |I| × 0.05 (shared rule); it used to be dropped."""
+    q, I, dI = _data()
+    dI2 = dI.copy()
+    dI2[150] = 0.0
+    r = _fit("Linear", I, dI2, q)
+    assert r["success"], r["message"]
+    assert np.isfinite(r["residuals"][150])
+    assert r["dof"] == _fit("Linear", I, dI, q)["dof"]
 
 
 def test_unknown_weight_mode_raises():

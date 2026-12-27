@@ -1059,7 +1059,8 @@ def presearch_q0_per_peak(
 
 #: What ``chi2`` / ``reduced_chi2`` measure for each ``weight_mode``.
 _CHI2_WEIGHTING = {
-    "standard": "chi-squared: residuals divided by the measured uncertainty dI",
+    "standard": "chi-squared: residuals divided by the uncertainty dI "
+                "(measured, or estimated from the data)",
     "equal": "unweighted: sum of squared differences (I - model)^2, intensity^2 units",
     "relative": "relative: residuals divided by dI/I (or 1/I without dI)",
 }
@@ -1361,8 +1362,8 @@ class WAXSPeakFitModel:
             How to weight the least-squares residuals:
 
             * ``"standard"`` — standard ``1/σ²`` weighting (default).
-              Uses the measured uncertainties *dI* when available,
-              otherwise uniform weights.
+              Uses the uncertainties *dI*; when *dI* is None they are
+              estimated from the data.
             * ``"equal"``    — all points weighted equally (σ_eff = 1).
               Prevents background points with small σ from dominating.
             * ``"relative"`` — relative weighting ``σ_eff = dI / I``.
@@ -1379,25 +1380,34 @@ class WAXSPeakFitModel:
 
         ``chi2`` and ``reduced_chi2`` are the objective the fit minimised,
         so their meaning follows *weight_mode*: a true χ² only for
-        ``"standard"`` with measured uncertainties; a plain sum of squared
+        ``"standard"``; a plain sum of squared
         differences (intensity² units) for ``"equal"``; for ``"relative"``,
         residuals divided by ``dI/I``.  The same fit gives very different
         numbers in the three modes — compare them only between fits with the
         same mode.  ``chi2_weighting`` states which one it is.  The
-        ``residuals`` array is always (I − model)/dI (or I − model without
-        dI), whatever the mode, so it is comparable across modes.
+        ``residuals`` array is always (I − model)/dI, whatever the mode, so
+        it is comparable across modes.
+
+        Points follow the shared rule of
+        :func:`pyirena.core.fit_data.prepare_fit_arrays` (σ ≤ 0 repaired to
+        ``|I| × 0.05``, missing σ estimated, I ≤ 0 kept, unsorted or
+        duplicated Q sorted and merged). The GUI, batch and API apply it
+        first with the user's generated-uncertainty fraction, so for them
+        this is a no-op; σ ≤ 0 points used to be dropped on a direct call.
         """
         self.set_state(bg_params, peaks)
         q  = np.asarray(q, float)
         I  = np.asarray(I, float)
-        dI = np.asarray(dI, float) if dI is not None else None
 
-        # Filter to finite, positive-q data
-        mask = np.isfinite(q) & np.isfinite(I) & (q > 0)
-        if dI is not None:
-            mask &= np.isfinite(dI) & (dI > 0)
-        q_, I_ = q[mask], I[mask]
-        dI_    = dI[mask] if dI is not None else None
+        # The shared point/σ rule. q_/I_/dI_ are the fitted points (in Q
+        # order); mask selects them in the caller's arrays, and dI_full is
+        # the matching per-point σ there, for the full-length residuals.
+        from pyirena.core.fit_data import prepare_fit_arrays, residual_sigma
+        prep = prepare_fit_arrays(q, I, dI, error_fraction=0.05)
+        q_, I_, dI_ = prep.q, prep.intensity, prep.error
+        mask = prep.mask.copy()
+        dI_full = residual_sigma(I, dI, 0.05, q)
+        dI_full[~mask] = np.nan
 
         if len(q_) < 3:
             return {"success": False, "message": "Too few valid data points."}
@@ -1417,14 +1427,14 @@ class WAXSPeakFitModel:
             sigma_ = np.ones_like(I_)
             absolute_sigma_for_cov = False
         elif weight_mode == "relative":
-            if dI_ is not None and np.all(I_ > 0):
+            if np.all(I_ > 0):
                 sigma_ = dI_ / np.clip(I_, 1e-30, None)
             else:
                 sigma_ = 1.0 / np.clip(I_, 1e-30, None)
             absolute_sigma_for_cov = False
         else:  # "standard"
-            sigma_ = dI_ if dI_ is not None else np.ones_like(I_)
-            absolute_sigma_for_cov = dI_ is not None
+            sigma_ = dI_
+            absolute_sigma_for_cov = True
 
         # ── Adaptive background pre-computation ──────────────────────────
         adaptive_bg_fit = None   # subset for curve_fit
@@ -1433,7 +1443,7 @@ class WAXSPeakFitModel:
             adaptive_bg_full_arr = _adaptive_background_on_finite(
                 q, I, self.bg_shape, bg_params
             )
-            adaptive_bg_fit  = adaptive_bg_full_arr[mask]
+            adaptive_bg_fit  = adaptive_bg_full_arr[prep.index]
             adaptive_bg_full = adaptive_bg_full_arr
 
         p0, lb, ub, free_tags, fixed_vals = self._pack()
@@ -1444,13 +1454,13 @@ class WAXSPeakFitModel:
             resid   = (I_ - I_model) / sigma_
             chi2    = float(np.sum(resid ** 2))
             out = self._package_result(
-                q, I, dI, mask, free_tags, fixed_vals, p0,
+                q, I, dI_full, mask, free_tags, fixed_vals, p0,
                 np.zeros((0, 0)), chi2, len(q_), True,
                 "All parameters fixed — no fitting performed.",
                 adaptive_bg_full=adaptive_bg_full,
             )
             out["weight_mode"] = weight_mode
-            out["chi2_weighting"] = _chi2_weighting(weight_mode, dI_ is not None)
+            out["chi2_weighting"] = _chi2_weighting(weight_mode, True)
             return out
 
         if self.bg_shape in BG_ADAPTIVE:
@@ -1458,9 +1468,9 @@ class WAXSPeakFitModel:
             # neighbours) cannot be fitted.
             ok_bg = np.isfinite(adaptive_bg_fit)
             if not np.all(ok_bg):
-                mask[np.flatnonzero(mask)[~ok_bg]] = False
+                mask &= ~np.isin(q, q_[~ok_bg])
                 q_, I_, sigma_ = q_[ok_bg], I_[ok_bg], sigma_[ok_bg]
-                dI_ = dI_[ok_bg] if dI_ is not None else None
+                dI_ = dI_[ok_bg]
                 adaptive_bg_fit = adaptive_bg_fit[ok_bg]
         if len(q_) <= len(p0):
             return {"success": False,
@@ -1535,12 +1545,12 @@ class WAXSPeakFitModel:
         dof     = max(1, len(q_) - len(popt))
 
         out = self._package_result(
-            q, I, dI, mask, free_tags, fixed_vals, popt, pcov,
+            q, I, dI_full, mask, free_tags, fixed_vals, popt, pcov,
             chi2, dof, success, message,
             adaptive_bg_full=adaptive_bg_full,
         )
         out["weight_mode"] = weight_mode
-        out["chi2_weighting"] = _chi2_weighting(weight_mode, dI_ is not None)
+        out["chi2_weighting"] = _chi2_weighting(weight_mode, True)
         return out
 
     def _package_result(

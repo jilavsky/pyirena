@@ -374,6 +374,49 @@ def test_simple_fit_repairs_zero_sigma_in_direct_use():
     assert abs(r['params']['Rg'] - ref) / ref < 0.03
 
 
+def test_simple_fit_estimates_missing_sigma_in_direct_use():
+    """No σ on a direct call: estimated (shared rule), as on every other path.
+    It used to mean |I| × 5 % relative weights."""
+    from pyirena.core.simple_fits import SimpleFitModel
+    rng = np.random.default_rng(5)
+    q = np.geomspace(2e-3, 0.02, 80)
+    I = 100 * np.exp(-(q * 60) ** 2 / 3)
+    e = 0.01 * I
+    I = I + e * rng.standard_normal(q.size)
+    m = SimpleFitModel()
+    m.set_model('Guinier')
+    ref = m.fit(q, I, e)
+    m = SimpleFitModel()
+    m.set_model('Guinier')
+    r = m.fit(q, I, None)
+    assert r['success']
+    assert abs(r['params']['Rg'] - ref['params']['Rg']) / ref['params']['Rg'] < 0.02
+    assert 0.5 < r['reduced_chi2'] < 2.0
+    assert np.all(np.isfinite(r['residuals']))
+
+
+def test_prepare_fit_arrays_is_a_noop_on_prepared_arrays():
+    """Simple Fits, WAXS and Carbon apply prepare_fit_arrays inside fit();
+    the GUI, batch and API have already applied it (with the user's
+    fraction), so a second pass must change nothing — that is what keeps
+    their numbers unchanged (TODO cleanup 26-12-2026)."""
+    from pyirena.core.fit_data import prepare_fit_arrays
+    rng = np.random.default_rng(6)
+    q = np.concatenate([np.geomspace(1e-3, 0.5, 200)[::-1], [0.01, -1.0, np.nan]])
+    I = 1e3 * q ** -2 * (1 + 0.02 * rng.standard_normal(q.size)) - 0.5
+    I[5] = 0.0
+    e = 0.02 * np.abs(I)
+    e[[3, 5, 7]] = [0.0, 0.0, np.nan]
+    for err in (e, None):
+        d = prepare_fit_arrays(q, I, err, error_fraction=0.03)
+        assert d.n_sigma_repaired or err is None
+        again = prepare_fit_arrays(d.q, d.intensity, d.error, error_fraction=0.05)
+        np.testing.assert_array_equal(again.q, d.q)
+        np.testing.assert_array_equal(again.intensity, d.intensity)
+        np.testing.assert_array_equal(again.error, d.error)
+        assert again.mask.all() and again.notes() == []
+
+
 # ── Success vs convergence (review finding 12) ──────────────────────────────
 
 def test_sizes_reports_not_converged_when_stopped_early():
