@@ -1,7 +1,7 @@
 # Radiation dose calculator (Scattering Contrast tool + MCP)
 
-Planning, 26-12-2026. Status: **phase 1 done 27-12-2026** (core module,
-`mu_en` in `scattering_contrast.py`, tests); phases 2–3 next.
+Planning, 26-12-2026. Status: **phases 1–2 done 27-12-2026** (core module,
+`mu_en` in `scattering_contrast.py`, GUI, state, CSV, docs); phase 3 (API/MCP) next.
 Port to Matilda later; pyIrena is where the method is developed and validated.
 
 Source: Möller et al., *IUCrJ* 6, 794–803 (2019), Eq. 10, which cites
@@ -338,3 +338,28 @@ Where the code differs from, or adds to, §3.1–3.2:
 - Hand case frozen: 1 mm water, 21 keV, 1e13 ph/s, 0.8 × 0.8 mm →
   3660 Gy/s (Eq. 10), **2378 Gy/s** corrected (μ_en/μ_tot = 0.650).
 - Not done yet: `mu_en` array in `compute_anomalous_scan` (phase 4 plot).
+
+## 8. Phase 2 as built (27-12-2026)
+
+- `scattering_contrast.compute_sample_dose(comp1, comp2, E, d, vf, *, flux,
+  area, exposure, flux_is_per_mm2, measured_transmission, dose_limit_Gy)` builds
+  the dose inputs for a two-phase sample (ρ, μ_chantler, μ_en, μ_tot_elam all
+  volume weighted, as `transmission_sample`). The panel calls only this; the
+  API's solute-in-solvent case (phase 3) should call it too. Both compounds
+  vacuum: not computed (theory) or energy per volume only (measured).
+- GUI: "Radiation Dose" group between Calculation Parameters and Energy Scan
+  Range. The dose limit is a user field (default 1000 Gy), not a fixed
+  "time to 1 kGy" row (§5 open item, default taken). Extra rows beyond §3.3:
+  "Transmission used" (note: calculated/measured) and "Entrance / mean dose".
+  The Compound 2 column of the dose rows holds notes. Assumptions and
+  warnings are the tooltip of the section header (⚠ when there are warnings).
+- State keys are named like the API parameters (§3.5), not as listed in §3.4:
+  `contrast.dose = {flux_ph_s, flux_is_per_mm2, beam_width_mm,
+  beam_height_mm, exposure_s, dose_limit_Gy, use_measured_transmission,
+  measured_transmission}`. `_merge_state` fills it into old files; no schema
+  bump. `gui/contrast_panel._DOSE_DEFAULTS` must equal
+  `DEFAULT_STATE["contrast"]["dose"]` (tested).
+- CSV: a "--- Radiation dose ---" section with the inputs, results, warnings
+  and assumptions; omitted when the caller passes no `dose`.
+- Docs screenshots: `scattering-contrast-01-window` regenerated (callout 6 =
+  dose group, window 1120×1380); new `scattering-contrast-04-dose`.

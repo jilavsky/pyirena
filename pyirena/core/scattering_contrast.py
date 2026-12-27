@@ -749,6 +749,111 @@ def compute_contrast_anomalous(
     return base
 
 
+def compute_sample_dose(
+    comp1: CompoundProperties,
+    comp2: CompoundProperties,
+    energy_keV: float,
+    thickness_mm: float,
+    vol_frac_comp1: float,
+    *,
+    flux_ph_s: float,
+    area_mm2: Optional[float],
+    exposure_s: float = 1.0,
+    flux_is_per_mm2: bool = False,
+    measured_transmission: Optional[float] = None,
+    dose_limit_Gy: Optional[float] = None,
+):
+    """Radiation dose for a two-phase sample (compound 1 in compound 2).
+
+    Builds the inputs of :mod:`pyirena.core.radiation_dose` from the compounds,
+    with the same mixing rule as :func:`compute_contrast_anomalous`: density and
+    linear coefficients add by volume fraction. Set compound 2 to
+    :data:`VACUUM` and ``vol_frac_comp1=1`` for a single material.
+
+    Calculated transmission (``measured_transmission=None``)::
+
+        T = exp(−μ_chantler · d),  mass per area = ρ_mix · d,
+        absorbed share = μ_en / μ_tot  (both Elam, volume weighted)
+
+    Measured transmission: :func:`radiation_dose.dose_from_measurement` with
+    ρ_mix, μ_chantler/ρ_mix and the absorbed share from the composition; the
+    mass per area is then −ln T_meas / (μ/ρ), independent of packing. If both
+    compounds are vacuum, the result is the energy per volume only.
+
+    Args:
+        comp1, comp2: Compounds (either may be :data:`VACUUM`).
+        energy_keV: X-ray energy [keV].
+        thickness_mm: Sample thickness [mm].
+        vol_frac_comp1: Volume fraction of compound 1.
+        flux_ph_s: Flux on the sample [ph/s] (or [ph/s/mm²]).
+        area_mm2: Illuminated area [mm²]; ignored when ``flux_is_per_mm2``.
+        exposure_s: Exposure time [s].
+        flux_is_per_mm2: The flux is per mm² of beam.
+        measured_transmission: Measured sample transmission, or None to
+            calculate it.
+        dose_limit_Gy: Optional dose limit for ``time_to_limit_s``.
+
+    Returns:
+        :class:`pyirena.core.radiation_dose.DoseResult`.
+    """
+    from pyirena.core import radiation_dose as rd
+
+    vf1 = float(vol_frac_comp1)
+    vf2 = 1.0 - vf1
+    rho = vf1 * comp1.density + vf2 * comp2.density
+    a1 = compute_anomalous(comp1, energy_keV, thickness_mm)
+    a2 = compute_anomalous(comp2, energy_keV, thickness_mm)
+    mu = vf1 * a1.mu_linear + vf2 * a2.mu_linear              # Chantler [cm⁻¹]
+    mu_en = vf1 * a1.mu_en + vf2 * a2.mu_en                   # Elam + KN
+    mu_tot = vf1 * a1.mu_tot_elam + vf2 * a2.mu_tot_elam      # Elam
+    ratio = mu_en / mu_tot if (np.isfinite(mu_tot) and mu_tot > 0
+                               and np.isfinite(mu_en)) else None
+
+    beam = dict(flux_ph_s=flux_ph_s, energy_keV=energy_keV, exposure_s=exposure_s,
+                area_mm2=area_mm2, flux_is_per_mm2=flux_is_per_mm2,
+                dose_limit_Gy=dose_limit_Gy)
+
+    if measured_transmission is None:
+        if not rho > 0 or not mu > 0:
+            return rd.DoseResult(
+                computed=False, method="theory", transmission=1.0,
+                reason="No sample material: both compounds are vacuum (or the volume "
+                       "fraction leaves only vacuum), so nothing absorbs.")
+        d_cm = float(thickness_mm) * 0.1
+        if not (np.isfinite(d_cm) and d_cm > 0):
+            return rd.DoseResult(
+                computed=False, method="theory",
+                reason=f"Sample thickness must be positive (got {thickness_mm!r} mm).")
+        res = rd.dose_from_attenuation(
+            transmission=float(np.exp(-mu * d_cm)),
+            mass_per_area_g_cm2=rho * d_cm, mu_en_over_mu_tot=ratio,
+            thickness_mm=thickness_mm, method="theory", **beam)
+    else:
+        have = rho > 0 and mu > 0
+        res = rd.dose_from_measurement(
+            transmission_measured=measured_transmission, thickness_mm=thickness_mm,
+            density=rho if have else None,
+            mu_tot_over_rho=mu / rho if have else None,
+            mu_en_over_mu_tot=ratio if have else None, **beam)
+
+    if res.computed:
+        if ratio is not None and rho > 0:
+            res.assumptions.append(
+                "μ_en/μ_tot from Elam photoabsorption + incoherent × Klein–Nishina "
+                "energy-transfer fraction; "
+                + ("transmission calculated from Chantler tables." if measured_transmission
+                   is None else "μ_tot/ρ for the mass per area from Chantler tables."))
+        elif rho > 0:
+            res.warnings.append(
+                f"μ_en is not available at {float(energy_keV):g} keV (Elam tables cover "
+                f"0.1–800 keV): only the Eq. 10 upper bound is reported.")
+        if 0 < vf1 < 1 and comp1.density > 0 and comp2.density > 0:
+            res.assumptions.append(
+                "Two-phase sample: density and absorption coefficients weighted by "
+                "volume fraction.")
+    return res
+
+
 def compute_anomalous_scan(
     comp1: CompoundProperties,
     comp2: CompoundProperties,

@@ -141,6 +141,19 @@ class StateManager:
             "e_start_keV": 5.0,
             "e_end_keV": 25.0,
             "n_points": 500,
+            # Radiation dose (new in 1.5.0). _merge_state fills it into older
+            # state files, so no schema bump. Keep in step with
+            # gui/contrast_panel._DOSE_DEFAULTS (tests/test_contrast_dose_gui.py).
+            "dose": {
+                "flux_ph_s": 1e12,
+                "flux_is_per_mm2": False,
+                "beam_width_mm": 1.0,
+                "beam_height_mm": 1.0,
+                "exposure_s": 1.0,
+                "dose_limit_Gy": 1000.0,
+                "use_measured_transmission": False,
+                "measured_transmission": 0.5,
+            },
         },
         "simple_fits": {
             # schema_version 1: initial release
