@@ -15,6 +15,14 @@ left such clients with no way to reach the plot at all.
 The destination folder is ``$PYIRENA_PLOT_CACHE`` when set — the same override
 ``pyirena.api.plotting`` uses — otherwise a ``pyirena-ctrl`` folder inside the
 system temp directory.
+
+Figures are ``matplotlib.figure.Figure`` objects (:func:`new_figure`), never
+pyplot's: ``matplotlib.use("Agg", force=True)`` switched the backend of the
+whole process, so a notebook, Spyder or script that called these functions
+stopped showing its own plots (``plt.show()`` became a no-op). A plain Figure
+renders the same PNG through Agg without touching the session's backend or
+pyplot's global figure list, and is safe to build in worker threads (the MCP
+and ZMQ servers), which pyplot is not. Same approach as ``plot_saxs``.
 """
 from __future__ import annotations
 
@@ -36,22 +44,33 @@ def image_cache_dir() -> Path:
     return path
 
 
+def new_figure(nrows: int = 1, ncols: int = 1, *, figsize, **subplot_kw):
+    """``(fig, axes)`` like ``plt.subplots``, but outside pyplot.
+
+    The figure is not registered with pyplot, so the session's backend and
+    open figures are left alone and nothing needs closing; it is freed when
+    no longer referenced. Keyword arguments go to ``Figure.subplots``
+    (``sharex``, ``gridspec_kw``, ``squeeze``, ...).
+    """
+    from matplotlib.figure import Figure  # noqa: PLC0415
+
+    fig = Figure(figsize=figsize)
+    return fig, fig.subplots(nrows, ncols, **subplot_kw)
+
+
 def render_png(fig, name: str, dpi: int = 120) -> tuple[str, str]:
     """Save *fig* as ``<cache>/<name>.png``.
 
     Args:
-        fig: A matplotlib figure. It is closed before returning.
+        fig: A matplotlib figure from :func:`new_figure`.
         name: File stem, e.g. ``"sizes_fit_s1"``. Must be unique per session.
         dpi: Output resolution.
 
     Returns:
         ``(base64_png, absolute_path)`` — the same image in both forms.
     """
-    import matplotlib.pyplot as plt  # noqa: PLC0415
-
     out = image_cache_dir() / f"{name}.png"
     fig.savefig(out, dpi=dpi, bbox_inches="tight")
-    plt.close(fig)
     return base64.b64encode(out.read_bytes()).decode("ascii"), str(out)
 
 

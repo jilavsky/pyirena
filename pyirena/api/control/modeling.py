@@ -1109,9 +1109,7 @@ def get_modeling_fit_image(
     if s.last_fit_result is None:
         return no_fit(session_id)
 
-    import matplotlib  # noqa: PLC0415
-    matplotlib.use("Agg", force=True)
-    import matplotlib.pyplot as plt  # noqa: PLC0415
+    from pyirena.api.control._images import new_figure  # noqa: PLC0415
 
     result = s.last_fit_result
     q = np.asarray(result.model_q, dtype=float)
@@ -1120,7 +1118,7 @@ def get_modeling_fit_image(
     I_obs = s.intensity[mask]
     err_obs = s.error[mask] if s.error is not None else None
 
-    fig, (ax1, ax2) = plt.subplots(
+    fig, (ax1, ax2) = new_figure(
         2, 1, figsize=(width / dpi, height / dpi), sharex=True,
         gridspec_kw={"height_ratios": [3, 1]},
     )

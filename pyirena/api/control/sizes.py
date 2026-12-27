@@ -508,9 +508,7 @@ def get_background_preview_image(
     s, err = _require_sizes(session_id)
     if err:
         return err
-    import matplotlib  # noqa: PLC0415
-    matplotlib.use("Agg", force=True)
-    import matplotlib.pyplot as plt  # noqa: PLC0415
+    from pyirena.api.control._images import new_figure  # noqa: PLC0415
 
     m = s.model
     q, I = s.q, s.intensity
@@ -518,7 +516,7 @@ def get_background_preview_image(
     qv, Iv = q[valid], I[valid]
     bg = m.compute_complex_background(qv)
 
-    fig, ax = plt.subplots(1, 1, figsize=(width / dpi, height / dpi))
+    fig, ax = new_figure(1, 1, figsize=(width / dpi, height / dpi))
     if s.error is not None:
         ax.errorbar(qv, Iv, yerr=s.error[valid], fmt="o", markersize=3, capsize=2,
                     alpha=0.6, color="steelblue", label="Data", linewidth=0.5)
@@ -714,9 +712,7 @@ def get_sizes_fit_image(
     if s.last_fit_result is None:
         return no_fit(session_id)
 
-    import matplotlib  # noqa: PLC0415
-    matplotlib.use("Agg", force=True)
-    import matplotlib.pyplot as plt  # noqa: PLC0415
+    from pyirena.api.control._images import new_figure  # noqa: PLC0415
 
     m = s.model
     res = s.last_fit_result
@@ -728,7 +724,7 @@ def get_sizes_fit_image(
     r_grid = np.asarray(res["r_grid"], dtype=float)
     dist = np.asarray(res["distribution"], dtype=float)
 
-    fig, (ax1, ax2) = plt.subplots(
+    fig, (ax1, ax2) = new_figure(
         2, 1, figsize=(width / dpi, height / dpi),
         gridspec_kw={"height_ratios": [3, 2]},
     )

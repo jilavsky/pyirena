@@ -204,21 +204,19 @@ def _render_fit_image(
       - Top panel (log-log): data points + model line (+ per-level dashed)
       - Bottom panel (log-x linear-y): normalised residuals (only after fit)
     """
-    import matplotlib
-    matplotlib.use("Agg", force=True)
-    import matplotlib.pyplot as plt
+    from pyirena.api.control._images import new_figure  # noqa: PLC0415
 
     model = session.model
     has_fit = session.last_fit_result is not None and model.fit_intensity is not None
 
     # Choose layout
     if has_fit:
-        fig, (ax1, ax2) = plt.subplots(
+        fig, (ax1, ax2) = new_figure(
             2, 1, figsize=(width / dpi, height / dpi),
             gridspec_kw={"height_ratios": [3, 1]},
         )
     else:
-        fig, ax1 = plt.subplots(1, 1, figsize=(width / dpi, height / dpi))
+        fig, ax1 = new_figure(1, 1, figsize=(width / dpi, height / dpi))
         ax2 = None
 
     q = session.q

@@ -67,13 +67,6 @@ grid has an equivalent problem (it should not: it does not cut tails).
 and "Housekeeping". The quick items were done the same day (see CHANGELOG);
 these need real work, a decision, or carry risk of breaking scripts.*
 
-### Follow-ups from finding 37 (fixed 26-12-2026)
-
-- **`matplotlib.use("Agg", force=True)` in `api/plotting.py` and the
-  `api/control/*` plot helpers** switches the backend for the whole process,
-  as `plot_saxs` did. Harmless in the headless service, but it changes the
-  backend of a Jupyter session that calls these functions.
-
 ### Decisions needed
 
 - **Ruff `UP` and `B`.** House standard, not enabled here: about 1700 hits, 1500 auto-fixable. Left out for now (Jan, 26-12-2026): many small changes with some risk. Read the `zip()` calls without `strict=` by hand (#45 was one) and the five `B023` closures over loop variables in `core/reporting.py:200–215`.
