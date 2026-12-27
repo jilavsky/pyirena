@@ -71,12 +71,21 @@ def prompt_dataset_choice(parent: QWidget, filename: str, datasets: list) -> Opt
     return datasets[items.index(item)]['path']
 
 
+def _report_load_error(parent, report_error, title: str, text: str) -> None:
+    """A load error as a modal box, or through *report_error* when one is given."""
+    if report_error is not None:
+        report_error(title, text)
+    else:
+        QMessageBox.critical(parent, title, text)
+
+
 def read_nxcansas_with_picker(
     parent: QWidget,
     path: str,
     filename: str,
     status_cb: Optional[Callable[[str], None]] = None,
     choose_dataset: Optional[Callable[[QWidget, str, list], Optional[str]]] = None,
+    report_error: Optional[Callable[[str, str], None]] = None,
 ) -> Optional[dict]:
     """Load NXcanSAS data, prompting when the file holds several datasets.
 
@@ -90,6 +99,8 @@ def read_nxcansas_with_picker(
                 signature and return as :func:`prompt_dataset_choice`. The
                 Series walker passes one that asks once and then reuses the
                 choice for every file of the series.
+    report_error : ``f(title, text)`` replacing the error box (Series runs,
+                which must not stop on a modal dialog).
 
     Returns
     -------
@@ -100,7 +111,8 @@ def read_nxcansas_with_picker(
     try:
         datasets = list_nxcansas_datasets(path, filename)
     except Exception as e:
-        QMessageBox.critical(parent, "Load Error", f"Could not read {filename}:\n{e}")
+        _report_load_error(parent, report_error, "Load Error",
+                           f"Could not read {filename}:\n{e}")
         return None
 
     selectable = _filter_smr(datasets)
@@ -117,7 +129,8 @@ def read_nxcansas_with_picker(
 
     data = readGenericNXcanSAS(path, filename, data_path=data_path)
     if data is None:
-        QMessageBox.critical(parent, "Load Error", f"Could not load data from {filename}")
+        _report_load_error(parent, report_error, "Load Error",
+                           f"Could not load data from {filename}")
     return data
 
 
@@ -210,6 +223,7 @@ def load_data_file(
     error_fraction: float = 0.05,
     q_unit: str = '1/A',
     choose_dataset: Optional[Callable[[QWidget, str, list], Optional[str]]] = None,
+    report_error: Optional[Callable[[str, str], None]] = None,
 ) -> Optional[tuple]:
     """Load one SAS file for use by a fitting tool.
 
@@ -226,6 +240,14 @@ def load_data_file(
     q_unit         : Assumed Q unit of text files; converted to 1/Å on load.
     choose_dataset : Optional replacement for the multi-dataset picker dialog
                      (see :func:`read_nxcansas_with_picker`).
+    report_error   : ``f(title, text)``; when given the load is *unattended*
+                     (a Series run): errors go to it instead of a modal box,
+                     and a text file is converted without the two questions,
+                     with the answers batch and the API use: an out-of-date
+                     conversion holding results is recreated (the old file
+                     kept as a backup), and correlated-looking uncertainty
+                     estimates follow the Data Selector setting ("ask" counts
+                     as "estimate").
 
     Returns
     -------
@@ -240,27 +262,34 @@ def load_data_file(
     fp = Path(file_path)
     try:
         if fp.suffix.lower() in ('.txt', '.dat', '.csv'):
+            if report_error is None:
+                questions = dict(confirm_rebuild=sibling_rebuild_prompt(parent),
+                                 on_correlated_noise=correlated_noise_prompt(parent))
+            else:
+                from pyirena.state.state_manager import StateManager, text_import_settings
+                questions = dict(correlated_noise=text_import_settings(
+                    StateManager())["correlated_noise"])
             h5_path = ensure_nxcansas_sibling(
-                fp, error_fraction=error_fraction, q_unit=q_unit,
-                confirm_rebuild=sibling_rebuild_prompt(parent),
-                on_correlated_noise=correlated_noise_prompt(parent))
+                fp, error_fraction=error_fraction, q_unit=q_unit, **questions)
             data = read_nxcansas_with_picker(
                 parent, str(h5_path.parent), h5_path.name,
-                choose_dataset=choose_dataset,
+                choose_dataset=choose_dataset, report_error=report_error,
             )
             if data is None:
                 return None
             return data, str(h5_path), fp.stem + h5_path.suffix
         else:
             data = read_nxcansas_with_picker(parent, str(fp.parent), fp.name,
-                                             choose_dataset=choose_dataset)
+                                             choose_dataset=choose_dataset,
+                                             report_error=report_error)
             if data is None:
                 return None
             return data, str(fp), fp.name
     except ConversionCancelled:
         return None
     except Exception as exc:
-        QMessageBox.critical(parent, "Load Error", f"Could not load '{fp.name}':\n{exc}")
+        _report_load_error(parent, report_error, "Load Error",
+                           f"Could not load '{fp.name}':\n{exc}")
         return None
 
 
@@ -369,7 +398,7 @@ class DataFileLoaderRow(QWidget):
             return
         self.load_path(path)
 
-    def load_path(self, path: str, choose_dataset=None) -> bool:
+    def load_path(self, path: str, choose_dataset=None, report_error=None) -> bool:
         """Load one data file and announce it, as if it had been picked in the dialog.
 
         Shared by the Open button, by dropping a file onto the panel and by
@@ -380,6 +409,8 @@ class DataFileLoaderRow(QWidget):
             path: File to load.
             choose_dataset: Optional replacement for the multi-dataset picker
                 (see :func:`read_nxcansas_with_picker`).
+            report_error: ``f(title, text)`` for an unattended load (Series
+                run), see :func:`load_data_file`.
 
         Returns:
             True when the file loaded and ``data_loaded`` was emitted.
@@ -399,7 +430,8 @@ class DataFileLoaderRow(QWidget):
             )
 
         res = load_data_file(self, path, error_fraction=self._error_fraction,
-                             q_unit=self._q_unit, choose_dataset=choose_dataset)
+                             q_unit=self._q_unit, choose_dataset=choose_dataset,
+                             report_error=report_error)
         if res is None:
             return False
         data, hdf5_path, display_name = res

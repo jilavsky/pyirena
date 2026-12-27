@@ -119,8 +119,11 @@ class SeriesHostMixin:
         """Load *path* exactly as *Open…* would, without the picker per file."""
         self._series_loading = True
         try:
+            # Unattended: a load error goes to the status line (the walker
+            # reads the reason there) and text files convert without asking.
             return bool(self.data_loader.load_path(
-                path, choose_dataset=self._series_choose_dataset))
+                path, choose_dataset=self._series_choose_dataset,
+                report_error=lambda title, text: self._tell_user(title, text, "critical")))
         finally:
             self._series_loading = False
 

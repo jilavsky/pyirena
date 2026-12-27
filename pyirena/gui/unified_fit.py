@@ -4121,6 +4121,11 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
             return False
 
         if not hasattr(self, 'fit_result') or self.fit_result is None:
+            if self.series_run_active():
+                # Never ask during a Series run (the walker only stores after a
+                # successful fit, so this is a failure to report, not a choice).
+                self._tell_user("No Fit Results", "No fit result to store.")
+                return False
             # No fit results yet - ask user if they want to just save current state
             reply = QMessageBox.question(
                 self,

@@ -2441,7 +2441,7 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
         since it.
         """
         if self._filepath is None:
-            QMessageBox.warning(self, "No file", "No data file is open.")
+            self._tell_user("No file", "No data file is open.")
             return False
         fit = self._last_fit_result
         ctx = self._last_fit_context
@@ -2808,6 +2808,11 @@ class WAXSPeakFitPanel(SeriesHostMixin, QWidget):
 
     def _series_status_text(self) -> str:
         return self._status.text()
+
+    def _series_set_status(self, text: str) -> None:
+        # The default writes self.status_label, which this panel does not
+        # have; _tell_user's message during a Series run would be lost.
+        self._set_status(text, error=True)
 
     def _try_load_stored_results(self, filepath: Path):
         """Offer the file's stored peaks and Q range in place of the current setup.

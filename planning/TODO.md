@@ -73,9 +73,6 @@ these need real work, a decision, or carry risk of breaking scripts.*
   `api/control/*` plot helpers** switches the backend for the whole process,
   as `plot_saxs` did. Harmless in the headless service, but it changes the
   backend of a Jupyter session that calls these functions.
-- **Modal boxes in the store paths of Size Distribution, Unified Fit and WAXS**
-  can still stop a Series run. Simple Fits, Carbon and Modeling use
-  `SeriesHostMixin._tell_user`.
 
 ### Decisions needed
 

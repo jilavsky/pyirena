@@ -121,8 +121,14 @@ class FitStampMixin:
             "The settings changed since the last fit, so the stored curve and χ² "
             f"would not belong to them (changed: {shown}).\n\n"
             "Fit again before storing, or undo the change.")
-        from pyirena.gui._qt import QMessageBox
-        QMessageBox.warning(self, "Settings changed since the fit", message)
+        # During a Series run a modal box would stop the walker until someone
+        # clicks it; SeriesHostMixin._tell_user puts it on the status line.
+        tell = getattr(self, "_tell_user", None)
+        if tell is not None:
+            tell("Settings changed since the fit", message)
+        else:
+            from pyirena.gui._qt import QMessageBox
+            QMessageBox.warning(self, "Settings changed since the fit", message)
         status = getattr(self, "status_label", None)
         if status is not None and hasattr(status, "setText"):
             status.setText("Not stored: settings changed since the fit.")
