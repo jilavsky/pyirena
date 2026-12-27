@@ -32,6 +32,7 @@ Energy absorption (for the radiation dose, see core/radiation_dose.py):
 
 from __future__ import annotations
 
+import functools
 import logging
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
@@ -749,6 +750,165 @@ def compute_contrast_anomalous(
     return base
 
 
+# ---------------------------------------------------------------------------
+# Fluorescence escape and absorbed share (for the radiation dose)
+# ---------------------------------------------------------------------------
+
+#: Fluorescence lines below this energy [eV] are left out (counted as
+#: absorbed): they are reabsorbed within micrometres and lie below the Elam
+#: tables used for their attenuation.
+_MIN_LINE_EV = 100.0
+
+
+@functools.lru_cache(maxsize=None)
+def _shell_lines(xsym: str):
+    """Shells of an element for the fluorescence correction, from xraydb.
+
+    Returns a tuple of ``(edge_eV, jump_ratio, fluorescence_yield,
+    line_energies_eV, line_weights)`` sorted by decreasing edge energy. The
+    line weights are each line's share of its shell's emission (intensities
+    normalised over all lines of the shell, so dropped low-energy lines just
+    count as absorbed).
+    """
+    import xraydb
+    shells = []
+    for name, edge in xraydb.xray_edges(xsym).items():
+        jump = float(edge.jump_ratio or 0.0)
+        if jump <= 1.0:
+            continue          # takes no share of the photoabsorption
+        fyield = float(edge.fyield or 0.0)
+        energies = np.zeros(0)
+        weights = np.zeros(0)
+        if fyield > 0:
+            lines = xraydb.xray_lines(xsym, initial_level=name)
+            if lines:
+                en = np.array([ln.energy for ln in lines.values()], dtype=float)
+                inten = np.array([ln.intensity for ln in lines.values()], dtype=float)
+                if inten.sum() > 0:
+                    keep = en >= _MIN_LINE_EV
+                    energies, weights = en[keep], inten[keep] / inten.sum()
+        shells.append((float(edge.energy), jump, fyield, energies, weights))
+    shells.sort(key=lambda sh: -sh[0])
+    return tuple(shells)
+
+
+def fluorescence_emission(comp: CompoundProperties, energy_keV):
+    """Fluorescence emitted by a compound, as attenuation-like coefficients.
+
+    For every emission line l: ``c_l(E) = Σ ρ wᵢ τᵢ(E) p_s(E) ω_s I_l E_l / E``
+    [cm⁻¹], the rate at which absorbed beam energy is re-emitted in that line,
+    in the same units as μ_en. τᵢ is the Elam photoabsorption of element i;
+    the share p_s of it taken by shell s follows from the edge jump ratios,
+    outermost-last (the standard jump-ratio approximation); ω_s is the
+    fluorescence yield. Cascades (the L vacancy left after a K line) and
+    Coster–Kronig transitions are ignored. With every line escaping, μ_en − Σc
+    reproduces NIST μ_en/ρ within 1.4 % for Fe and Cu and 2–4 % for Zr and
+    Pb below their K edges (7.5 % for Pb at 100 keV, above its K edge).
+
+    Args:
+        comp: Compound (zero density or vacuum gives no lines).
+        energy_keV: Energy [keV], scalar or 1-D array, inside 0.1–800 keV.
+
+    Returns:
+        ``(coef, line_keV)``: coef of shape (n_lines, n_E) [cm⁻¹], line_keV of
+        shape (n_lines,).
+    """
+    import xraydb
+
+    e_eV = np.atleast_1d(np.asarray(energy_keV, dtype=float)) * 1000.0
+    _check_elam_energies_eV(e_eV)
+    coefs: List[np.ndarray] = []
+    line_keV: List[float] = []
+    if not comp._element_counts or comp.density <= 0 or comp.mol_weight <= 0:
+        return np.zeros((0, e_eV.size)), np.zeros(0)
+    for sym, cnt in comp._element_counts.items():
+        xsym = _xray_symbol(sym)
+        tau = np.asarray(xraydb.mu_elam(xsym, e_eV, kind='photo'), dtype=float)
+        rho_tau = comp.density * _weight_fraction(comp, sym, cnt) * tau
+        remaining = np.ones_like(e_eV)
+        for edge_eV, jump, fyield, energies, weights in _shell_lines(xsym):
+            above = e_eV > edge_eV
+            share = np.where(above, remaining * (1.0 - 1.0 / jump), 0.0)
+            remaining = np.where(above, remaining / jump, remaining)
+            if fyield <= 0 or energies.size == 0 or not above.any():
+                continue
+            for E_l, w_l in zip(energies, weights, strict=True):
+                coefs.append(rho_tau * share * fyield * w_l * E_l / e_eV)
+                line_keV.append(E_l / 1000.0)
+    if not coefs:
+        return np.zeros((0, e_eV.size)), np.zeros(0)
+    return np.vstack(coefs), np.asarray(line_keV)
+
+
+def compute_absorbed_share(
+    phases,
+    energy_keV,
+    optical_depth_in=None,
+    fluorescence_escape: bool = True,
+):
+    """Absorbed share of the attenuation μ_en/μ_tot for a sample.
+
+    Args:
+        phases: ``[(compound, volume_fraction), ...]``; densities and linear
+            coefficients add by volume fraction. Compounds evaluated at
+            ρ = 1 give the same share (it does not depend on density).
+        energy_keV: Energy [keV], scalar or 1-D array.
+        optical_depth_in: Beam optical depth through the sample, μd = −ln T
+            (same shape as the energy), needed for the escape correction.
+        fluorescence_escape: Subtract the fluorescence that escapes through
+            the sample faces (:func:`radiation_dose.slab_escape_probability`).
+
+    Returns:
+        ``(share, escape_share)``. ``share`` = (μ_en − μ_esc)/μ_tot;
+        ``escape_share`` = μ_esc/μ_en, or None when not corrected. Both are
+        NaN (arrays) or None (scalars) outside the Elam tables (0.1–800 keV)
+        or for a sample with no material.
+    """
+    from pyirena.core.radiation_dose import slab_escape_probability
+
+    E = np.asarray(energy_keV, dtype=float)
+    scalar = E.ndim == 0
+    E1 = np.atleast_1d(E)
+    share = np.full(E1.shape, np.nan)
+    esc_share = np.full(E1.shape, np.nan)
+    lo, hi = _ELAM_RANGE_EV
+    ok = np.isfinite(E1) & (E1 * 1000.0 >= lo) & (E1 * 1000.0 <= hi)
+    phases = [(c, float(vf)) for c, vf in phases if vf > 0 and c.density > 0
+              and c._element_counts]
+    correct = fluorescence_escape and optical_depth_in is not None
+    if ok.any() and phases:
+        Ek = E1[ok]
+        mu_en = np.zeros(Ek.shape)
+        mu_tot = np.zeros(Ek.shape)
+        for comp, vf in phases:
+            en, tot = compute_mu_energy_absorption(comp, Ek)
+            mu_en += vf * en
+            mu_tot += vf * tot
+        mu_esc = np.zeros(Ek.shape)
+        if correct:
+            tau_in = np.broadcast_to(np.atleast_1d(
+                np.asarray(optical_depth_in, dtype=float)), E1.shape)[ok]
+            for comp, vf in phases:
+                coef, line_keV = fluorescence_emission(comp, Ek)
+                if line_keV.size == 0:
+                    continue
+                mu_f = np.zeros(line_keV.shape)            # sample attenuation at the lines
+                for c2, vf2 in phases:
+                    mu_f += vf2 * compute_mu_energy_absorption(c2, line_keV)[1]
+                with np.errstate(divide='ignore', invalid='ignore'):
+                    tau_f = tau_in[None, :] * mu_f[:, None] / mu_tot[None, :]
+                p_esc = slab_escape_probability(tau_in[None, :], tau_f)
+                mu_esc += vf * (coef * p_esc).sum(axis=0)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            share[ok] = np.where(mu_tot > 0, (mu_en - mu_esc) / mu_tot, np.nan)
+            esc_share[ok] = np.where(mu_en > 0, mu_esc / mu_en, np.nan)
+    if scalar:
+        s0, e0 = float(share[0]), float(esc_share[0])
+        return ((s0 if np.isfinite(s0) else None),
+                (e0 if (correct and np.isfinite(e0)) else None))
+    return share, (esc_share if correct else None)
+
+
 def compute_sample_dose(
     comp1: CompoundProperties,
     comp2: CompoundProperties,
@@ -762,6 +922,7 @@ def compute_sample_dose(
     flux_is_per_mm2: bool = False,
     measured_transmission: Optional[float] = None,
     dose_limit_Gy: Optional[float] = None,
+    fluorescence_escape: bool = True,
 ):
     """Radiation dose for a two-phase sample (compound 1 in compound 2).
 
@@ -773,7 +934,7 @@ def compute_sample_dose(
     Calculated transmission (``measured_transmission=None``)::
 
         T = exp(−μ_chantler · d),  mass per area = ρ_mix · d,
-        absorbed share = μ_en / μ_tot  (both Elam, volume weighted)
+        absorbed share = (μ_en − μ_esc) / μ_tot  (Elam, volume weighted)
 
     Measured transmission: :func:`radiation_dose.dose_from_measurement` with
     ρ_mix, μ_chantler/ρ_mix and the absorbed share from the composition; the
@@ -792,6 +953,8 @@ def compute_sample_dose(
         measured_transmission: Measured sample transmission, or None to
             calculate it.
         dose_limit_Gy: Optional dose limit for ``time_to_limit_s``.
+        fluorescence_escape: Subtract fluorescence escaping through the
+            sample faces (default). False counts all fluorescence as absorbed.
 
     Returns:
         :class:`pyirena.core.radiation_dose.DoseResult`.
@@ -804,14 +967,21 @@ def compute_sample_dose(
     a1 = compute_anomalous(comp1, energy_keV, thickness_mm)
     a2 = compute_anomalous(comp2, energy_keV, thickness_mm)
     mu = vf1 * a1.mu_linear + vf2 * a2.mu_linear              # Chantler [cm⁻¹]
-    mu_en = vf1 * a1.mu_en + vf2 * a2.mu_en                   # Elam + KN
-    mu_tot = vf1 * a1.mu_tot_elam + vf2 * a2.mu_tot_elam      # Elam
-    ratio = mu_en / mu_tot if (np.isfinite(mu_tot) and mu_tot > 0
-                               and np.isfinite(mu_en)) else None
+    d_cm = float(thickness_mm) * 0.1
+    phases = [(comp1, vf1), (comp2, vf2)]
+
+    # Beam optical depth for the escape correction: measured when available.
+    T_meas = measured_transmission
+    if T_meas is not None and 0.0 < float(T_meas) < 1.0:
+        tau_in = -float(np.log(float(T_meas)))
+    else:
+        tau_in = mu * d_cm if np.isfinite(d_cm) and d_cm > 0 else None
+    ratio, esc_share = compute_absorbed_share(
+        phases, float(energy_keV), tau_in, fluorescence_escape=fluorescence_escape)
 
     beam = dict(flux_ph_s=flux_ph_s, energy_keV=energy_keV, exposure_s=exposure_s,
                 area_mm2=area_mm2, flux_is_per_mm2=flux_is_per_mm2,
-                dose_limit_Gy=dose_limit_Gy)
+                dose_limit_Gy=dose_limit_Gy, fluorescence_escape_share=esc_share)
 
     if measured_transmission is None:
         if not rho > 0 or not mu > 0:
@@ -819,7 +989,6 @@ def compute_sample_dose(
                 computed=False, method="theory", transmission=1.0,
                 reason="No sample material: both compounds are vacuum (or the volume "
                        "fraction leaves only vacuum), so nothing absorbs.")
-        d_cm = float(thickness_mm) * 0.1
         if not (np.isfinite(d_cm) and d_cm > 0):
             return rd.DoseResult(
                 computed=False, method="theory",
@@ -862,6 +1031,7 @@ def compute_anomalous_scan(
     n_points: int = 500,
     thickness_mm: float = 1.0,
     vol_frac_comp1: float = 0.01,
+    fluorescence_escape: bool = True,
 ) -> Dict[str, np.ndarray]:
     """
     Compute anomalous X-ray quantities over an energy range.
@@ -878,6 +1048,16 @@ def compute_anomalous_scan(
       'transmission_1'
       'transmission_2'
       'transmission_sample'
+      'mu_en_1', 'mu_en_2'       [cm⁻¹] energy absorption (Elam + Klein–Nishina,
+                                 fluorescence counted as absorbed)
+      'absorbed_share_sample'    (μ_en − μ_esc)/μ_tot of the sample
+      'dose_per_fluence'         [Gy per ph/mm²] dose of the sample per
+                                 incident fluence (× 10¹² = Gy per 10¹² ph/mm²)
+      'dose_per_fluence_upper'   [Gy per ph/mm²] the Eq. 10 upper bound
+    The μ_en-based arrays are NaN outside the Elam tables (0.1–800 keV); the
+    dose arrays are NaN for a sample of vacuum only. ``fluorescence_escape`` subtracts the fluorescence
+    escaping the sample faces from the absorbed share (see
+    :func:`compute_absorbed_share`).
     """
     import xraydb
 
@@ -927,6 +1107,26 @@ def compute_anomalous_scan(
     mu_sample = vol_frac_comp1 * mu1 + vf2 * mu2
     T_sample = np.exp(-mu_sample * t_cm)
 
+    # Radiation dose per incident fluence (core/radiation_dose.py)
+    from pyirena.core.radiation_dose import dose_per_fluence
+    lo, hi = _ELAM_RANGE_EV
+    in_elam = (energies_eV >= lo) & (energies_eV <= hi)
+
+    def _mu_en_scan(comp: CompoundProperties) -> np.ndarray:
+        out = np.full(n_points, np.nan)
+        if in_elam.any():
+            out[in_elam] = compute_mu_energy_absorption(comp, energies[in_elam])[0]
+        return out
+
+    mu_en1 = _mu_en_scan(comp1)
+    mu_en2 = _mu_en_scan(comp2)
+    share, _esc = compute_absorbed_share(
+        [(comp1, vol_frac_comp1), (comp2, vf2)], energies,
+        optical_depth_in=mu_sample * t_cm, fluorescence_escape=fluorescence_escape)
+    mass_per_area = (vol_frac_comp1 * comp1.density + vf2 * comp2.density) * t_cm
+    dpf = dose_per_fluence(energies, T_sample, mass_per_area, share)
+    dpf_upper = dose_per_fluence(energies, T_sample, mass_per_area)   # needs no μ_en
+
     return {
         'energy': energies,
         'xray_contrast_anom': contrast_anom,
@@ -937,6 +1137,11 @@ def compute_anomalous_scan(
         'transmission_1': T1,
         'transmission_2': T2,
         'transmission_sample': T_sample,
+        'mu_en_1': mu_en1,
+        'mu_en_2': mu_en2,
+        'absorbed_share_sample': share,
+        'dose_per_fluence': dpf,
+        'dose_per_fluence_upper': dpf_upper,
     }
 
 

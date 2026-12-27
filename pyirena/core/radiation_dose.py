@@ -54,13 +54,22 @@ _METHODS = ("theory", "measured_chemistry", "measured_density", "measured_volume
 _COMMON_ASSUMPTIONS = (
     "Physical dose only: dose-rate effects, heating and convection are not "
     "modelled; this is not a damage prediction.",
-    "Fluorescence is counted as absorbed. For heavy elements above an absorption "
-    "edge in a thin sample some escapes, so the dose is a modest overestimate.",
     "Top-hat beam: the result is the mean dose over the illuminated area. For a "
     "Gaussian beam, A = 1.133·FWHMx·FWHMy gives the peak dose.",
     "A is the illuminated sample area (beam not larger than the sample); "
     "container walls are ignored.",
 )
+
+_FLUORESCENCE_ABSORBED = (
+    "Fluorescence is counted as absorbed. For heavy elements above an absorption "
+    "edge some escapes, so the dose can be an overestimate (up to ~2× for Zr at "
+    "20 keV in a thin sample).")
+
+_FLUORESCENCE_ESCAPE = (
+    "Fluorescence escaping through the sample faces is subtracted (infinite slab, "
+    "normal incidence; K, L and M shells, no cascades or Coster–Kronig). "
+    "Fluorescence reabsorbed outside the beam footprint is still counted, so the "
+    "dose remains a modest overestimate.")
 
 
 # ---------------------------------------------------------------------------
@@ -111,6 +120,9 @@ class DoseResult:
             bound on the absorbed energy).
         entrance_to_mean_dose_ratio: μd/(1 − T); how much more dose the
             entrance face gets than the mean.
+        fluorescence_escape_share: Fraction of the energy absorbed by
+            photoabsorption and Compton that leaves the sample as fluorescence
+            and was subtracted, or None when no escape correction was made.
         dose_limit_Gy: Dose limit the caller asked about, if any.
         time_to_limit_s: Exposure time to reach ``dose_limit_Gy`` [s].
         time_to_limit_basis: ``"dose"`` or ``"upper_bound"`` — which dose rate
@@ -150,6 +162,7 @@ class DoseResult:
     energy_density_is_absorbed: bool = False
 
     entrance_to_mean_dose_ratio: float | None = None
+    fluorescence_escape_share: float | None = None
 
     dose_limit_Gy: float | None = None
     time_to_limit_s: float | None = None
@@ -234,6 +247,74 @@ def beam_area_mm2(width_mm: float, height_mm: float) -> float:
     return float(width_mm) * float(height_mm)
 
 
+def _g(x):
+    """(1 − e⁻ˣ)/x, with the limit 1 at x = 0; x ≥ 0, any shape."""
+    x = np.asarray(x, dtype=float)
+    out = np.ones_like(x)
+    nz = x > 1e-12
+    out[nz] = -np.expm1(-x[nz]) / x[nz]
+    return out
+
+
+def slab_escape_probability(optical_depth_in, optical_depth_fluor):
+    """Probability that a fluorescence photon escapes a flat sample.
+
+    The beam enters at normal incidence; photons are absorbed with the depth
+    profile μ·exp(−μz); fluorescence is emitted isotropically at the point of
+    absorption and escapes through either face if it is not reabsorbed. The
+    sample is an infinite slab: what reaches the sides of the beam footprint
+    and is reabsorbed there counts as not escaped.
+
+    Only optical depths enter, so no density is needed: ``τ_in = μ_in·d``
+    (= −ln T) for the beam and ``τ_f = μ_f·d`` for the fluorescence line,
+    with μ_f the sample's total attenuation at the line energy.
+
+    Integrated analytically over depth and by 128-point Gauss–Legendre over
+    the direction cosine. For a thick sample (τ_in, τ_f ≫ 1) it gives the
+    known semi-infinite result ½[1 − (τ_f/τ_in)·ln(1 + τ_in/τ_f)].
+
+    Args:
+        optical_depth_in: τ_in ≥ 0, scalar or array.
+        optical_depth_fluor: τ_f ≥ 0, broadcastable against τ_in.
+
+    Returns:
+        Escape probability in [0, 1], broadcast shape (float for scalars).
+    """
+    t_in = np.asarray(optical_depth_in, dtype=float)
+    t_f = np.asarray(optical_depth_fluor, dtype=float)
+    scalar = t_in.ndim == 0 and t_f.ndim == 0
+    t_in, t_f = np.broadcast_arrays(np.maximum(t_in, 0.0), np.maximum(t_f, 0.0))
+    x, w = np.polynomial.legendre.leggauss(128)
+    u = 0.5 * (x + 1.0)                       # direction cosine to the face, (0, 1)
+    wu = 0.5 * w
+    ti = t_in[..., None]
+    b = t_f[..., None] / u                    # fluorescence path to a face per unit depth
+    # Depth integrals, divided by τ_in so τ_in = 0 (uniform creation) is finite:
+    front = _g(ti + b)                        # out through the entrance face
+    back = np.exp(-np.minimum(b, ti)) * _g(np.abs(ti - b))   # out through the exit face
+    p = 0.5 * ((front + back) * wu).sum(axis=-1) / _g(t_in)
+    p = np.clip(p, 0.0, 1.0)
+    return float(p) if scalar else p
+
+
+def dose_per_fluence(energy_keV, transmission, mass_per_area_g_cm2, absorbed_share=None):
+    """Dose per incident fluence [Gy per ph/mm²], vectorised (for energy scans).
+
+    D/F = E·(1 − T)·r / (ρd), with r = μ_en/μ_tot (or 1 for the Eq. 10 upper
+    bound when ``absorbed_share`` is None). Multiply by 10¹² for the dose
+    from 10¹² ph/mm², which is the Scattering Contrast panel's default beam
+    (10¹² ph/s on 1 mm² for 1 s). NaN where the mass per area is not positive.
+    """
+    E = np.asarray(energy_keV, dtype=float)
+    T = np.asarray(transmission, dtype=float)
+    m = np.asarray(mass_per_area_g_cm2, dtype=float)
+    r = 1.0 if absorbed_share is None else np.asarray(absorbed_share, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        # ph/mm² → ph/cm²: ×100;  g → kg: ×1e-3
+        out = np.where(m > 0, 1e5 * E * KEV_TO_J * (1.0 - T) * r / m, np.nan)
+    return float(out) if out.ndim == 0 else out
+
+
 def time_to_dose(dose_rate_Gy_s: float | None, dose_limit_Gy: float | None) -> float | None:
     """Exposure time to reach a dose limit [s] (the Eq. 11 analogue).
 
@@ -287,6 +368,7 @@ def dose_from_attenuation(
     flux_is_per_mm2: bool = False,
     dose_limit_Gy: float | None = None,
     method: str = "theory",
+    fluorescence_escape_share: float | None = None,
 ) -> DoseResult:
     """Dose from the attenuated fraction (Möller et al. 2019, Eq. 10).
 
@@ -309,6 +391,9 @@ def dose_from_attenuation(
         flux_is_per_mm2: The flux is per mm² of beam.
         dose_limit_Gy: Optional dose limit; fills ``time_to_limit_s``.
         method: Label stored in the result (see :class:`DoseResult`).
+        fluorescence_escape_share: When ``mu_en_over_mu_tot`` already has the
+            escaping fluorescence subtracted, the share subtracted (for the
+            record and the assumptions); None when it was not.
 
     Returns:
         DoseResult. Invalid flux, energy, exposure, area or transmission, or
@@ -416,6 +501,11 @@ def dose_from_attenuation(
             res.time_to_limit_basis = "upper_bound"
 
     res.assumptions = list(_COMMON_ASSUMPTIONS)
+    if fluorescence_escape_share is not None:
+        res.fluorescence_escape_share = float(fluorescence_escape_share)
+        res.assumptions.append(_FLUORESCENCE_ESCAPE)
+    else:
+        res.assumptions.append(_FLUORESCENCE_ABSORBED)
     res.assumptions.append(
         f"Mean dose over the sample thickness; the entrance face receives "
         f"μd/(1 − T) = {res.entrance_to_mean_dose_ratio:.3g}× the mean.")
@@ -454,6 +544,7 @@ def dose_from_measurement(
     mu_en_over_mu_tot: float | None = None,
     flux_is_per_mm2: bool = False,
     dose_limit_Gy: float | None = None,
+    fluorescence_escape_share: float | None = None,
 ) -> DoseResult:
     """Dose from a measured transmission, with whatever is known of the sample.
 
@@ -490,6 +581,7 @@ def dose_from_measurement(
             composition, optional.
         flux_is_per_mm2: The flux is per mm² of beam.
         dose_limit_Gy: Optional dose limit; fills ``time_to_limit_s``.
+        fluorescence_escape_share: See :func:`dose_from_attenuation`.
 
     Returns:
         DoseResult with ``method`` set to the tier used.
@@ -499,7 +591,9 @@ def dose_from_measurement(
     why = why or why2
     common = dict(flux_ph_s=flux_ph_s, energy_keV=energy_keV, exposure_s=exposure_s,
                   area_mm2=area_mm2, flux_is_per_mm2=flux_is_per_mm2,
-                  dose_limit_Gy=dose_limit_Gy)
+                  dose_limit_Gy=dose_limit_Gy,
+                  fluorescence_escape_share=(fluorescence_escape_share
+                                             if mu_en_over_mu_tot is not None else None))
     if why:
         return _not_computed(why, "", transmission=transmission_measured,
                              thickness_mm=thickness_mm)

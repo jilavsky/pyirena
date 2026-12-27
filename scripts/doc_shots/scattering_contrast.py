@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from ._common import Context, draw_callouts, shot, widget_rect
 
-SIZE = (1120, 1380)  # default is 1120×740; taller so no control is scrolled away
-SCAN_SIZE = (900, 760)
+SIZE = (1120, 1410)  # default is 1120×740; taller so no control is scrolled away
+SCAN_SIZE = (900, 980)
 
 
 def _open(ctx: Context):

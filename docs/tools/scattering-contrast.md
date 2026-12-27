@@ -179,6 +179,7 @@ Parameters*. See [Radiation dose](#scattering-contrast-dose) for what the number
 | **Exposure time** | Total exposure of this sample spot | 1 s | 0 gives rates only |
 | **Dose limit** | A dose you do not want to exceed; the table shows the time to reach it | 1000 Gy | Proteins in solution at room temperature: about 0.3 kGy (RNase) to 7–10 kGy (BSA) |
 | **Use measured transmission T =** | Use a measured sample transmission instead of the calculated one | off, 0.5 | The mass in the beam then comes from the measurement (right for powders); see [measured transmission](#scattering-contrast-dose-measured) |
+| **Subtract escaping fluorescence** | Fluorescence that leaves the sample is not counted as dose | on | Matters only for heavy elements above an absorption edge; see [fluorescence escape](#scattering-contrast-dose-fluorescence) |
 
 With the defaults the dose reads as "dose per 10¹² photons per mm² per second".
 
@@ -228,19 +229,21 @@ You can build up a shared library by exporting multiple compounds to the same fi
 (scattering-contrast-graphs)=
 ### Energy-scan graph window
 
-A floating **Graph Window** opens automatically after **Energy Scan**, showing three plots:
+A floating **Graph Window** opens automatically after **Energy Scan**, showing four plots:
 
 | Plot | Content |
 |------|---------|
 | X-ray Contrast (Δρ)² | Anomalous contrast vs energy [keV] |
 | Linear absorption μ | μ [cm⁻¹] for Compound 1 (red) and Compound 2 (blue) |
 | Transmission | T for Compound 1, Compound 2, and Sample |
+| Dose per 10¹² ph/mm² | [Radiation dose](#scattering-contrast-dose) of the sample (solid) and the Eq. 10 upper bound (dashed) for a fluence of 10¹² ph/mm², i.e. the panel's default beam (10¹² ph/s on 1 mm² for 1 s). Scale it by your fluence. Log Y by default |
 
 **Crosshair cursor** — move the mouse over any plot to see the energy and Y value in
 the readout at the bottom of the window. All three plots share the same X axis; the
 vertical crosshair line moves across all plots simultaneously.
 
-**Log Y axis** — the top checkbox toggles logarithmic Y scale on the contrast plot.
+**Log Y axis** — the two top checkboxes toggle a logarithmic Y scale on the contrast plot
+and on the dose plot.
 
 **Export** — right-click on any of the three plots for the standard menu:
 *Copy graph to clipboard*, *Save graph as image…* (PNG/JPEG/SVG), *Save whole
@@ -323,6 +326,7 @@ Hover over the section header for the assumptions and warnings of this calculati
 | Attenuated fraction (1 − T) | — | Fraction of the beam removed by the sample |
 | Absorbed share μ_en/μ_tot | — | Part of the attenuation that stays in the sample |
 | Absorbed fraction | — | (1 − T)·μ_en/μ_tot |
+| Fluorescence escape share | — | Part of the absorbed energy that leaves as fluorescence and was subtracted (*not corrected* when the box is off) |
 | Irradiated mass | mg | Mass in the beam |
 | Dose rate | Gy/s | |
 | **Dose for exposure** | Gy | The headline result |
@@ -511,6 +515,7 @@ the literal Eq. 10 as the upper bound; the bound never underestimates.
 μ_en comes from the Elam tables in `xraydb`: photoabsorption plus incoherent scattering
 times the mean fraction of the photon energy the Compton electron receives
 (Klein–Nishina). This reproduces the NIST μ_en/ρ of water within 1.3 % from 8 to 80 keV.
+For samples with heavy elements, see the fluorescence correction below.
 μ_tot for the ratio is from the same tables, so the ratio is self-consistent. The
 transmission itself stays the Chantler value shown in the *Anomalous X-ray* rows. For a
 two-phase sample, the density and both coefficients are weighted by volume fraction, like
@@ -518,6 +523,33 @@ the sample transmission.
 
 The **energy per volume** w = Φ·E·t·f/(d·A) [J/cm³] needs no density. Divided by ρ in
 g/cm³ it gives the dose in kGy; numerically, J/cm³ equals kGy for ρ = 1 g/cm³.
+
+(scattering-contrast-dose-fluorescence)=
+### Fluorescence escape
+
+Above an absorption edge of a heavy element, part of the absorbed energy is re-emitted as
+fluorescence, and part of that leaves the sample. That energy is not dose. For ZrO₂ at
+21 keV, Zr K fluorescence carries about half of the absorbed energy. Counting it as
+absorbed overstates the dose 1.8× for a 1 µm sample, 1.4× for 50 µm and 1.14× for 1 mm
+(a thick sample reabsorbs more of it). With **Subtract escaping fluorescence** on (the
+default), pyIrena subtracts what escapes:
+
+- **Emission.** For each element, the photoabsorption is shared between the K, L and M
+  shells by their edge jump ratios. Each shell emits with its fluorescence yield, at its
+  line energies (from `xraydb`). With every photon escaping, this reproduces the NIST
+  μ_en/ρ within 1.4 % for Fe and Cu, and within 2–4 % for Zr and Pb below the Pb K edge.
+  Without the correction it is up to 2× too high for Zr at 20 keV.
+- **Escape.** The sample is treated as a flat slab with the beam at normal incidence.
+  Each fluorescence photon is emitted in a random direction where the beam was absorbed,
+  and it escapes through the front or back face unless the sample reabsorbs it on the way.
+  Only the optical depths μd enter, so no density is needed and a measured transmission
+  can be used.
+
+The **Fluorescence escape share** row gives the subtracted part. Water, proteins and
+polymers are not affected (shares below 10⁻⁵). What the model leaves out: fluorescence
+reabsorbed in the sample *outside* the beam footprint is still counted, and cascades
+(an L vacancy left by a K line) and Coster–Kronig transitions are ignored. All of
+these keep the dose an overestimate, never an underestimate.
 
 (scattering-contrast-dose-measured)=
 ### Using a measured transmission
@@ -539,8 +571,9 @@ the thickness instead, and says so in the warnings.
 
 ### Limitations
 
-- **Fluorescence** is counted as absorbed. For heavy elements above an absorption edge in
-  a thin sample, some escapes, so the dose is a modest overestimate.
+- **Fluorescence** escaping through the sample faces is subtracted (unless switched off);
+  fluorescence reabsorbed outside the beam footprint is still counted, so the dose remains
+  a modest overestimate. See [fluorescence escape](#scattering-contrast-dose-fluorescence).
 - **Mean vs peak dose.** For a slit-defined (top-hat) beam the result is the mean dose
   over the area. For a Gaussian beam, A = 1.133·FWHMx·FWHMy gives the **peak** dose.
 - **Thick samples** get more dose at the entrance face than the mean: μd/(1 − T) times,
@@ -557,6 +590,7 @@ the thickness instead, and says so in the warnings.
 - X-ray anomalous factors and absorption: Chantler tables, through the `xraydb` package.
 - Neutron coherent scattering lengths: the `periodictable` package.
 - Radiation dose: Möller et al., *IUCrJ* **6**, 794–803 (2019), Eq. 10, after Meisburger
-  et al. (2013). Energy absorption: Elam tables (W. T. Elam, B. D. Ravel, J. R. Sieber,
+  et al. (2013). Fluorescence yields, edge jump ratios and line energies: `xraydb`.
+  Energy absorption: Elam tables (W. T. Elam, B. D. Ravel, J. R. Sieber,
   *Radiat. Phys. Chem.* **63**, 121 (2002)) via `xraydb`; NIST X-ray mass
   energy-absorption coefficients (J. H. Hubbell and S. M. Seltzer) for the check.

@@ -40,11 +40,17 @@ def test_sample_dose_theory_matches_the_hand_case():
 def test_sample_dose_two_phase_mixes_by_volume():
     silica, water = sc.compute_compound("SiO2", 2.2), _water()
     vf, d = 0.2, 1.0
-    r = sc.compute_sample_dose(silica, water, 12.0, d, vf, flux_ph_s=1e12, area_mm2=1.0)
+    r = sc.compute_sample_dose(silica, water, 12.0, d, vf, flux_ph_s=1e12, area_mm2=1.0,
+                               fluorescence_escape=False)
     c = sc.compute_contrast_anomalous(silica, water, 12.0, d, vf)
     assert r.transmission == pytest.approx(c.transmission_sample, rel=1e-12)
     assert r.mass_per_area_g_cm2 == pytest.approx((vf * 2.2 + (1 - vf) * 1.0) * 0.1)
     assert r.mu_en_over_mu_tot == pytest.approx(c.mu_en_sample / c.mu_tot_elam_sample)
+    assert r.fluorescence_escape_share is None
+    # With the escape correction (default) the share can only go down.
+    e = sc.compute_sample_dose(silica, water, 12.0, d, vf, flux_ph_s=1e12, area_mm2=1.0)
+    assert 0 <= e.fluorescence_escape_share < 0.01
+    assert e.mu_en_over_mu_tot <= r.mu_en_over_mu_tot
     assert any("Two-phase" in a for a in r.assumptions)
 
 
@@ -268,4 +274,22 @@ def test_panel_tolerates_a_damaged_dose_section(qapp, tmp_path):
     st = p._collect_dose_state()
     assert st["flux_ph_s"] == _DOSE_DEFAULTS["flux_ph_s"]
     assert st["exposure_s"] == _DOSE_DEFAULTS["exposure_s"]
+    p.deleteLater()
+
+
+def test_panel_fluorescence_escape_checkbox(qapp, tmp_path):
+    p, _ = _panel(qapp, tmp_path)
+    _set_water_case(p)
+    p._c1_refs["formula"].setText("ZrO2")
+    p._c1_refs["density"].setValue(5.68)
+    p._thick_spin.setValue(0.05)
+    assert p._fluor_escape_cb.isChecked()
+    p._on_calculate()
+    on = p._dose
+    assert on.fluorescence_escape_share > 0.2
+    p._fluor_escape_cb.setChecked(False)
+    p._on_calculate()
+    assert p._dose.fluorescence_escape_share is None
+    assert p._dose.dose_Gy > on.dose_Gy
+    assert _row_value(p, "Fluorescence escape share", 3) == "not corrected"
     p.deleteLater()

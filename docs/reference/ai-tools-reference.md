@@ -617,13 +617,18 @@ the anomalous-SAXS planning tool. Returns arrays (`energy`,
 `transmission_1/2/sample`) plus a `best` summary naming the energy of
 maximum |contrast|.
 
+The scan also returns `dose_per_fluence` and `dose_per_fluence_upper`
+(Gy per ph/mm² of the sample; ×10¹² gives Gy per 10¹² ph/mm²), `mu_en_1/2`
+and `absorbed_share_sample`, to see how the radiation dose changes with
+energy. For an actual exposure use `calc_radiation_dose`.
+
 **Always check `best.transmission_sample`.** Maximum contrast frequently
 sits at an energy where the sample is effectively opaque; the useful answer
 is the best compromise between contrast and transmission, not the peak.
 Cost is linear in `n_points` — scan wide at the default 200, then rescan a
 narrow range around the edge.
 
-#### `calc_radiation_dose(energy_keV, flux_ph_s, thickness_mm, beam_width_mm=None, beam_height_mm=None, beam_area_mm2=None, flux_is_per_mm2=False, exposure_s=1.0, dose_limit_Gy=None, formula="", density=None, mode="atomic_ratio", isotopes=None, formula_2="", density_2=None, isotopes_2=None, vol_frac_1=None, measured_transmission=None)`
+#### `calc_radiation_dose(energy_keV, flux_ph_s, thickness_mm, beam_width_mm=None, beam_height_mm=None, beam_area_mm2=None, flux_is_per_mm2=False, exposure_s=1.0, dose_limit_Gy=None, formula="", density=None, mode="atomic_ratio", isotopes=None, formula_2="", density_2=None, isotopes_2=None, vol_frac_1=None, measured_transmission=None, fluorescence_escape=True)`
 
 The radiation dose a beam delivers to a sample, for radiation-damage
 questions ("is 10 s at 21 keV safe for my protein?", "how many frames can
@@ -638,6 +643,10 @@ Contrast panel's *Radiation dose* rows.
 - `time_to_limit_s` — with `dose_limit_Gy`, the exposure that reaches it.
 - `reported_as` — `"dose"`, `"upper_bound"` or `"energy_per_volume"`;
   `method`, `assumptions`, `warnings`, `transmission_source`, `units`.
+- `fluorescence_escape_share` — part of the absorbed energy that leaves the
+  sample as fluorescence and was subtracted (`fluorescence_escape=true`, the
+  default). Large only for heavy elements above an edge (ZrO₂ at 21 keV:
+  0.45 for 1 µm, 0.27 for 50 µm, 0.12 for 1 mm); `None` when switched off.
 
 Describe the sample in one of two ways. **Calculated:** `formula`,
 `density`, `thickness_mm` (plus `formula_2`, `density_2`, `vol_frac_1` for

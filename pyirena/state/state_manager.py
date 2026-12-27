@@ -153,6 +153,7 @@ class StateManager:
                 "dose_limit_Gy": 1000.0,
                 "use_measured_transmission": False,
                 "measured_transmission": 0.5,
+                "fluorescence_escape": True,
             },
         },
         "simple_fits": {

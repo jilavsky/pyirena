@@ -280,3 +280,79 @@ def test_core_module_needs_numpy_only():
     imports = {ln.split()[1].split(".")[0] for ln in src.splitlines()
                if ln.startswith(("import ", "from "))}
     assert imports <= {"__future__", "math", "dataclasses", "numpy"}
+
+
+# ---------------------------------------------------------------------------
+# Fluorescence escape geometry and dose per fluence (phase 4)
+# ---------------------------------------------------------------------------
+
+def _brute_escape(tin, tf, nz=6000, nu=3000):
+    """Midpoint double integral over creation depth and direction cosine."""
+    z = (np.arange(nz) + 0.5) / nz
+    u = (np.arange(nu) + 0.5) / nu
+    wz = np.exp(-tin * z)
+    wz /= wz.sum()
+    P = 0.5 * (np.exp(-tf * z[:, None] / u).mean(1)
+               + np.exp(-tf * (1 - z)[:, None] / u).mean(1))
+    return float((wz * P).sum())
+
+
+@pytest.mark.parametrize("tin, tf", [(0.01, 0.1), (0.1, 0.01), (0.5, 2.0), (2.0, 0.5),
+                                     (1.0, 1.0), (50.0, 5.0), (0.05, 30.0)])
+def test_slab_escape_matches_brute_force(tin, tf):
+    assert rd.slab_escape_probability(tin, tf) == pytest.approx(_brute_escape(tin, tf),
+                                                                abs=2e-4)
+
+
+@pytest.mark.parametrize("ratio", [0.01, 1.0, 10.0])
+def test_slab_escape_semi_infinite_limit(ratio):
+    """Slab thick for beam and fluorescence: ½[1 − r·ln(1 + 1/r)], r = μ_f/μ_in
+    (the escape-peak formula for a semi-infinite absorber)."""
+    tin = 1e5
+    expected = 0.5 * (1 - ratio * math.log1p(1 / ratio))
+    assert rd.slab_escape_probability(tin, ratio * tin) == pytest.approx(expected, rel=1e-5)
+
+
+def test_slab_escape_uniform_source_closed_form():
+    """τ_in = 0 (uniform creation): P = [1 − 2·E₃(τ_f)]/(2τ_f)."""
+    u = np.linspace(1e-7, 1.0, 400001)
+    for tf in (0.05, 0.3, 3.0):
+        E3 = np.trapezoid(np.exp(-tf / u) * u, u)
+        assert rd.slab_escape_probability(0.0, tf) == pytest.approx(
+            (1 - 2 * E3) / (2 * tf), rel=1e-6)
+
+
+def test_slab_escape_limits_shape_and_monotonic():
+    assert rd.slab_escape_probability(0.0, 0.0) == pytest.approx(1.0)
+    assert rd.slab_escape_probability(1e-6, 1e-6) == pytest.approx(1.0, abs=1e-4)
+    assert rd.slab_escape_probability(5.0, 1e6) == pytest.approx(0.0, abs=1e-5)
+    assert isinstance(rd.slab_escape_probability(1.0, 1.0), float)
+    tf = np.geomspace(1e-3, 1e3, 40)
+    p = rd.slab_escape_probability(np.full((2, 40), 0.7), tf)
+    assert p.shape == (2, 40)
+    assert np.all(np.diff(p[0]) < 0) and np.all((p >= 0) & (p <= 1))
+
+
+def test_dose_per_fluence_matches_the_dose():
+    T, ratio = 0.9303805204734096, 0.6498252819968051
+    dpf = rd.dose_per_fluence(21.0, T, 0.1, ratio)
+    r = rd.dose_from_attenuation(1e13, 21.0, 1.0, 0.64, T, 0.1, ratio, 1.0)
+    fluence = 1e13 * 1.0 / 0.64                              # ph/mm²
+    assert dpf * fluence == pytest.approx(r.dose_Gy, rel=1e-12)
+    assert rd.dose_per_fluence(21.0, T, 0.1) * fluence == pytest.approx(r.dose_upper_Gy)
+    arr = rd.dose_per_fluence(np.array([10.0, 20.0]), np.array([0.5, 0.9]), 0.0)
+    assert np.all(np.isnan(arr))
+
+
+def test_escape_share_is_recorded_and_changes_the_assumption():
+    r = rd.dose_from_attenuation(1e12, 21.0, 1.0, 1.0, 0.5, 0.1, 0.7, 1.0,
+                                 fluorescence_escape_share=0.25)
+    assert r.fluorescence_escape_share == 0.25
+    assert any("escaping through the sample faces" in a for a in r.assumptions)
+    plain = rd.dose_from_attenuation(1e12, 21.0, 1.0, 1.0, 0.5, 0.1, 0.7, 1.0)
+    assert plain.fluorescence_escape_share is None
+    assert any("counted as absorbed" in a for a in plain.assumptions)
+    # Without μ_en/μ_tot there is nothing the share could have corrected.
+    m = rd.dose_from_measurement(1e12, 21.0, 1.0, 1.0, 0.5, 1.0, density=1.0,
+                                 fluorescence_escape_share=0.25)
+    assert m.fluorescence_escape_share is None

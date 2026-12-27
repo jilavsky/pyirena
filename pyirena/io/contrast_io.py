@@ -295,6 +295,8 @@ def _dose_rows(dose: Dict[str, Any], ct: Dict[str, Any]) -> list:
         ('Attenuated fraction (1 - T)', '', _fmt4(dose.get('attenuated_fraction')), ''),
         ('Absorbed share mu_en/mu_tot', '', _fmt4(dose.get('mu_en_over_mu_tot')), ''),
         ('Absorbed fraction', '', _fmt4(dose.get('absorbed_fraction')), ''),
+        ('Fluorescence escape share', '', _fmt4(dose.get('fluorescence_escape_share')),
+         'not corrected' if dose.get('fluorescence_escape_share') is None else ''),
         ('Irradiated mass', 'mg', _fmt4(dose.get('irradiated_mass_mg')), ''),
         ('Dose rate', 'Gy/s', _fmt4(dose.get('dose_rate_Gy_s')), ''),
         ('Dose for exposure', 'Gy', _fmt4(dose.get('dose_Gy')), ''),
@@ -388,6 +390,11 @@ def save_scan_to_hdf5(
             'transmission_1': '',
             'transmission_2': '',
             'transmission_sample': '',
+            'mu_en_1': 'cm^-1',
+            'mu_en_2': 'cm^-1',
+            'absorbed_share_sample': '',
+            'dose_per_fluence': 'Gy mm^2 (Gy per ph/mm^2)',
+            'dose_per_fluence_upper': 'Gy mm^2 (Gy per ph/mm^2)',
         }
 
         for key, arr in scan_data.items():
@@ -409,6 +416,8 @@ def export_scan_csv(
     keys_ordered = [
         'energy', 'xray_sld_anom_1', 'xray_sld_anom_2', 'xray_contrast_anom',
         'mu_1', 'mu_2', 'transmission_1', 'transmission_2', 'transmission_sample',
+        'mu_en_1', 'mu_en_2', 'absorbed_share_sample',
+        'dose_per_fluence', 'dose_per_fluence_upper',
     ]
     header = [
         'Energy [keV]',
@@ -420,6 +429,11 @@ def export_scan_csv(
         'Transmission comp1',
         'Transmission comp2',
         'Sample Transmission',
+        'Mu_en comp1 [cm^-1]',
+        'Mu_en comp2 [cm^-1]',
+        'Absorbed share mu_en/mu_tot (sample)',
+        'Dose per fluence [Gy per ph/mm^2]',
+        'Dose per fluence Eq.10 upper bound [Gy per ph/mm^2]',
     ]
 
     available = [k for k in keys_ordered if k in scan_data]

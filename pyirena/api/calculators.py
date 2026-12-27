@@ -442,6 +442,7 @@ def calc_contrast_energy_scan(
     thickness_mm: float = 1.0,
     vol_frac_1: float = 0.01,
     max_points: Optional[int] = None,
+    fluorescence_escape: bool = True,
 ) -> dict:
     """Scan anomalous X-ray contrast, absorption and transmission vs energy.
 
@@ -469,13 +470,17 @@ def calc_contrast_energy_scan(
         Decimation cap applied to the returned arrays (default:
         PYIRENA_MAX_ARRAY_POINTS, 500). The "best" summary is computed on
         the full-resolution scan before decimation.
+    fluorescence_escape : bool
+        Subtract fluorescence escaping the sample from the dose arrays.
 
     Returns
     -------
     dict
-        "energy" plus "xray_contrast_anom", "xray_sld_anom_1/2", "mu_1/2"
-        and "transmission_1/2/sample" as lists, a "best" summary, and
-        "units". On failure, a dict with an "error" key.
+        "energy" plus "xray_contrast_anom", "xray_sld_anom_1/2", "mu_1/2",
+        "transmission_1/2/sample", "mu_en_1/2", "absorbed_share_sample",
+        "dose_per_fluence" and "dose_per_fluence_upper" (Gy per ph/mm²; ×1e12
+        for Gy per 10^12 ph/mm²) as lists, a "best" summary, and "units". On
+        failure, a dict with an "error" key.
     """
     if float(e_end_keV) <= float(e_start_keV):
         return _error(
@@ -517,6 +522,7 @@ def calc_contrast_energy_scan(
             n_points=n_points,
             thickness_mm=float(thickness_mm),
             vol_frac_comp1=float(vol_frac_1),
+            fluorescence_escape=bool(fluorescence_escape),
         )
     except ImportError as exc:
         return _missing_dependency(exc)
@@ -565,6 +571,11 @@ def calc_contrast_energy_scan(
         "transmission_1": "dimensionless (0-1)",
         "transmission_2": "dimensionless (0-1)",
         "transmission_sample": "dimensionless (0-1)",
+        "mu_en_1": "cm^-1",
+        "mu_en_2": "cm^-1",
+        "absorbed_share_sample": "dimensionless (0-1)",
+        "dose_per_fluence": "Gy per ph/mm^2 (multiply by 1e12 for Gy per 10^12 ph/mm^2)",
+        "dose_per_fluence_upper": "Gy per ph/mm^2, Eq. 10 upper bound",
     }
     return out
 
@@ -593,6 +604,7 @@ _DOSE_UNITS = {
     "dose_limit_Gy": "Gy",
     "time_to_limit_s": "s",
     "transmission": "dimensionless (0-1)",
+    "fluorescence_escape_share": "fraction of the absorbed energy (0-1)",
 }
 
 
@@ -630,6 +642,7 @@ def calc_radiation_dose(
     isotopes_2: Optional[dict] = None,
     vol_frac_1: Optional[float] = None,
     measured_transmission: Optional[float] = None,
+    fluorescence_escape: bool = True,
 ) -> dict:
     """Radiation dose an X-ray beam delivers to a sample.
 
@@ -670,6 +683,9 @@ def calc_radiation_dose(
         formula_2, density_2, isotopes_2: Optional compound 2 (solvent/matrix).
         vol_frac_1: Volume fraction of compound 1; required with formula_2.
         measured_transmission: Measured sample transmission (0, 1].
+        fluorescence_escape: Subtract the fluorescence that escapes through
+            the sample faces (default). Matters for heavy elements above an
+            absorption edge (e.g. ZrO2 at 21 keV); False counts it absorbed.
 
     Returns:
         The DoseResult fields (``dose_Gy``, ``dose_upper_Gy``,
@@ -768,6 +784,7 @@ def calc_radiation_dose(
         from pyirena.core import radiation_dose as rd
         from pyirena.core.scattering_contrast import (
             VACUUM,
+            compute_absorbed_share,
             compute_anomalous,
             compute_sample_dose,
         )
@@ -782,7 +799,8 @@ def calc_radiation_dose(
                     return err
             res = compute_sample_dose(
                 comp1, comp2, float(energy_keV), d_mm, vf,
-                measured_transmission=measured_transmission, **beam)
+                measured_transmission=measured_transmission,
+                fluorescence_escape=bool(fluorescence_escape), **beam)
         elif formula:
             # Measured T with a formula but no density: the mass coefficients do
             # not depend on density, so evaluate them at ρ = 1 g/cm³.
@@ -790,12 +808,15 @@ def calc_radiation_dose(
             if err:
                 return err
             a = compute_anomalous(comp1, float(energy_keV), d_mm)
-            ratio = (a.mu_en / a.mu_tot_elam
-                     if np.isfinite(a.mu_tot_elam) and a.mu_tot_elam > 0 else None)
+            T = float(measured_transmission)
+            tau_in = -float(np.log(T)) if 0.0 < T < 1.0 else None
+            ratio, esc = compute_absorbed_share(
+                [(comp1, 1.0)], float(energy_keV), tau_in,
+                fluorescence_escape=bool(fluorescence_escape))
             res = rd.dose_from_measurement(
                 energy_keV=float(energy_keV), transmission_measured=measured_transmission,
                 thickness_mm=d_mm, mu_tot_over_rho=a.mu_linear,
-                mu_en_over_mu_tot=ratio, **beam)
+                mu_en_over_mu_tot=ratio, fluorescence_escape_share=esc, **beam)
             if ratio is not None:
                 res.assumptions.append(
                     "μ_en/μ_tot from Elam photoabsorption + incoherent × Klein–Nishina "

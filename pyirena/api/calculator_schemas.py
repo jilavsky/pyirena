@@ -197,8 +197,12 @@ CALCULATOR_TOOL_SCHEMAS: list[dict] = [
             "the arrays plus a 'best' summary giving the energy of maximum "
             "absolute contrast — always check 'transmission_sample' there, "
             "since the highest contrast is often at an unusably absorbing "
-            "energy. Cost is linear in n_points; start with the default 200 "
-            "over a wide range, then rescan a narrow range around the edge."
+            "energy. Also returns 'dose_per_fluence' (Gy per ph/mm^2 of the "
+            "sample; ×1e12 gives Gy per 10^12 ph/mm^2), so you can see how the "
+            "radiation dose changes with energy; for an actual exposure use "
+            "calc_radiation_dose. Cost is linear in n_points; start with the "
+            "default 200 over a wide range, then rescan a narrow range around "
+            "the edge."
         ),
         "input_schema": {
             "type": "object",
@@ -278,6 +282,14 @@ CALCULATOR_TOOL_SCHEMAS: list[dict] = [
                         "The 'best' summary is computed before decimation, so "
                         "lowering this does not degrade it."
                     ),
+                },
+                "fluorescence_escape": {
+                    "type": "boolean",
+                    "description": (
+                        "Subtract fluorescence escaping the sample from the "
+                        "dose_per_fluence array (default true)."
+                    ),
+                    "default": True,
                 },
             },
             "required": [
@@ -421,6 +433,16 @@ CALCULATOR_TOOL_SCHEMAS: list[dict] = [
                         "in the beam comes from the measurement, which is right "
                         "for powders; formula and density become optional."
                     ),
+                },
+                "fluorescence_escape": {
+                    "type": "boolean",
+                    "description": (
+                        "Subtract the fluorescence that escapes the sample "
+                        "(default true). Matters only for heavy elements above "
+                        "an absorption edge (e.g. ZrO2 at 21 keV); "
+                        "'fluorescence_escape_share' reports how much."
+                    ),
+                    "default": True,
                 },
             },
             "required": ["energy_keV", "flux_ph_s", "thickness_mm"],

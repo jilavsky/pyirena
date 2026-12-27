@@ -113,6 +113,7 @@ _DOSE_DEFAULTS: Dict[str, Any] = {
     "dose_limit_Gy": 1000.0,
     "use_measured_transmission": False,
     "measured_transmission": 0.5,
+    "fluorescence_escape": True,
 }
 
 # Results table row definitions  (row_type, label, units, comp1_key, comp2_key)
@@ -149,6 +150,7 @@ _T_ROWS: List[tuple] = [
     ("dose", "Attenuated fraction (1 − T)", "", "attenuated_fraction", None),
     ("dose", "Absorbed share μ_en/μ_tot", "", "mu_en_over_mu_tot", None),
     ("dose", "Absorbed fraction", "", "absorbed_fraction", None),
+    ("dose", "Fluorescence escape share", "", "fluorescence_escape_share", None),
     ("dose", "Irradiated mass", "mg", "irradiated_mass_mg", None),
     ("dose", "Dose rate", "Gy/s", "dose_rate_Gy_s", None),
     ("dose", "Dose for exposure", "Gy", "dose_Gy", None),
@@ -209,6 +211,8 @@ def _dose_notes(d: Dict[str, Any]) -> Dict[str, str]:
     }
     if d.get("flux_is_per_mm2"):
         notes["irradiated_mass_mg"] = "per mm² of beam"
+    if d.get("fluorescence_escape_share") is None and d.get("mu_en_over_mu_tot") is not None:
+        notes["fluorescence_escape_share"] = "not corrected"
     if d.get("dose_Gy") is None and d.get("dose_upper_Gy") is not None:
         notes[_DOSE_HEADLINE_KEY] = "needs composition"
     elif d.get("dose_upper_Gy") is None:
@@ -303,12 +307,12 @@ class _DensitySpinBox(QDoubleSpinBox):
 # ─── Energy Scan Graph Window ─────────────────────────────────────────────────
 
 class ContrastGraphWindow(QWidget):
-    """Floating window with three energy-scan plots and a crosshair cursor."""
+    """Floating window with four energy-scan plots and a crosshair cursor."""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("Scattering Contrast — Energy Scan")
-        self.resize(820, 720)
+        self.resize(820, 900)
         self._proxies: list = []          # keep SignalProxy refs alive
         self._vlines: list = []
         self._hlines: list = []
@@ -328,6 +332,10 @@ class ContrastGraphWindow(QWidget):
         self._log_y_cb.setChecked(False)
         self._log_y_cb.toggled.connect(self._toggle_log_y)
         tb.addWidget(self._log_y_cb)
+        self._log_dose_cb = QCheckBox("Log Y axis (dose plot)")
+        self._log_dose_cb.setChecked(True)
+        self._log_dose_cb.toggled.connect(self._toggle_log_dose)
+        tb.addWidget(self._log_dose_cb)
         tb.addStretch()
         lay.addLayout(tb)
 
@@ -360,13 +368,23 @@ class ContrastGraphWindow(QWidget):
         _configure_white_plot(self._ax_tr)
         _add_jpeg_action(self._ax_tr, self, "transmission_vs_energy")
 
+        # ── Plot 4: Radiation dose per fluence ──
+        self._ax_dose = self.gl.addPlot(row=3, col=0)
+        self._ax_dose.setLabel("left", "Dose per 10¹² ph/mm²", units="Gy")
+        self._ax_dose.setLabel("bottom", "X-ray energy", units="keV")
+        self._ax_dose.showGrid(x=True, y=True, alpha=0.25)
+        self._ax_dose.setLogMode(y=True)
+        _configure_white_plot(self._ax_dose)
+        _add_jpeg_action(self._ax_dose, self, "dose_vs_energy")
+
         # Link x-axes
         self._ax_mu.setXLink(self._ax_ctr)
         self._ax_tr.setXLink(self._ax_ctr)
+        self._ax_dose.setXLink(self._ax_ctr)
 
         # Crosshair cursor lines (one pair per plot)
         dash = pg.mkPen("#888888", width=1, style=Qt.PenStyle.DashLine)
-        self._axes_list = [self._ax_ctr, self._ax_mu, self._ax_tr]
+        self._axes_list = [self._ax_ctr, self._ax_mu, self._ax_tr, self._ax_dose]
         for ax in self._axes_list:
             vl = pg.InfiniteLine(angle=90, movable=False, pen=dash)
             hl = pg.InfiniteLine(angle=0, movable=False, pen=dash)
@@ -415,9 +433,11 @@ class ContrastGraphWindow(QWidget):
             if i == plot_idx:
                 hl.setPos(y)
 
-        # Update readout label
-        unit_map = {0: "10²⁰ cm⁻⁴", 1: "cm⁻¹", 2: ""}
-        lbl_map  = {0: "(Δρ)²", 1: "μ", 2: "T"}
+        # Update readout label (the dose plot is in log mode: undo it)
+        if plot_idx == 3 and self._log_dose_cb.isChecked():
+            y = 10.0 ** y
+        unit_map = {0: "10²⁰ cm⁻⁴", 1: "cm⁻¹", 2: "", 3: "Gy per 10¹² ph/mm²"}
+        lbl_map  = {0: "(Δρ)²", 1: "μ", 2: "T", 3: "Dose"}
         units = unit_map.get(plot_idx, "")
         lbl   = lbl_map.get(plot_idx, "Y")
         u_str = f" {units}" if units else ""
@@ -427,6 +447,10 @@ class ContrastGraphWindow(QWidget):
     def _toggle_log_y(self, checked: bool) -> None:
         self._ax_ctr.setLogMode(y=checked)
         self._ax_ctr.autoRange()
+
+    def _toggle_log_dose(self, checked: bool) -> None:
+        self._ax_dose.setLogMode(y=checked)
+        self._ax_dose.autoRange()
 
     # ------------------------------------------------------------------
     def update_scan(
@@ -443,6 +467,7 @@ class ContrastGraphWindow(QWidget):
         self._ax_ctr.clear()
         self._ax_mu.clear()
         self._ax_tr.clear()
+        self._ax_dose.clear()
         # Re-add crosshair items (clear() removes them)
         for i, ax in enumerate(self._axes_list):
             ax.addItem(self._vlines[i], ignoreBounds=True)
@@ -485,6 +510,26 @@ class ContrastGraphWindow(QWidget):
                 self._ax_tr.plot(E, arr, pen=pg.mkPen(color, width=1.5), name=label)
         self._ax_tr.addLegend(offset=(5, 5), labelTextColor='k')
         self._ax_tr.setYRange(0, 1.05, padding=0)
+
+        # Radiation dose of the sample per 10¹² ph/mm² (the panel's default
+        # beam: 10¹² ph/s on 1 mm² for 1 s). NaN (vacuum, outside the Elam
+        # tables) is left out; log mode cannot draw non-positive values.
+        self._ax_dose.setLogMode(y=self._log_dose_cb.isChecked())
+        for key, label, color, style in [
+            ("dose_per_fluence", "Dose (sample)", "#9a5b00", Qt.PenStyle.SolidLine),
+            ("dose_per_fluence_upper", "Eq. 10 upper bound", "#7f8c8d",
+             Qt.PenStyle.DashLine),
+        ]:
+            arr = scan_data.get(key)
+            if arr is None:
+                continue
+            y = np.asarray(arr, dtype=float) * 1e12
+            good = np.isfinite(y) & (y > 0)
+            if good.any():
+                self._ax_dose.plot(np.asarray(E)[good], y[good],
+                                   pen=pg.mkPen(color, width=1.5, style=style), name=label)
+        self._ax_dose.addLegend(offset=(5, 5), labelTextColor='k')
+        self._ax_dose.autoRange()
 
         self._scan_lbl.setText(
             f"Energy: {E[0]:.2f}–{E[-1]:.2f} keV, {len(E)} points | {c1} vs {c2}"
@@ -933,6 +978,16 @@ class ContrastPanel(QWidget):
         row.addWidget(self._meas_T_spin, stretch=1)
         g.addLayout(row, 5, 0, 1, 2)
 
+        self._fluor_escape_cb = QCheckBox("Subtract escaping fluorescence")
+        self._fluor_escape_cb.setChecked(d["fluorescence_escape"])
+        self._fluor_escape_cb.setToolTip(
+            "Fluorescence from heavy elements above an absorption edge partly\n"
+            "leaves the sample and is not dose (ZrO2 at 21 keV: 45 % of the\n"
+            "absorbed energy for 1 µm, 12 % for 1 mm). On: the escaping part is subtracted\n"
+            "(flat sample, both faces). Off: all fluorescence counts as absorbed.\n"
+            "Light samples (water, proteins, polymers) are not affected.")
+        g.addWidget(self._fluor_escape_cb, 6, 0, 1, 2)
+
         return grp
 
     def _on_flux_per_mm2_toggled(self, per_mm2: bool) -> None:
@@ -1251,6 +1306,7 @@ class ContrastPanel(QWidget):
                 measured_transmission=(self._meas_T_spin.value()
                                        if self._use_meas_T_cb.isChecked() else None),
                 dose_limit_Gy=self._dose_limit_spin.value(),
+                fluorescence_escape=self._fluor_escape_cb.isChecked(),
             )
         except Exception as exc:
             log.debug("dose not computed", exc_info=True)
@@ -1293,6 +1349,7 @@ class ContrastPanel(QWidget):
                 n_points=n_pts,
                 thickness_mm=thickness_mm,
                 vol_frac_comp1=vol_frac,
+                fluorescence_escape=self._fluor_escape_cb.isChecked(),
             )
         except Exception as exc:
             self._set_status(f"Energy scan error: {exc}", error=True)
@@ -1661,6 +1718,7 @@ class ContrastPanel(QWidget):
                 "comp2_name": self._comp2.name if self._comp2 else "",
                 "thickness_mm": self._thick_spin.value(),
                 "vol_frac_comp1": self._vf_spin.value(),
+                "fluorescence_escape": self._fluor_escape_cb.isChecked(),
             }
             save_scan_to_hdf5(self._scan_data, Path(path), metadata=meta)
 
@@ -1742,6 +1800,7 @@ class ContrastPanel(QWidget):
         self._dose_limit_spin.setValue(num("dose_limit_Gy"))
         self._use_meas_T_cb.setChecked(bool(d["use_measured_transmission"]))
         self._meas_T_spin.setValue(num("measured_transmission"))
+        self._fluor_escape_cb.setChecked(bool(d["fluorescence_escape"]))
 
     def _collect_dose_state(self) -> Dict[str, Any]:
         flux = self._flux_value()
@@ -1754,6 +1813,7 @@ class ContrastPanel(QWidget):
             "dose_limit_Gy": self._dose_limit_spin.value(),
             "use_measured_transmission": self._use_meas_T_cb.isChecked(),
             "measured_transmission": self._meas_T_spin.value(),
+            "fluorescence_escape": self._fluor_escape_cb.isChecked(),
         }
 
     def _apply_compound_state(self, n: int, cd: Dict[str, Any]) -> None:

@@ -1,9 +1,9 @@
 # Radiation dose calculator (Scattering Contrast tool + MCP)
 
-Planning, 26-12-2026. Status: **phases 1–3 done 27-12-2026** (core module,
+Planning, 26-12-2026. Status: **phases 1–4 done 27-12-2026** (core module,
 `mu_en` in `scattering_contrast.py`, GUI, state, CSV, docs, API/MCP
-`calc_radiation_dose`). Left: phase 4 (dose-vs-energy plot, fluorescence
-escape) and phase 5 (Matilda port).
+`calc_radiation_dose`, dose-vs-energy plot, fluorescence-escape correction).
+Left: phase 5 (Matilda port).
 Port to Matilda later; pyIrena is where the method is developed and validated.
 
 Source: Möller et al., *IUCrJ* 6, 794–803 (2019), Eq. 10, which cites
@@ -389,3 +389,45 @@ Where the code differs from, or adds to, §3.1–3.2:
 - No locked tool counts needed updating: the dispatcher builds the
   `calculators` category from `CALCULATOR_SCHEMA_BY_NAME`. The tool touches
   no files, so the path-free ZMQ profile serves it too.
+
+## 10. Phase 4 as built (27-12-2026)
+
+**Fluorescence escape (on by default).** §1.3 listed fluorescence as a
+known overestimate; it turned out to be large for heavy elements: ZrO₂ at
+21 keV, 1.8× (1 µm) to 1.14× (1 mm). Water and organics: < 10⁻⁵.
+
+- Emission (`scattering_contrast.fluorescence_emission`): per element,
+  Elam photoabsorption τ shared over shells by jump ratios (outermost last),
+  × fluorescence yield ω_s × line energy / E, lines and intensities from
+  `xraydb.xray_lines` (normalised per shell; lines < 100 eV dropped =
+  counted absorbed). No cascades, no Coster–Kronig.
+- Check: with every photon escaping, μ_en − Σc must equal NIST μ_en/ρ
+  (NIST counts all fluorescence as leaving). Fe 10–60 keV and Cu: within
+  1.4 %; Zr 20–80 keV: +1.4 to +4 %; Pb 15–80 keV: +0.1 to +4.3 %; Pb
+  100 keV (above K): +7.5 %. Always high (missing cascades), so the dose
+  stays an overestimate. Without escape: Zr 20 keV 2.0×, Pb 100 keV 2.7×.
+  NIST values in `tests/test_radiation_dose_fluorescence.py`.
+- Escape (`radiation_dose.slab_escape_probability(τ_in, τ_f)`, numpy):
+  infinite slab, normal incidence, isotropic emission, either face;
+  depth integral analytic, direction cosine by 128-point Gauss–Legendre.
+  Only optical depths, so it works from a measured T without density
+  (τ_f = τ_in·μ_f/μ_in from mass coefficients). Tests: semi-infinite
+  formula ½[1 − r ln(1 + 1/r)], uniform-source formula [1 − 2E₃(τ)]/(2τ),
+  brute-force double integral.
+- Fluorescence reabsorbed outside the beam footprint is counted (infinite
+  slab), so the correction is conservative.
+- `compute_absorbed_share(phases, E, τ_in, fluorescence_escape)` is the one
+  place the share is computed (panel, API, scan). `DoseResult` gains
+  `fluorescence_escape_share` (None when not corrected); the core dose
+  functions take it as an argument only to record it and pick the
+  assumption text; the share itself is already in `mu_en_over_mu_tot`.
+- For Matilda (phase 5): `slab_escape_probability` is numpy only; the
+  emission lines need xraydb (same decision as μ_en).
+
+**Dose vs energy.** `compute_anomalous_scan` adds `mu_en_1/2`,
+`absorbed_share_sample`, `dose_per_fluence`, `dose_per_fluence_upper`
+[Gy per ph/mm²] (`radiation_dose.dose_per_fluence`); NaN outside Elam for
+the μ_en-based ones, the upper bound stays. The graph window's fourth plot
+shows ×10¹² (Gy per 10¹² ph/mm², = the panel's default beam), log Y by
+default. The scan matches the single-energy dose to 1e-10. Scan CSV and
+HDF5 (write-only export, no reader in pyIrena) gain the arrays.
