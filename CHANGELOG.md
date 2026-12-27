@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Radiation dose engine (core only; GUI and MCP follow).** `core/radiation_dose.py`, numpy only so Matilda can vendor it, computes the mean absorbed dose of Möller et al. 2019 (Eq. 10) with (1 − T) corrected by μ_en/μ_tot: elastic and Compton photons leave the sample, so the literal Eq. 10 overstates the dose about 1.6× for water at 21 keV. The literal value is reported beside it as an upper bound, and the energy per irradiated volume (J/cm³, = kGy·ρ) in every case, so no density is ever assumed. `dose_from_measurement` takes a measured transmission and uses whatever is known of the sample (composition → dose; density only → upper bound; nothing → energy per volume). `scattering_contrast.compute_mu_energy_absorption` gives μ_en from Elam photoabsorption plus Elam incoherent × the Klein–Nishina energy-transfer fraction, within 1.3 % of NIST for water from 8 to 80 keV; `AnomalousResult` and `ContrastResult` carry it (`mu_en`, `mu_tot_elam`, `mu_en_1/2/sample`, `mu_tot_elam_sample`). Calculated transmissions are unchanged (Chantler). Design: `planning/radiation-dose/PLAN.md`. Tests: `tests/test_radiation_dose.py`, `tests/test_radiation_dose_mu_en.py`.
+
 ### Changed
 
 - **Modeling and SAXS Morph run their background jobs through the shared runner** (`gui/fit_worker.FitJobRunner`), like the other fit tools. Modeling had its own fit and Monte-Carlo threads, with *Cancel Fit* done by patching engine methods at run time; the engine now polls `cancel_cb` itself (`core/modeling.FitCancelled`). SAXS Morph had its own *Calculate 3D* thread. Same buttons, locking and "dropped because new data arrived" handling in every tool. Closing the window while a job runs no longer waits and no longer risks destroying a running thread: the job is cancelled and let go (`FitJobRunner.abandon`). Modeling's panel previously left its threads running unparented at close. A cancelled job is logged as information, not as an error. Test: `tests/test_modeling_jobs.py`.

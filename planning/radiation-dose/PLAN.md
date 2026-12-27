@@ -1,6 +1,7 @@
 # Radiation dose calculator (Scattering Contrast tool + MCP)
 
-Planning, 26-12-2026. Status: **plan agreed, not started.**
+Planning, 26-12-2026. Status: **phase 1 done 27-12-2026** (core module,
+`mu_en` in `scattering_contrast.py`, tests); phases 2–3 next.
 Port to Matilda later; pyIrena is where the method is developed and validated.
 
 Source: Möller et al., *IUCrJ* 6, 794–803 (2019), Eq. 10, which cites
@@ -306,3 +307,34 @@ Open, minor (default in brackets):
    window, and fluorescence-escape correction.
 5. Matilda port: vendor `core/radiation_dose.py`, call
    `dose_from_measurement`, write the dose to metadata.
+
+## 7. Phase 1 as built (27-12-2026)
+
+Where the code differs from, or adds to, §3.1–3.2:
+
+- `dose_from_attenuation` takes optional `thickness_mm` (needed for the
+  energy per volume), `flux_is_per_mm2` (area set to 1; power and mass are
+  then per mm²) and `dose_limit_Gy`. `mass_per_area_g_cm2` is optional, so
+  the volume-only tier goes through the same single formula.
+- `DoseResult` adds `computed` + `reason` (the "not computed" state), echoes
+  the inputs (energy, flux, area, exposure, T, thickness — for Matilda
+  metadata), and adds `attenuated_power_W`, `irradiated_mass_mg`,
+  `dose_limit_Gy` / `time_to_limit_s` / `time_to_limit_basis` (`"dose"` or
+  `"upper_bound"`) and `entrance_to_mean_dose_ratio` = μd/(1 − T), with a
+  warning above 1.5 (thick sample, dose not uniform through the depth).
+- Measured tiers: mass per area is −ln T/(μ_tot/ρ) whenever μ_tot/ρ is
+  given, else ρ·d. μ_en/μ_tot without μ_tot/ρ but with ρ still gives a dose
+  (mass ρ·d). The T > 0.98 fallback to theory (and T_meas > 1) needs
+  μ_tot/ρ, μ_en/μ_tot, ρ and d; the result's `method` is then `"theory"` with
+  a warning saying so.
+- `AnomalousResult` gains `mu_tot_elam` as well as `mu_en`, and
+  `ContrastResult` gains `mu_tot_elam_sample`, because the absorbed share of
+  a mixture is μ_en,sample/μ_tot,sample — both are needed, not only the ratio.
+  Outside the Elam range (0.1–800 keV; Chantler here spans 0.001–966 keV)
+  `compute_anomalous` sets both to NaN instead of failing the SLD;
+  `compute_mu_energy_absorption` raises.
+- KN fraction: 64-point Gauss–Legendre over cos θ (matches the closed form to
+  1e-8; the closed form loses digits below a few keV).
+- Hand case frozen: 1 mm water, 21 keV, 1e13 ph/s, 0.8 × 0.8 mm →
+  3660 Gy/s (Eq. 10), **2378 Gy/s** corrected (μ_en/μ_tot = 0.650).
+- Not done yet: `mu_en` array in `compute_anomalous_scan` (phase 4 plot).

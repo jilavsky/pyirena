@@ -21,6 +21,13 @@ Units returned:
   contrast (Δρ)² in 10²⁰ cm⁻⁴
   mu (linear absorption) in cm⁻¹
   transmission dimensionless [0, 1]
+
+Energy absorption (for the radiation dose, see core/radiation_dose.py):
+  mu_en/rho = Σ w_i [ mu_photo,i/rho + mu_incoh,i/rho · f_KN(E) ]   (Elam tables)
+  f_KN = mean Klein–Nishina energy-transfer fraction to the Compton electron.
+  Matches NIST mu_en/rho for water within ~1 % from 8 to 80 keV.  The
+  transmission above stays Chantler; only the ratio mu_en/mu_tot (both Elam)
+  is used for the dose, so it is self-consistent.
 """
 
 from __future__ import annotations
@@ -80,6 +87,10 @@ class AnomalousResult:
     xray_sld_anom: float = 0.0   # 10¹⁰ cm⁻²  (Chantler-corrected)
     mu_linear: float = 0.0       # cm⁻¹
     transmission: float = 1.0    # dimensionless
+    # Energy absorption (Elam + Klein–Nishina), for the radiation dose.
+    # NaN when the energy is outside the Elam tables (0.1–800 keV).
+    mu_en: float = 0.0           # cm⁻¹, energy-absorption coefficient
+    mu_tot_elam: float = 0.0     # cm⁻¹, Elam total attenuation (for μ_en/μ_tot)
 
 
 @dataclass
@@ -97,6 +108,11 @@ class ContrastResult:
     transmission_1: float = 1.0      # comp1 transmission
     transmission_2: float = 1.0      # comp2 transmission
     transmission_sample: float = 1.0 # combined sample transmission
+    # Energy absorption (Elam + Klein–Nishina), for the radiation dose
+    mu_en_1: float = 0.0             # comp1 energy-absorption coefficient [cm⁻¹]
+    mu_en_2: float = 0.0             # comp2 energy-absorption coefficient [cm⁻¹]
+    mu_en_sample: float = 0.0        # volume-fraction weighted [cm⁻¹]
+    mu_tot_elam_sample: float = 0.0  # Elam total, volume-fraction weighted [cm⁻¹]
 
 
 # Vacuum singleton (all zeros)
@@ -448,6 +464,90 @@ def _check_energies_eV(xsym: str, energies_eV) -> None:
             f"for {xsym} ({lo / 1000.0:.4g}–{hi / 1000.0:.6g} keV).")
 
 
+#: Energy span of the Elam tables [eV]; xraydb warns, rather than raises, outside it.
+_ELAM_RANGE_EV = (100.0, 800.0e3)
+
+
+def _check_elam_energies_eV(energies_eV) -> None:
+    """Raise unless every energy lies inside the Elam tables (0.1–800 keV)."""
+    e = np.atleast_1d(np.asarray(energies_eV, dtype=float))
+    if not np.all(np.isfinite(e)):
+        raise ValueError("X-ray energy must be finite.")
+    lo, hi = _ELAM_RANGE_EV
+    bad = (e < lo) | (e > hi)
+    if np.any(bad):
+        raise ValueError(
+            f"Energy {e[bad][0] / 1000.0:.6g} keV is outside the Elam tables "
+            f"({lo / 1000.0:g}–{hi / 1000.0:g} keV); the energy-absorption "
+            f"coefficient cannot be computed.")
+
+
+def _weight_fraction(comp: CompoundProperties, sym: str, cnt: float) -> float:
+    """Weight fraction of element key ``sym`` in ``comp``; isotopes use their own mass."""
+    M_i = _resolve_atom(sym).mass
+    if sym in comp._isotope_overrides:
+        M_i = _isotope(_resolve_atom(sym), sym, comp._isotope_overrides[sym]).mass
+    return cnt * M_i / comp.mol_weight
+
+
+def compute_mu_energy_absorption(comp: CompoundProperties, energy_keV):
+    """Linear energy-absorption and Elam total attenuation coefficients.
+
+    μ_en/ρ = Σ wᵢ [μ_photo,i/ρ + μ_incoh,i/ρ · f_KN(E)], with Elam
+    photoabsorption and incoherent tables (xraydb) and the Klein–Nishina mean
+    energy-transfer fraction f_KN. This matches NIST μ_en/ρ for water within
+    ~1 % from 8 to 80 keV; Chantler photoabsorption alone is 4–5 % low.
+    Fluorescence is counted as absorbed. Weight fractions are computed as in
+    :func:`compute_anomalous` (isotopes use the parent element's X-ray tables
+    and their own mass).
+
+    μ_tot is from the same Elam tables (photo + coherent + incoherent), so the
+    ratio μ_en/μ_tot used for the dose is self-consistent. The Chantler
+    absorption and transmission reported elsewhere are unchanged.
+
+    Args:
+        comp: Pre-computed compound (needs ``_element_counts``).
+        energy_keV: X-ray energy [keV], scalar or array.
+
+    Returns:
+        ``(mu_en_linear, mu_tot_elam_linear)`` in cm⁻¹ — floats for a scalar
+        energy, arrays otherwise. Zeros for vacuum or zero density.
+
+    Raises:
+        ValueError: Energy outside 0.1–800 keV, or an element the tables do
+            not cover.
+    """
+    import xraydb
+
+    from pyirena.core.radiation_dose import klein_nishina_energy_transfer_fraction
+
+    E_keV = np.asarray(energy_keV, dtype=float)
+    scalar = E_keV.ndim == 0
+    e_eV = np.atleast_1d(E_keV) * 1000.0
+    _check_elam_energies_eV(e_eV)
+
+    mu_en = np.zeros(e_eV.shape)
+    mu_tot = np.zeros(e_eV.shape)
+    if comp._element_counts and comp.density > 0 and comp.mol_weight > 0:
+        f_kn = klein_nishina_energy_transfer_fraction(e_eV / 1000.0)
+        for sym, cnt in comp._element_counts.items():
+            xsym = _xray_symbol(sym)
+            try:
+                photo = np.asarray(xraydb.mu_elam(xsym, e_eV, kind='photo'), dtype=float)
+                incoh = np.asarray(xraydb.mu_elam(xsym, e_eV, kind='incoh'), dtype=float)
+                coh = np.asarray(xraydb.mu_elam(xsym, e_eV, kind='coh'), dtype=float)
+            except Exception as exc:
+                raise ValueError(
+                    f"Element '{xsym}' has no Elam X-ray table; the energy-absorption "
+                    f"coefficient cannot be computed.") from exc
+            rho_w = comp.density * _weight_fraction(comp, sym, cnt)
+            mu_en += rho_w * (photo + incoh * f_kn)
+            mu_tot += rho_w * (photo + coh + incoh)
+    if scalar:
+        return float(mu_en[0]), float(mu_tot[0])
+    return mu_en.reshape(E_keV.shape), mu_tot.reshape(E_keV.shape)
+
+
 def _isotope(el, element_symbol: str, iso_str):
     """The isotope a user override names, or ValueError.
 
@@ -560,10 +660,7 @@ def compute_anomalous(
         z = xraydb.atomic_number(xsym)
         f1_total += cnt * (z + float(xraydb.f1_chantler(xsym, energy_eV)))
         mu_mass = float(xraydb.mu_chantler(xsym, energy_eV))   # [cm²/g]
-        M_i = _resolve_atom(sym).mass
-        if sym in comp._isotope_overrides:
-            M_i = _isotope(_resolve_atom(sym), sym, comp._isotope_overrides[sym]).mass
-        w_i = cnt * M_i / comp.mol_weight   # weight fraction of element i
+        w_i = _weight_fraction(comp, sym, cnt)   # weight fraction of element i
         mu_linear += comp.density * w_i * mu_mass   # [cm⁻¹]
 
     n_mol_per_cm3 = comp.density * _N_A / comp.mol_weight
@@ -573,11 +670,24 @@ def compute_anomalous(
     thickness_cm = thickness_mm / 10.0
     transmission = float(np.exp(-mu_linear * thickness_cm))
 
+    # Energy absorption for the dose. Chantler reaches below the Elam tables
+    # (0.1 keV); there the SLD and transmission are still valid, so μ_en is
+    # NaN ("not available") rather than an error for the whole calculation.
+    lo, hi = _ELAM_RANGE_EV
+    if lo <= energy_eV <= hi:
+        mu_en, mu_tot_elam = compute_mu_energy_absorption(comp, energy_keV)
+    else:
+        log.info("Energy %.4g keV outside the Elam tables; mu_en not computed",
+                 energy_keV)
+        mu_en = mu_tot_elam = float('nan')
+
     return AnomalousResult(
         energy_keV=energy_keV,
         xray_sld_anom=xray_sld_anom,
         mu_linear=mu_linear,
         transmission=transmission,
+        mu_en=mu_en,
+        mu_tot_elam=mu_tot_elam,
     )
 
 
@@ -629,6 +739,12 @@ def compute_contrast_anomalous(
     base.transmission_1 = anom1.transmission
     base.transmission_2 = anom2.transmission
     base.transmission_sample = transmission_sample
+    # Same mixing rule as the transmission: linear coefficients add by volume.
+    base.mu_en_1 = anom1.mu_en
+    base.mu_en_2 = anom2.mu_en
+    base.mu_en_sample = vol_frac_comp1 * anom1.mu_en + vf2 * anom2.mu_en
+    base.mu_tot_elam_sample = (vol_frac_comp1 * anom1.mu_tot_elam
+                               + vf2 * anom2.mu_tot_elam)
 
     return base
 
@@ -681,10 +797,7 @@ def compute_anomalous_scan(
             z = xraydb.atomic_number(xsym)
             f_total_arr = z + np.asarray(xraydb.f1_chantler(xsym, energies_eV), dtype=float)
             mu_arr = np.asarray(xraydb.mu_chantler(xsym, energies_eV), dtype=float)
-            M_i = _resolve_atom(sym).mass
-            if sym in comp._isotope_overrides:
-                M_i = _isotope(_resolve_atom(sym), sym, comp._isotope_overrides[sym]).mass
-            w_i = cnt * M_i / comp.mol_weight
+            w_i = _weight_fraction(comp, sym, cnt)
             elem_data.append((cnt, f_total_arr, mu_arr, w_i))
 
         sld_arr = np.zeros(n_points)

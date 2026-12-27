@@ -63,7 +63,8 @@ shared ones** — those are what gets reimplemented by accident.
 | `carbon_density.py` | 194 | Carbon spacings → density → SLD → contrast convenience layer |
 | `fractals.py` | 1097 | Mass-fractal aggregate generator and analyzer |
 | `saxs_morph.py` | 1240 | 3-D two-phase voxelgram model via Gaussian random fields |
-| `scattering_contrast.py` | 681 | Scattering-contrast calculator engine |
+| `scattering_contrast.py` | 855 | Scattering-contrast calculator engine; also μ_en (Elam + Klein–Nishina) for the dose |
+| `radiation_dose.py` | 558 | Radiation dose from flux, beam and transmission (Möller 2019 Eq. 10, μ_en-corrected; measured-T tiers). numpy only, vendored by Matilda |
 | `data_merge.py` | 888 | Merge two SAS datasets |
 | `data_manipulation.py` | 579 | Headless trim / scale / average / subtract / rebin |
 
