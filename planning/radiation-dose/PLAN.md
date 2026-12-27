@@ -1,0 +1,308 @@
+# Radiation dose calculator (Scattering Contrast tool + MCP)
+
+Planning, 26-12-2026. Status: **plan agreed, not started.**
+Port to Matilda later; pyIrena is where the method is developed and validated.
+
+Source: Möller et al., *IUCrJ* 6, 794–803 (2019), Eq. 10, which cites
+Meisburger et al. (2013). Probe: `probe_mu_en.py` in this folder.
+
+## 1. Physics
+
+Eq. 10, the mean absorbed dose over the irradiated volume:
+
+    D = Φ · E · (1 − T) · t / (ρ · d · A)          [Gy = J/kg]
+
+| Symbol | Meaning | Unit used in code |
+|---|---|---|
+| Φ | photon flux on sample | ph/s |
+| E | photon energy | keV → J: × 1.602176634e-16 |
+| T | sample transmission | – |
+| t | exposure time | s |
+| ρ | sample density | g/cm³ |
+| d | thickness | mm → cm |
+| A | illuminated area (W × H) | mm² → cm² |
+
+Mass in g → kg: × 1e-3 in the denominator.
+
+### 1.1 Correction: (1 − T) is attenuation, not absorption
+
+Elastic and Compton photons mostly leave the sample, so (1 − T) overstates the
+absorbed energy. The absorbed fraction is
+
+    f_abs = (1 − T) · μ_en / μ_tot
+
+μ_en/μ_tot for water: 0.95 at 8 keV, 0.88 at 12, **0.64 at 21**, 0.50 at 25, 0.20 at 40.
+So at 12-ID USAXS energies, the literal Eq. 10 overstates the dose about 1.6×.
+
+**Decided:** the headline number is the corrected dose. The literal Eq. 10 is
+reported next to it as the upper bound.
+
+### 1.2 How μ_en is obtained
+
+The probe tried two combinations. Only the second matches NIST:
+
+- **Chantler photoabsorption alone:** 4–5 % below NIST μ_en/ρ for water at 8–20 keV.
+- **Elam photoabsorption + Elam incoherent × Klein–Nishina mean energy-transfer
+  fraction:** matches NIST μ_en/ρ for water within **1.2 % from 8 to 80 keV**
+  (20 keV: 0.5503 vs 0.5503).
+
+Both tables already ship with xraydb (`material_mu(kind="photo"|"incoh")`, or
+per element via `mu_elam`). The Klein–Nishina fraction is pure numpy.
+
+    μ_en/ρ = Σ wᵢ [ μ_photo,i/ρ + μ_incoh,i/ρ · ⟨T_e⟩/E(E) ]        (Elam tables)
+    μ_tot/ρ from the same Elam tables, for the ratio only
+
+The existing Chantler μ, and therefore the transmission the tool already
+reports, stays exactly as it is. Changing it would shift numbers users have.
+The dose uses `(1 − T_chantler) × (μ_en/μ_tot)_Elam`. Taking the ratio from one
+table set keeps it self-consistent.
+
+### 1.3 Known limitations (to go in the docs and in the API `assumptions`)
+
+- **Fluorescence.** It is counted as absorbed. For samples with heavy elements
+  above their edge, thin samples let fluorescence escape, so the dose is a
+  modest overestimate. A possible phase 3 would subtract fluorescence
+  (xraydb has fluorescence yields).
+- **Mean vs peak dose.** For a top-hat (slit-defined) beam the result is the
+  mean dose. For a Gaussian beam, A = 1.133 · FWHMx · FWHMy gives the
+  **peak** dose.
+- **Container walls** are ignored, as in the paper. Their absorption is not
+  sample dose.
+- **Beam larger than sample** is not handled. A is the illuminated sample area.
+- Dose-rate effects, temperature and convection in liquids are not modelled.
+  The result is a physical dose, not a damage prediction.
+
+## 2. Two ways to get the mass per area and T
+
+### 2a. From theory: the pyIrena calculator (composition known)
+
+T = exp(−μ_tot · d) from the tables, ρ from the compound, and d from the
+thickness field. For a two-compound sample:
+- ρ_mix = vf·ρ₁ + (1−vf)·ρ₂
+- μ_mix = vf·μ₁ + (1−vf)·μ₂, both for μ_tot and μ_en (same rule as the
+  existing `transmission_sample`).
+
+Thin-sample check: as d → 0, D → (Φ/A)·E·(μ_en/ρ)·t, independent of thickness.
+
+### 2b. From measurement: Matilda, or "use measured T" in pyIrena
+
+Matilda always has T_meas, d, E, Φ (ph/s) and the beam size, so A is known.
+Composition and density are optional. **Measured thickness is not a problem;
+it is better than theory.** What the dose still needs is the mass in the beam
+(ρ·d·A) and the absorbed share of the attenuation (μ_en/μ_tot).
+
+The probe shows why the obvious shortcut (water-equivalent μ_en/ρ) is
+dangerous. At 21 keV, μ_en/ρ ranges from 0.34× water (polyethylene) to 140×
+water (PbS). The ratio μ_en/μ_tot ranges only from 0.40 to 0.97. So the tiers
+are built on measured T and ρ·d, with the composition only supplying the ratio:
+
+| User provides | Mass per area | Absorbed fraction | Reported as |
+|---|---|---|---|
+| chemistry (+ density or not) | −ln T_meas / (μ_tot/ρ) — packing-independent, right for powders | (1 − T_meas)·μ_en/μ_tot | **dose** |
+| density only (or μ + density) | ρ·d | (1 − T_meas) | **upper bound**; dose not reported |
+| nothing | — (volume d·A only) | (1 − T_meas) | **attenuated energy per volume, J/cm³**; no Gy |
+
+**Energy per volume (added 26-12-2026, Jan's suggestion).** Without density we
+still know the irradiated volume V = d·A. So we report
+
+    w = Φ · E · t · (1 − T) · [μ_en/μ_tot] / (d · A)      [J/cm³]
+
+Then D[kGy] = w[J/cm³] / ρ[g/cm³], and the user converts once they have ρ.
+Numerically, w in J/cm³ equals kGy at ρ = 1 g/cm³ (equivalently, J/L equals Gy
+at water density). So the number is the same as the old "assume water
+density" tier, but it is stated without any assumption. There is no invented
+density and no "assumed" flag.
+
+- Without chemistry, (1 − T) is attenuation, so w is the *attenuated* energy
+  per volume. That quantity is exact, built from measured inputs only
+  (Φ, E, t, T, d, A), and it is an upper bound on the *absorbed* energy per
+  volume. With chemistry it becomes the absorbed energy per volume.
+- For powders, V is the volume of the cell contents (grains plus voids). That
+  is well defined. It is just not per gram of solid.
+- w is reported in **every** tier, alongside Gy where ρ is known. It is the
+  natural quantity for Matilda metadata.
+
+- If T_meas > 0.98, (1 − T_meas) is noisy because it is dominated by the
+  transmission error. Warn. With chemistry known, fall back to 2a with the
+  measured d.
+- The upper bound overestimates by at most 1/0.40 = 2.5× for light polymers at
+  21 keV, and by about 1.1× for inorganics. It never underestimates. A water
+  default for μ_en/ρ could be wrong by 100×, which is why there is none.
+- Matilda has no xraydb today. The chemistry tier needs either xraydb in
+  Matilda (a dependency decision for the Matilda port) or a user-entered
+  μ_en/ρ. Decide at port time.
+- USAXS T is measured against the blank, so the cell windows mostly cancel.
+- Whether Matilda records a running total dose per sample across USAXS, SAXS
+  and WAXS is a Matilda decision.
+
+pyIrena gets the same entry point: an optional "Use measured transmission"
+box in the GUI, and `measured_transmission` in the API. Matilda can then copy
+the core module unchanged, and the measured path is tested here first.
+
+## 3. Implementation
+
+### 3.1 Core: `pyirena/core/radiation_dose.py` (new, numpy only)
+
+This is a separate small module, not part of `scattering_contrast.py`, so
+Matilda can vendor it without periodictable or xraydb.
+`scattering_contrast.py` supplies the tabulated μ values.
+
+- `klein_nishina_energy_transfer_fraction(E_keV)` — analytic or quadrature,
+  numpy only.
+- `beam_area_mm2(width_mm, height_mm)`.
+- `dose_from_attenuation(flux_ph_s, energy_keV, exposure_s, area_mm2,
+  transmission, mass_per_area_g_cm2, mu_en_over_mu_tot=None) -> DoseResult`.
+  This is the single formula; everything else builds its inputs.
+- `dose_from_measurement(..., transmission_measured, thickness_mm,
+  density=None, mu_tot_over_rho=None, mu_en_over_mu_tot=None) -> DoseResult`.
+  Implements the tier table in §2b, so Matilda calls exactly this.
+- `time_to_dose(dose_rate_Gy_s, dose_limit_Gy)`. This is the Eq. 11 analogue:
+  the number of frames is this time divided by the frame time.
+- `DoseResult` dataclass:
+  - `dose_rate_Gy_s`, `dose_Gy` (None when only the bound is available)
+  - `dose_rate_upper_Gy_s`, `dose_upper_Gy` (None when ρ is unknown)
+  - `energy_density_J_cm3` (absorbed when μ_en/μ_tot is known, otherwise
+    attenuated), `energy_density_is_absorbed: bool`, `energy_density_rate_J_cm3_s`
+  - `absorbed_fraction`, `attenuated_fraction`, `mass_per_area_g_cm2`,
+    `absorbed_power_W`, `flux_density_ph_s_mm2`
+  - `method` (`"theory"` | `"measured_chemistry"` | `"measured_density"` |
+    `"measured_volume_only"`), `assumptions: list[str]`, `warnings: list[str]`
+  - `to_dict()` / `from_dict()` with a default for every field.
+- Flux ≤ 0, area ≤ 0 or mass ≤ 0 returns "not computed" (None plus a reason),
+  never 0 Gy.
+
+### 3.2 Core: `pyirena/core/scattering_contrast.py`
+
+- `compute_mu_energy_absorption(comp, energy_keV) -> (mu_en_linear, mu_tot_elam_linear)`.
+  Uses Elam photo + incoh × KN, with weight fractions computed exactly as
+  `compute_anomalous` does (including isotopes → parent element).
+- `AnomalousResult` gains `mu_en`. `ContrastResult` gains `mu_en_1`, `mu_en_2`
+  and `mu_en_sample`. Defaults are 0.0, so existing `from_dict` and CSV readers
+  are unaffected.
+- `compute_anomalous_scan`: add a `mu_en` array (phase 3, for a dose-vs-energy plot).
+
+### 3.3 GUI: `pyirena/gui/contrast_panel.py`
+
+New "Radiation Dose" group under Calculation Parameters:
+- Flux on sample, ph/s (default **1e12**). A "Flux is per mm²" checkbox swaps
+  the beam fields for nothing and relabels the unit to ph/s/mm².
+- Beam W × H in mm (default **1 × 1**). Tooltip carries the Gaussian
+  1.133·FWHM² note.
+- Exposure time, s (default **1**).
+- "Use measured transmission" checkbox with a T field (§2b).
+
+With the defaults, the output reads as "dose per 10¹² ph/mm²", which is always
+meaningful.
+
+New results-table header "── Radiation dose ──" with these rows:
+- Absorbed fraction and attenuated fraction (1−T)
+- μ_en, cm⁻¹
+- Irradiated mass, mg
+- Dose rate, Gy/s
+- **Dose for exposure, Gy**
+- Eq. 10 upper bound, Gy
+- Energy per volume, J/cm³
+- Time to 1 kGy, s (or drop this row; see §5)
+
+Status line: append the dose. Follow the existing raised-button and role rules;
+no new buttons are expected.
+
+### 3.4 State, export
+
+- `state_manager.py` `contrast` block: add a `dose` sub-dict (flux,
+  flux_per_area, beam_w, beam_h, exposure, use_measured_T, T_measured).
+  `_merge_state` fills defaults; bump `STATE_SCHEMA_VERSION` only if a
+  migration is actually needed. Check this when implementing.
+- `io/contrast_io.py` `export_results_csv`: add the dose rows.
+
+### 3.5 MCP / API (agents must be able to check dose and advise users)
+
+New `calc_radiation_dose` in `pyirena/api/calculators.py`. Also add:
+- a schema in `api/calculator_schemas.py` (category "calculators", picked up
+  by the dispatcher automatically);
+- the export in `api/__init__.py`;
+- a sentence in the CALCULATORS blurb of `mcp/server.py`;
+- an update to any locked tool counts in tests.
+
+**Inputs**
+
+| Group | Parameters |
+|---|---|
+| Required | `energy_keV`, `flux_ph_s` (no default: an agent must not invent flux) |
+| Beam | `beam_width_mm` + `beam_height_mm`, or `beam_area_mm2`, or `flux_is_per_mm2=true` |
+| Exposure | `exposure_s` (default 1); optional `dose_limit_Gy` → `time_to_limit_s` |
+| Sample, theory | `formula`, `density`, `mode`, `isotopes`, `thickness_mm` (as `calc_compound`); optional `formula2`, `density2`, `vol_frac_comp1` for a solute in solvent; or a mixture via `mode="weight_fraction_compounds"` |
+| Sample, measured | `measured_transmission` + `thickness_mm`, with formula and/or density optional (§2b tiers) |
+
+**Output:** the `DoseResult` dict plus `units`, `method`, `assumptions` and
+`warnings`, and `transmission` with `transmission_source` (calculated or
+measured). Errors use the existing `_error(..., code=...)` style:
+`DOSE_MISSING_BEAM`, `DOSE_NO_MASS` and `ANOMALOUS_UNAVAILABLE`.
+
+The schema description tells the agent three things:
+- pyIrena reports physical dose, not damage.
+- Reference critical doses for proteins in solution at room temperature
+  are 0.3 kGy (RNase) to 7–10 kGy (BSA), from Möller et al. 2019 and the
+  sources it cites.
+- When only `dose_upper_Gy` comes back, ask the user for the sample
+  composition to tighten it.
+- When only `energy_density_J_cm3` comes back (no density), give it as is and
+  ask for the density. Dividing by ρ in g/cm³ gives kGy. The agent must not
+  assume water density on its own.
+
+Also add `"mu_en"` to `calc_compound`'s anomalous sub-dict.
+
+### 3.6 Docs, changelog
+
+- `docs/tools/scattering-contrast.md`: a new "Radiation dose" section covering
+  the formula, why (1 − T) is corrected (the table above), the tiers,
+  limitations and the Gaussian note.
+- MCP tool docs, if the calculators are listed there.
+- CHANGELOG.
+
+## 4. Tests
+
+- **Core.** A hand-calculated case: 1 mm water, 21 keV, 1e13 ph/s,
+  0.8 × 0.8 mm. Literal Eq. 10 gives 3.66 kGy/s; with Chantler photo/tot
+  it was 2.26 kGy/s, and with the Elam μ_en ratio expect about 2.3–2.4 kGy/s.
+  Freeze the number from the implementation after a hand check.
+- **Physics.** μ_en/ρ for water vs NIST (8, 10, 15, 20, 30, 40, 50, 80 keV)
+  within 2 %. The KN fraction is checked against a reference value (about
+  0.036 at 20 keV, 0.117 at 80 keV).
+- **Limits.** The thin-sample limit. Theory path ≡ measured path when
+  T_meas = T_theory. The upper bound is ≥ the dose. Flux 0 gives "not
+  computed".
+- **Tiers.** Each tier's `method` and `warnings`, plus the T_meas > 0.98 warning.
+- **Energy per volume.** energy_density / ρ = dose in kGy in every tier. In
+  the volume-only tier, `dose_Gy` and `dose_upper_Gy` are None.
+- **Persistence.** Old state and old CSV still load. `from_dict({})` works.
+- **API.** Missing beam → error code. The dispatcher lists `calc_radiation_dose`.
+- **External cross-check (optional).** One case against RADDOSE-3D SAXS mode
+  (Brooks-Bartlett et al., *J. Synchrotron Rad.* 2017); confirm that reference.
+
+## 5. Decisions
+
+Decided 26-12-2026:
+- Corrected dose is the headline; Eq. 10 is the upper bound.
+- GUI defaults: 1e12 ph/s, 1 × 1 mm, 1 s.
+- Expose it fully over MCP.
+- Matilda tiers as in §2b.
+- No density means energy per volume (J/cm³) is reported, not Gy at an
+  assumed density. Energy per volume is reported in every tier.
+
+Open, minor (default in brackets):
+- μ_en from Elam + KN, with transmission staying Chantler [yes].
+- The "Time to 1 kGy" row in the GUI, or a user-set dose limit [user-set
+  field, default 1 kGy].
+- A solute+solvent pair in the API, as well as the weight-fraction mixture
+  mode [both].
+
+## 6. Phases
+
+1. Core module + `mu_en` in `scattering_contrast.py` + tests (physics first).
+2. GUI group + results rows + state + CSV + docs.
+3. API/MCP `calc_radiation_dose` + schema + server blurb + tests.
+4. Later: dose-rate-per-flux-density vs energy curve in the energy-scan
+   window, and fluorescence-escape correction.
+5. Matilda port: vendor `core/radiation_dose.py`, call
+   `dose_from_measurement`, write the dose to metadata.
