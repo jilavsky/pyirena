@@ -361,10 +361,11 @@ No new dependency, no saved-file format change, no core/io/batch/api change.
 | Q7 | Name | **Series.** |
 | Q8 | Data Selector hand-off (P4) | **In the first release.** |
 
-Open, not blocking: Jan's Q5 reasoning (a stored peak set should not replace
-the setup the user is working with) may apply to a plain Open / Data Selector
-load in WAXS too, not only to the walker. Today a plain load still restores
-stored peaks. Revisit separately; it is not part of this feature.
+Follow-up, decided 25-12-2026 (Jan): the current setup wins everywhere. A
+plain Open / drag-and-drop / Data Selector load of a WAXS file with stored
+peaks asks ("Use stored peaks" / "Keep current setup", default Keep) when the
+panel already has peaks, and restores silently when it has none. The Q range
+follows the same choice and is otherwise kept across files.
 
 ## 8. Implementation notes (30-11-2026)
 

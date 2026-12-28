@@ -98,6 +98,7 @@ def _config_dict(model) -> dict:
         "montecarlo_max_iter": int(model.montecarlo_max_iter),
         # error handling
         "error_scale": float(model.error_scale),
+        "uncertainty_mode": str(model.uncertainty_mode),
         "fractional_error": bool(model.fractional_error),
         "fractional_error_value": float(model.fractional_error_value),
         # complex background
@@ -364,26 +365,38 @@ def set_error_handling(
     error_scale: Optional[float] = None,
     fractional_error: Optional[bool] = None,
     fractional_error_value: Optional[float] = None,
+    uncertainty_mode: Optional[str] = None,
 ) -> dict:
     """Configure how measurement uncertainties are used during the inversion.
 
-    Two mutually exclusive modes:
+    ``uncertainty_mode`` picks the σ (1.5.0):
 
-    - **Error scaling** (default): use the file/measured σ multiplied by
-      ``error_scale`` (1.0 = unchanged).  Increase it when the reported error
-      bars are too small and the fit chases noise.
-    - **Fractional error**: set ``fractional_error=True`` to ignore the file σ
-      entirely and use σ = |I| × ``fractional_error_value`` (e.g. 0.03 = 3%).
-      Useful when the file uncertainties are unreliable.
+    - ``"data"`` (default): the data's own σ × ``error_scale`` (1.0 =
+      unchanged). Data without σ get it estimated from the data.
+    - ``"estimate"``: ignore the data's σ; estimate it from the
+      point-to-point scatter of the fitted points, × ``error_scale``. Random
+      noise only — raise ``error_scale`` for systematic errors.
+    - ``"fraction"``: σ = |I| × ``fractional_error_value`` (e.g. 0.03 = 3 %);
+      ``error_scale`` is not used.
+
+    ``fractional_error=True`` is the older way to ask for ``"fraction"``
+    (False returns from "fraction" to "data"); ``uncertainty_mode`` wins when
+    both are given.
     """
     s, err = _require_sizes(session_id)
     if err:
         return err
     m = s.model
+    if uncertainty_mode is not None and uncertainty_mode not in m.UNCERTAINTY_MODES:
+        return make_error(
+            f"uncertainty_mode must be one of {list(m.UNCERTAINTY_MODES)}, "
+            f"got {uncertainty_mode!r}.", code="BAD_VALUE")
     if error_scale is not None:
         m.error_scale = float(error_scale)
     if fractional_error is not None:
         m.fractional_error = bool(fractional_error)
+    if uncertainty_mode is not None:
+        m.uncertainty_mode = uncertainty_mode
     if fractional_error_value is not None:
         m.fractional_error_value = float(fractional_error_value)
     return {"ok": True, "config": _config_dict(m)}
@@ -495,9 +508,7 @@ def get_background_preview_image(
     s, err = _require_sizes(session_id)
     if err:
         return err
-    import matplotlib  # noqa: PLC0415
-    matplotlib.use("Agg", force=True)
-    import matplotlib.pyplot as plt  # noqa: PLC0415
+    from pyirena.api.control._images import new_figure  # noqa: PLC0415
 
     m = s.model
     q, I = s.q, s.intensity
@@ -505,7 +516,7 @@ def get_background_preview_image(
     qv, Iv = q[valid], I[valid]
     bg = m.compute_complex_background(qv)
 
-    fig, ax = plt.subplots(1, 1, figsize=(width / dpi, height / dpi))
+    fig, ax = new_figure(1, 1, figsize=(width / dpi, height / dpi))
     if s.error is not None:
         ax.errorbar(qv, Iv, yerr=s.error[valid], fmt="o", markersize=3, capsize=2,
                     alpha=0.6, color="steelblue", label="Data", linewidth=0.5)
@@ -604,6 +615,7 @@ def run_sizes_fit(session_id: str, random_seed: Optional[int] = None,
 
     result["random_seed"] = random_seed
     s.last_fit_result = result
+    s.last_fit_data = run.data
     s.last_uncertainty = None
 
     mc_block = None
@@ -629,6 +641,7 @@ def run_sizes_fit(session_id: str, random_seed: Optional[int] = None,
         "chi_squared": float(result.get("chi_squared", float("nan"))),
         "volume_fraction": float(result.get("volume_fraction", float("nan"))),
         "rg": float(result.get("rg", float("nan"))),
+        "r_rms_volume": float(result.get("r_rms_volume", float("nan"))),
         "peak_r": peak_r,
         "n_iterations": int(result.get("n_iterations", 0)),
         "n_data": int(result.get("n_data", len(q_fit))),
@@ -680,6 +693,7 @@ def get_sizes_results(session_id: str) -> dict:
         "chi_squared": float(res.get("chi_squared", float("nan"))),
         "volume_fraction": float(res.get("volume_fraction", float("nan"))),
         "rg": float(res.get("rg", float("nan"))),
+        "r_rms_volume": float(res.get("r_rms_volume", float("nan"))),
         "peak_r": peak_r,
         "n_iterations": int(res.get("n_iterations", 0)),
         "n_data": int(res.get("n_data", 0)),
@@ -698,9 +712,7 @@ def get_sizes_fit_image(
     if s.last_fit_result is None:
         return no_fit(session_id)
 
-    import matplotlib  # noqa: PLC0415
-    matplotlib.use("Agg", force=True)
-    import matplotlib.pyplot as plt  # noqa: PLC0415
+    from pyirena.api.control._images import new_figure  # noqa: PLC0415
 
     m = s.model
     res = s.last_fit_result
@@ -712,7 +724,7 @@ def get_sizes_fit_image(
     r_grid = np.asarray(res["r_grid"], dtype=float)
     dist = np.asarray(res["distribution"], dtype=float)
 
-    fig, (ax1, ax2) = plt.subplots(
+    fig, (ax1, ax2) = new_figure(
         2, 1, figsize=(width / dpi, height / dpi),
         gridspec_kw={"height_ratios": [3, 2]},
     )
@@ -848,6 +860,7 @@ def save_sizes_fit(session_id: str, output_path: Optional[str] = None) -> dict:
         "chi_squared": float(res.get("chi_squared", float("nan"))),
         "volume_fraction": float(res.get("volume_fraction", float("nan"))),
         "rg": float(res.get("rg", float("nan"))),
+        "r_rms_volume": float(res.get("r_rms_volume", float("nan"))),
         "peak_r": peak_r,
         "n_iterations": int(res.get("n_iterations", 0)),
         # Slit-smearing provenance (parity with batch/GUI): recovered
@@ -867,6 +880,7 @@ def save_sizes_fit(session_id: str, output_path: Optional[str] = None) -> dict:
         "error_scale": m.error_scale,
         "fractional_error": m.fractional_error,
         "fractional_error_value": m.fractional_error_value,
+        **m.uncertainty_record(res),
         "power_law_B": m.power_law_B,
         "power_law_P": m.power_law_P,
         "maxent_sky_background": m.maxent_sky_background,

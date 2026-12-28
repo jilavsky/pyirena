@@ -63,6 +63,10 @@ from pyirena.io.h5open import open_h5
 
 _GROUP = 'entry/sizes_results'
 
+#: Value of the ``rg_definition`` attribute written since 1.5.0: ``rg`` is the
+#: Guinier radius of gyration (``form_factors.ensemble_rg``).
+RG_DEFINITION = 'guinier'
+
 #: Monte-Carlo σ of the scalar results, stored as scalar datasets, with units.
 MC_SCALAR_KEYS = (('rg_std', 'angstrom'), ('volume_fraction_std', ''),
                   ('peak_r_std', 'angstrom'))
@@ -108,7 +112,8 @@ def save_sizes_results(
                            ``shape``, ``contrast``, ``aspect_ratio``,
                            ``r_min``, ``r_max``, ``n_bins``, ``log_spacing``,
                            ``background``, ``power_law_B``, ``power_law_P``,
-                           ``method``, ``error_scale``,
+                           ``method``, ``error_scale``, ``uncertainty_mode``,
+                           ``uncertainty_source``, ``uncertainty_note``,
                            ``maxent_sky_background``, ``maxent_stability``,
                            ``maxent_max_iter``, ``regularization_evalue``,
                            ``regularization_min_ratio``,
@@ -146,13 +151,18 @@ def save_sizes_results(
             grp.attrs['timestamp'] = timestamp
 
             # Key fit results stored as scalar datasets (browseable/collectable in HDF5 viewer)
-            _dataset_keys = ('chi_squared', 'volume_fraction', 'rg', 'n_iterations', 'q_power')
+            _dataset_keys = ('chi_squared', 'volume_fraction', 'rg', 'r_rms_volume',
+                             'n_iterations', 'q_power')
             for k in _dataset_keys:
                 if k in params and params[k] is not None:
                     try:
                         grp.create_dataset(k, data=float(params[k]))
                     except (TypeError, ValueError):
                         grp.attrs[k] = params[k]
+            # What 'rg' means (1.5.0): the Guinier radius of gyration. Files
+            # without this attribute hold the volume-weighted RMS radius
+            # there; load_sizes_results converts them (year-end review 52).
+            grp.attrs['rg_definition'] = RG_DEFINITION
 
             # Monte-Carlo uncertainties of the scalar results (absent in older files)
             mc = mc_uncertainty or {}
@@ -174,6 +184,9 @@ def save_sizes_results(
                 'r_min', 'r_max', 'n_bins', 'log_spacing',
                 'background', 'power_law_B', 'power_law_P',
                 'method', 'error_scale', 'fractional_error', 'fractional_error_value',
+                # Which σ the fit used (1.5.0): mode 'data'|'estimate'|'fraction';
+                # source 'data'|'estimated'|'fraction'; note says how.
+                'uncertainty_mode', 'uncertainty_source', 'uncertainty_note',
                 'maxent_sky_background', 'maxent_stability', 'maxent_max_iter',
                 'regularization_evalue', 'regularization_min_ratio',
                 'tnnls_approach_param', 'tnnls_max_iter',
@@ -204,6 +217,10 @@ def save_sizes_results(
 
             if intensity_error is not None:
                 grp.create_dataset('intensity_error', data=intensity_error.astype('f8'), compression='gzip')
+                # Where the σ came from, on the dataset itself (1.5.0).
+                for k in ('uncertainty_source', 'uncertainty_note'):
+                    if params.get(k):
+                        grp['intensity_error'].attrs[k] = params[k]
 
             if distribution_std is not None:
                 grp.create_dataset('distribution_std', data=distribution_std.astype('f8'), compression='gzip')
@@ -278,8 +295,10 @@ def load_sizes_results(filepath: Path) -> dict:
             ``cumul_vol_dist``, ``cumul_num_dist``,
             ``intensity_error`` (may be None),
             and all scalar metadata stored as group attributes
-            (fit results: ``chi_squared``, ``volume_fraction``, ``rg``,
-             ``n_iterations``, ``q_power``; model setup: ``shape``,
+            (fit results: ``chi_squared``, ``volume_fraction``, ``rg``
+             (Guinier radius of gyration; converted on load for files
+             before 1.5.0), ``r_rms_volume`` (volume-weighted RMS radius,
+             Igor Irena's "Rg"), ``n_iterations``, ``q_power``; model setup: ``shape``,
              ``contrast``, ``aspect_ratio``, ``r_min``, ``r_max``,
              ``n_bins``, ``log_spacing``, ``background``, ``power_law_B``,
              ``power_law_P``, ``method``, ``error_scale``,
@@ -357,6 +376,7 @@ def load_sizes_results(filepath: Path) -> dict:
             'r_min', 'r_max', 'n_bins', 'log_spacing',
             'background', 'power_law_B', 'power_law_P',
             'method', 'error_scale', 'fractional_error', 'fractional_error_value',
+            'uncertainty_mode', 'uncertainty_source', 'uncertainty_note',
             # Method-specific parameters
             'maxent_sky_background', 'maxent_stability', 'maxent_max_iter',
             'regularization_evalue', 'regularization_min_ratio',
@@ -393,7 +413,91 @@ def load_sizes_results(filepath: Path) -> dict:
         v = grp.attrs.get('mc_sigma_source')
         result['mc_sigma_source'] = (v.decode() if isinstance(v, bytes) else v)
 
+        if 'r_rms_volume' in grp:
+            result['r_rms_volume'] = float(grp['r_rms_volume'][()])
+        else:
+            result['r_rms_volume'] = None
+        rg_def = grp.attrs.get('rg_definition')
+        if isinstance(rg_def, bytes):
+            rg_def = rg_def.decode()
+        if rg_def is None and result.get('rg') is not None:
+            _convert_legacy_rg(result)
+
     return result
+
+
+def is_legacy_rg_group(grp) -> bool:
+    """True for a ``sizes_results`` group written before 1.5.0 (old ``rg``)."""
+    return 'rg_definition' not in grp.attrs and ('rg' in grp or 'rg' in grp.attrs)
+
+
+def read_sizes_scalar(grp, key: str):
+    """One scalar of a ``sizes_results`` group, with today's meaning of Rg.
+
+    For the keys ``rg``, ``r_rms_volume`` and ``rg_std`` of a group written
+    before 1.5.0 it applies the same conversion as :func:`load_sizes_results`
+    (see :func:`_convert_legacy_rg`); every other key, and every key of a new
+    group, is read as stored (dataset first, then attribute). Readers that
+    pick single values (HDF5 viewer Collect Values, ``api.aggregate``) use
+    this so they agree with the full loader.
+
+    Returns:
+        float, or None when absent or not convertible.
+    """
+    def raw(k):
+        try:
+            if k in grp and isinstance(grp[k], h5py.Dataset):
+                return float(grp[k][()])
+            v = grp.attrs.get(k)
+            return float(v) if v is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    if key not in ('rg', 'r_rms_volume', 'rg_std') or not is_legacy_rg_group(grp):
+        return raw(key)
+    result = {
+        'rg': raw('rg'),
+        'r_rms_volume': raw('r_rms_volume'),
+        'shape': grp.attrs.get('shape'),
+        'aspect_ratio': grp.attrs.get('aspect_ratio'),
+        'r_grid': grp['r_grid'][()] if 'r_grid' in grp else None,
+        'distribution': grp['distribution'][()] if 'distribution' in grp else None,
+    }
+    _convert_legacy_rg(result)
+    return result.get(key)
+
+
+def _convert_legacy_rg(result: dict) -> None:
+    """Give a file written before 1.5.0 the current meaning of ``rg``.
+
+    Those files stored the volume-weighted RMS radius as ``rg``. It moves to
+    ``r_rms_volume``, and ``rg`` is recomputed from the stored distribution
+    as the Guinier radius of gyration, so tables mixing old and new files
+    compare like with like. When the shape cannot be rebuilt, ``rg`` is None.
+    The Monte-Carlo ``rg_std`` of such a file belonged to the old quantity
+    and is dropped.
+    """
+    from pyirena.core.form_factors import ensemble_rg
+
+    if result.get('r_rms_volume') is None:
+        result['r_rms_volume'] = result['rg']
+    result['rg_std'] = None
+    shape = result.get('shape')
+    if isinstance(shape, bytes):
+        shape = shape.decode()
+    shape = shape or 'sphere'
+    r, P = result.get('r_grid'), result.get('distribution')
+    new_rg = None
+    if r is not None and P is not None and shape in ('sphere', 'spheroid'):
+        params = {}
+        if shape == 'spheroid':
+            ar = result.get('aspect_ratio')
+            params['aspect_ratio'] = float(ar) if ar is not None else 1.0
+        try:
+            new_rg = ensemble_rg(shape, r, P, **params)
+        except Exception:
+            new_rg = None
+    result['rg'] = new_rg
 
 
 def print_sizes_results(results: dict) -> None:
@@ -415,7 +519,8 @@ def print_sizes_results(results: dict) -> None:
     print(f"  Contrast (Δρ)²:  {num('contrast', '.4g')} ×10²⁰ cm⁻⁴")
     print(f"  Chi-squared:     {num('chi_squared', '.4f')}")
     print(f"  Volume fraction: {num('volume_fraction', '.4g')}")
-    print(f"  Rg:              {num('rg', '.2f')} Å")
+    print(f"  Rg (Guinier):    {num('rg', '.2f')} Å")
+    print(f"  RMS radius (vol):{num('r_rms_volume', '.2f')} Å")
     if results.get('rg_std') is not None:
         print(f"  MC σ:            Rg ± {results['rg_std']:.2g} Å, "
               f"Vf ± {results.get('volume_fraction_std') or 0:.2g}, "
@@ -426,3 +531,40 @@ def print_sizes_results(results: dict) -> None:
         print(f"  R range:         {r.min():.1f} – {r.max():.1f} Å")
     print(f"  Timestamp:       {results.get('timestamp', 'N/A')}")
     print("=" * 60)
+
+
+# ---------------------------------------------------------------------------
+# Data Selector results table (io/results_table.py calls this)
+# ---------------------------------------------------------------------------
+
+#: (column header, key in the loaded dict), in table order.
+_TABLE_COLUMNS = (
+    ('SD_method', 'method'), ('SD_shape', 'shape'), ('SD_chi2', 'chi_squared'),
+    ('SD_volume_fraction', 'volume_fraction'), ('SD_volume_fraction_std', 'volume_fraction_std'),
+    ('SD_rg', 'rg'), ('SD_rg_std', 'rg_std'), ('SD_peak_r_std', 'peak_r_std'),
+    ('SD_n_iterations', 'n_iterations'), ('SD_q_power', 'q_power'),
+    ('SD_contrast', 'contrast'), ('SD_aspect_ratio', 'aspect_ratio'),
+    ('SD_background', 'background'), ('SD_error_scale', 'error_scale'),
+    ('SD_power_law_B', 'power_law_B'), ('SD_power_law_P', 'power_law_P'),
+    ('SD_r_min', 'r_min'), ('SD_r_max', 'r_max'), ('SD_n_bins', 'n_bins'),
+    ('SD_log_spacing', 'log_spacing'),
+    ('SD_cursor_q_min', 'cursor_q_min'), ('SD_cursor_q_max', 'cursor_q_max'),
+    # Added in 1.5.0, after the existing columns so their positions are kept.
+    ('SD_r_rms_volume', 'r_rms_volume'),
+)
+
+
+def results_table(results: list) -> tuple:
+    """Size Distribution columns of the Data Selector's results table.
+
+    Args:
+        results: :func:`load_sizes_results` dicts, one per file (None for a
+            file without a Sizes result).
+
+    Returns:
+        ``(headers, rows)``; one row per entry of *results*, empty cells None.
+    """
+    headers = [h for h, _ in _TABLE_COLUMNS]
+    rows = [[None] * len(headers) if r is None else [r.get(k) for _, k in _TABLE_COLUMNS]
+            for r in results]
+    return headers, rows

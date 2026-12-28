@@ -248,6 +248,7 @@ def _build_report(file_path: str,
         chi2        = _sv('chi_squared')
         vf          = _sv('volume_fraction')
         rg          = _sv('rg')
+        r_rms_vol   = _sv('r_rms_volume')
         n_iter      = _sv('n_iterations', 'N/A')
         method      = _sv('method', 'unknown')
         shape       = _sv('shape', 'unknown')
@@ -297,7 +298,8 @@ def _build_report(file_path: str,
             f"| Particle shape | {shape} |",
             f"| Chi-squared (χ²) | {_fmt(chi2)} |",
             f"| Volume fraction | {_fmt(vf, '.4e')} |",
-            f"| Rg | {_fmt(rg)} Å |",
+            f"| Rg (Guinier) | {_fmt(rg)} Å |",
+            f"| RMS radius, volume-weighted (Igor \"Rg\") | {_fmt(r_rms_vol)} Å |",
             f"| Peak r | {_fmt(peak_r)} Å |",
             f"| Iterations | {n_iter} |",
         ]
@@ -335,6 +337,19 @@ def _build_report(file_path: str,
             f"| Background | {_fmt(background, '.4e')} cm⁻¹ |",
             f"| Error scale | {_fmt(error_scale)} |",
         ]
+        # Which σ the fit used (saved since 1.5.0; absent in older files).
+        unc_src = sizes_results.get('uncertainty_source')
+        if isinstance(unc_src, bytes):
+            unc_src = unc_src.decode('utf-8', errors='replace')
+        if unc_src:
+            label = {'data': 'from the data', 'estimated': 'estimated from the data',
+                     'fraction': 'fraction of I'}.get(str(unc_src), str(unc_src))
+            L.append(f"| Uncertainties | {label} |")
+            note = sizes_results.get('uncertainty_note')
+            if isinstance(note, bytes):
+                note = note.decode('utf-8', errors='replace')
+            if note:
+                L.append(f"| Uncertainty note | {str(note).replace('|', '/')} |")
         try:
             if power_law_B is not None and not np.isnan(float(power_law_B)) and float(power_law_B) != 0.0:
                 L.append(f"| Power law B | {_fmt(power_law_B, '.4e')} |")

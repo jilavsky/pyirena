@@ -459,6 +459,7 @@ def run_simple_fit(session_id: str, no_limits: bool = False,
     # Fitted values become the new starting point, as in the GUI.
     s.model.params.update(result.get("params", {}))
     s.last_fit_result = result
+    s.last_fit_data = run.data
     s.last_uncertainty = None
 
     mc_block = None
@@ -549,9 +550,7 @@ def get_simple_fit_image(
     if s.last_fit_result is None:
         return no_fit(session_id)
 
-    import matplotlib  # noqa: PLC0415
-    matplotlib.use("Agg", force=True)
-    import matplotlib.pyplot as plt  # noqa: PLC0415
+    from pyirena.api.control._images import new_figure  # noqa: PLC0415
 
     res = s.last_fit_result
     q = np.asarray(res["q"], dtype=float)
@@ -562,7 +561,7 @@ def get_simple_fit_image(
     I_obs = s.intensity[mask]
     err_obs = s.error[mask] if s.error is not None else None
 
-    fig, (ax1, ax2) = plt.subplots(
+    fig, (ax1, ax2) = new_figure(
         2, 1, figsize=(width / dpi, height / dpi), sharex=True,
         gridspec_kw={"height_ratios": [3, 1]},
     )
@@ -630,11 +629,9 @@ def get_simple_linearization_image(
             code="NO_LINEARIZATION",
         )
 
-    import matplotlib  # noqa: PLC0415
-    matplotlib.use("Agg", force=True)
-    import matplotlib.pyplot as plt  # noqa: PLC0415
+    from pyirena.api.control._images import new_figure  # noqa: PLC0415
 
-    fig, ax = plt.subplots(figsize=(width / dpi, height / dpi))
+    fig, ax = new_figure(figsize=(width / dpi, height / dpi))
     ax.plot(lin["X"], lin["Y"], "o", markersize=4, alpha=0.7, color="steelblue",
             label="Linearized data")
     ax.plot(lin["X_fit"], lin["Y_fit"], "-", linewidth=2, color="red",

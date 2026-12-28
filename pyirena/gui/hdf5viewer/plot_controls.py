@@ -1043,7 +1043,7 @@ class PlotControlsPanel(QWidget):
             self._collect_index.setEnabled(True)
 
         elif type_text == "Size Distribution":
-            items = ["chi_squared", "volume_fraction", "rg", "specific_surface"]
+            items = ["chi_squared", "volume_fraction", "rg", "r_rms_volume", "specific_surface"]
             self._collect_item.addItems(items)
             self._collect_index.setEnabled(False)
 

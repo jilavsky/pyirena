@@ -50,6 +50,7 @@ DATASETS = [
     (S.unified_one_level,               "unified"),
     (S.unified_two_level,               "unified"),
     (S.unified_one_level_slitsmeared,   "unified"),
+    (S.unified_slitsmeared_lowq,        "unified"),
 
     (S.modeling_sizedist_plus_unified,  "modeling"),
     (S.modeling_sizedist_plus_peak,     "modeling"),
@@ -57,6 +58,7 @@ DATASETS = [
     (S.modeling_mass_fractal,           "modeling"),
     (S.modeling_surface_fractal,        "modeling"),
     (S.modeling_guinier_porod,          "modeling"),
+    (S.modeling_coreshellshell_number,  "modeling"),
 
     (S.simple_guinier,                  "simple_fits"),
     (S.simple_guinier_rod,              "simple_fits"),
@@ -66,6 +68,7 @@ DATASETS = [
     (S.simple_sphere,                   "simple_fits"),
     (S.simple_debye_chain,              "simple_fits"),
     (S.simple_debye_bueche,             "simple_fits"),
+    (S.simple_hybrid_hermans,           "simple_fits"),
 
     (S.waxs_three_gauss,                "waxs"),
     (S.waxs_pseudovoigt,                "waxs"),
@@ -329,10 +332,14 @@ recovered parameters.
 * `Q` in Å⁻¹, `I` in cm⁻¹ (absolute), radii and `Rg` in Å.
 * `contrast` is (Δρ)² in units of 10²⁰ cm⁻⁴, matching Irena and pyIrena.
 * Size distributions are quoted as **volume** distributions `P_V(r)`, normalised
-  so that `∫P_V(r)dr` is the stated volume fraction.
-* A log-normal `P_V(r)` is written with its **median** `R_median` and log-space
-  standard deviation `sigma_log`; this is exactly Irena's `LogNormal` with
-  `min_size = 0`, `mean_size = R_median`, `sdeviation = sigma_log`.
+  so that `∫P_V(r)dr` is the stated volume fraction (the core-shell-shell
+  Modeling dataset is the one **number** distribution; its header says so).
+* A log-normal is written with its **median** `R_median` and log-space
+  standard deviation `sigma_log`; this is Irena's `LogNormal` with
+  `min_size = 0`, `mean_size = R_median`, `sdeviation = sigma_log`.  Irena's
+  Modeling II does not accept a min size below ~2 Å (it stores 1), so its
+  fitted `mean_size` is the median of r − min_size: compare `min_size +
+  mean_size` with `R_median` (see `irena_notes.md`).
 
 ## Noise
 

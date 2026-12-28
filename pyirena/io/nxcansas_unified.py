@@ -24,7 +24,8 @@ def create_nxcansas_file(filepath: Path, q: np.ndarray, intensity: np.ndarray,
                          error: Optional[np.ndarray] = None,
                          sample_name: str = "data",
                          dq: Optional[np.ndarray] = None,
-                         metadata: Optional[Dict] = None) -> None:
+                         metadata: Optional[Dict] = None,
+                         error_attrs: Optional[Dict] = None) -> None:
     """
     Create a new NXcanSAS HDF5 file with experimental data.
 
@@ -50,6 +51,9 @@ def create_nxcansas_file(filepath: Path, q: np.ndarray, intensity: np.ndarray,
             Numeric values become float64 datasets; strings become UTF-8
             text datasets. Unknown top-level keys go into ``entry/notes/``
             as text datasets so nothing is lost in translation.
+        error_attrs: Optional extra attributes for the ``Idev`` dataset — how
+            the uncertainties were obtained when the source had none
+            (:meth:`pyirena.core.uncertainty_estimate.UncertaintyEstimate.attrs`).
     """
     timestamp = datetime.now().isoformat()
     metadata = metadata or {}
@@ -171,6 +175,8 @@ def create_nxcansas_file(filepath: Path, q: np.ndarray, intensity: np.ndarray,
             ds_err = sasdata.create_dataset('Idev', data=error)
             ds_err.attrs['units'] = '1/cm'
             ds_err.attrs['long_name'] = 'Uncertainties'
+            for key, value in (error_attrs or {}).items():
+                ds_err.attrs[key] = value
 
         # Store Q resolution if provided
         if dq is not None:
@@ -639,3 +645,40 @@ if __name__ == "__main__":
         import traceback
         traceback.print_exc()
         sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
+# Data Selector results table (io/results_table.py calls this)
+# ---------------------------------------------------------------------------
+
+_TABLE_LEVEL_PARAMS = ('G', 'G_err', 'Rg', 'Rg_err', 'B', 'B_err', 'P', 'P_err',
+                       'RgCutoff', 'ETA', 'ETA_err', 'PACK', 'PACK_err', 'correlated',
+                       'Sv', 'Invariant')
+
+
+def results_table(results: list) -> tuple:
+    """Unified Fit columns of the Data Selector's results table.
+
+    Args:
+        results: :func:`load_unified_fit_results` dicts, one per file (None
+            for a file without a Unified result).
+
+    Returns:
+        ``(headers, rows)``; one row per entry of *results*, empty cells None.
+    """
+    n_levels = max([len((r or {}).get('levels', [])) for r in results] + [0])
+    headers = ['UF_chi2', 'UF_background', 'UF_background_err', 'UF_num_levels']
+    headers += [f'L{lvl}_{p}' for lvl in range(1, n_levels + 1) for p in _TABLE_LEVEL_PARAMS]
+    rows = []
+    for r in results:
+        if r is None:
+            rows.append([None] * len(headers))
+            continue
+        row = [r.get('chi_squared'), r.get('background'), r.get('background_err'),
+               r.get('num_levels')]
+        levels = r.get('levels', [])
+        for i in range(n_levels):
+            lv = levels[i] if i < len(levels) else {}
+            row += [lv.get(p) for p in _TABLE_LEVEL_PARAMS]
+        rows.append(row)
+    return headers, rows

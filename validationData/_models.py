@@ -284,6 +284,81 @@ def debye_bueche(q, prefactor, eta, corr_length):
             / (1.0 + q ** 2 * float(corr_length) ** 2) ** 2)
 
 
+def hermans(q, B1, ta, sigma_a, tL, sigma_L):
+    """Hermans function (HF), Camara et al., Polymer 237 (2021) 124281, eq. (1).
+
+        I(Q) = (B1 / Q^4) Re{ (1 - H_L)(1 - H_a) / (1 - H_L H_a) }
+        H_x(Q) = exp(i t_x Q - sigma_x^2 Q^2 / 2)
+
+    Written in Q, as in the paper (Irena writes it in s = Q/2pi).
+    """
+    q = np.asarray(q, dtype=float)
+    Ha = np.exp(1j * ta * q - sigma_a ** 2 * q ** 2 / 2.0)
+    HL = np.exp(1j * tL * q - sigma_L ** 2 * q ** 2 / 2.0)
+    return B1 / q ** 4 * np.real((1.0 - HL) * (1.0 - Ha) / (1.0 - HL * Ha))
+
+
+def hybrid_hermans(q, B1, ta, sigma_a, tL, sigma_L, G2, Rg2, G3, Rg3, B3, P3):
+    """Hybrid Hermans/Unified function (HHF), Camara et al. (2021), eq. (3).
+
+        I(Q) = G3 exp(-Q^2 Rg3^2/3) + B3 (Q3*)^-P3 exp(-Q^2 Rg2^2/3)
+             + G2 exp(-Q^2 Rg2^2/3) + I_HF(Q2*)
+        Q2* = Q / erf(1.06 Q Rg2 / sqrt 6)^3
+        Q3* = Q / erf(K Q Rg3 / sqrt 6)^3, K = 1.06 for P3 <= 3, 1 for P3 > 3
+
+    Eq. (3) prints K = 1.06 for Q3*; the K rule of eq. (2) and (9) is used
+    here, which is the same for P3 <= 3.
+    """
+    q = np.asarray(q, dtype=float)
+    K3 = 1.0 if P3 > 3.0 else 1.06
+    q2s = q / _erf(1.06 * q * Rg2 / np.sqrt(6.0)) ** 3
+    q3s = q / _erf(K3 * q * Rg3 / np.sqrt(6.0)) ** 3
+    cut2 = np.exp(-q ** 2 * Rg2 ** 2 / 3.0)
+    return (G3 * np.exp(-q ** 2 * Rg3 ** 2 / 3.0) + B3 * q3s ** (-P3) * cut2
+            + G2 * cut2 + hermans(q2s, B1, ta, sigma_a, tL, sigma_L))
+
+
+def _sphere_amp(x):
+    """Normalised sphere amplitude 3(sin x - x cos x)/x^3 (1 at x = 0)."""
+    x = np.asarray(x, dtype=float)
+    return np.where(x < 1e-3, 1.0 - x ** 2 / 10.0 + x ** 4 / 280.0,
+                    3.0 * (np.sin(x) - x * np.cos(x)) / np.where(x == 0, 1.0, x) ** 3)
+
+
+def core_shell_shell_amplitude(q, r_core, t_shell1, t_shell2, sld_core, sld_shell1,
+                               sld_shell2, sld_solvent):
+    """Concentric core-shell-shell sphere amplitude [1e-6 A^-2 * A^3].
+
+        F(Q) = SUM_k (rho_k - rho_(k+1)) V(R_k) f(Q R_k),  f(x) = 3(sin x - x cos x)/x^3
+        R_1 = r_core, R_2 = R_1 + t_shell1, R_3 = R_2 + t_shell2
+
+    SLDs in 1e-6 A^-2 (rho_4 = solvent).  Returns shape (len(q), len(r_core)).
+    """
+    q = np.asarray(q, dtype=float)[:, None]
+    r1 = np.asarray(r_core, dtype=float)[None, :]
+    radii = (r1, r1 + t_shell1, r1 + t_shell1 + t_shell2)
+    steps = (sld_core - sld_shell1, sld_shell1 - sld_shell2, sld_shell2 - sld_solvent)
+    return sum(d * sphere_volume(R) * _sphere_amp(q * R) for d, R in zip(steps, radii))
+
+
+def core_shell_shell_number_intensity(q, r_core, p_number, phi, t_shell1, t_shell2,
+                                      sld_core, sld_shell1, sld_shell2, sld_solvent):
+    """I(Q) of core-shell-shell spheres with a NUMBER distribution of core radius.
+
+        n(r)  = phi p_N(r) / INT p_N V_total dr        (V_total: core + both shells)
+        I(Q)  = INT n(r) F(Q, r)^2 dr * 1e-4           [1/cm, F as above]
+
+    phi is the volume fraction of whole particles.  The 1e-4 converts
+    (1e-6 A^-2 * A^3)^2 / A^3 to 1/cm (1e-28 cm^2 / 1e-24 cm^3).
+    """
+    r = np.asarray(r_core, dtype=float)
+    pN = np.asarray(p_number, dtype=float)
+    F = core_shell_shell_amplitude(q, r, t_shell1, t_shell2, sld_core, sld_shell1,
+                                   sld_shell2, sld_solvent)
+    v_total = sphere_volume(r + t_shell1 + t_shell2)
+    return phi * np.trapezoid(F ** 2 * pN[None, :], r, axis=1) / np.trapezoid(pN * v_total, r) * 1e-4
+
+
 def guinier_porod(q, G, Rg1, s1, P):
     """Single-level Guinier-Porod model, Hammouda, J. Appl. Cryst. 43 (2010) 716.
 

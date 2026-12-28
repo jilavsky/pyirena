@@ -22,11 +22,11 @@ Starting values for every fit were offset from the truth (typically 0.6x) so
 that the tables demonstrate convergence rather than assume it.
 
 
-Generated 2026-12-25 by `validationData/run_validation_report.py` with pyIrena 1.4.0, commit `0e56457`; Python 3.13.13, NumPy 2.5.3, SciPy 1.18.0, h5py 3.16.0, Darwin arm64.
+Generated 2026-12-26 by `validationData/run_validation_report.py` with pyIrena 1.4.0, commit `6530919+modified`; Python 3.13.13, NumPy 2.5.3, SciPy 1.18.0, h5py 3.16.0, Darwin arm64.
 
-**Summary: 195 of 195 scored comparisons within tolerance** (225 rows in total).
+**Summary: 224 of 224 scored comparisons within tolerance** (257 rows in total).
 
-Over the 98 quantities both packages report, the median deviation from the known truth is **0.19 % for pyIrena and 0.31 % for Irena**, and the median difference **between the two packages is 0.04 %**.
+Over the 109 quantities both packages report, the median deviation from the known truth is **0.19 % for pyIrena and 0.32 % for Irena**, and the median difference **between the two packages is 0.06 %**.
 
 ## Size Distribution
 
@@ -39,7 +39,7 @@ Over the 98 quantities both packages report, the median deviation from the known
 | volume fraction | - | 0.01 | 0.00995975 | -0.402 | 6 | yes | 0.00996809 | -0.319 |
 | R at distribution peak | A | 93.9413 | 95.9494 | +2.138 | 10 | yes | 95.95 | +2.138 |
 | volume-weighted mean R | A | 103.174 | 103.201 | +0.026 | 6 | yes | 103.19 | +0.015 |
-| RMS radius (pyIrena 'Rg') | A | 106.449 | 106.544 | +0.089 | 6 | yes | 106.52 | +0.066 |
+| volume-weighted RMS radius (Irena 'Rg') | A | 106.449 | 106.544 | +0.089 | 6 | yes | 106.52 | +0.066 |
 | reduced chi^2 | - | 1 | 0.999466 | -0.053 |  | - | 1.0001 | +0.010 |
 | model vs exact curve: median abs. deviation | % | 0 | 0.14132 |  | 3 | yes |  |  |
 | model vs exact curve: max abs. deviation | % | 0 | 1.18765 |  | 15 | yes |  |  |
@@ -77,7 +77,7 @@ Over the 98 quantities both packages report, the median deviation from the known
 | volume fraction | - | 0.006 | 0.00599547 | -0.076 | 6 | yes |  |  |
 | R at distribution peak | A | 114.33 | 111.392 | -2.570 | 10 | yes |  |  |
 | volume-weighted mean R | A | 122.939 | 122.879 | -0.049 | 6 | yes |  |  |
-| RMS radius (pyIrena 'Rg') | A | 125.951 | 125.933 | -0.014 | 6 | yes |  |  |
+| volume-weighted RMS radius (Irena 'Rg') | A | 125.951 | 125.933 | -0.014 | 6 | yes |  |  |
 | reduced chi^2 | - | 1 | 1.03303 | +3.303 |  | - |  |  |
 | model vs exact curve: median abs. deviation | % | 0 | 0.118391 |  | 3 | yes |  |  |
 | model vs exact curve: max abs. deviation | % | 0 | 2.32986 |  | 15 | yes |  |  |
@@ -94,7 +94,7 @@ Over the 98 quantities both packages report, the median deviation from the known
 |---|---|---|---|---|---|---|---|---|
 | volume fraction | - | 0.008 | 0.00798119 | -0.235 | 6 | yes | 0.0079583 | -0.521 |
 | R at distribution peak | A | 144.118 | 152.278 | +5.662 | 10 | yes | 147.5 | +2.346 |
-| RMS radius (pyIrena 'Rg') | A | 156.122 | 156.277 | +0.100 | 6 | yes | 156.43 | +0.198 |
+| volume-weighted RMS radius (Irena 'Rg') | A | 156.122 | 156.277 | +0.100 | 6 | yes | 156.43 | +0.198 |
 | reduced chi^2 | - | 1 | 1.00062 | +0.062 |  | - | 1 | +0.000 |
 | model vs exact curve: median abs. deviation | % | 0 | 0.0889834 |  | 3 | yes |  |  |
 | model vs exact curve: max abs. deviation | % | 0 | 1.10375 |  | 15 | yes |  |  |
@@ -169,6 +169,31 @@ Over the 98 quantities both packages report, the median deviation from the known
 | model vs exact curve: max abs. deviation | % | 0 | 0.41237 |  | 12 | yes |  |  |
 
 > B and P are strongly correlated (B carries units cm^-1 A^-P), so B has a wide tolerance whenever P is a free parameter
+
+> 1.0 expected for a correct model and correct error bars
+
+> fitted model compared point-by-point with <name>_ideal.dat
+
+### `unified_slitsmeared_lowq`
+
+*pyIrena settings — use the same in Irena:* 2 level(s), fit G/Rg/B/P + flat background, TRF, start = 0.60x truth, level 2: G and Rg held (power law only), RgCO linked to Rg_1, slit smearing dQl=0.03
+
+| quantity | unit | true | pyIrena | dev % | tol % | in tol? | **Irena** | **Irena dev %** |
+|---|---|---|---|---|---|---|---|---|
+| G_1 | 1/cm | 50 | 50.3047 | +0.609 | 3 | yes | 50.33 | +0.660 |
+| Rg_1 | A | 150 | 150.572 | +0.381 | 2 | yes | 150.6 | +0.400 |
+| P_1 | - | 4 | 4.02696 | +0.674 | 2 | yes | 4.03 | +0.750 |
+| B_1 | cm^-1 A^-P | 4.81192e-07 | 4.40320e-07 | -8.494 | 25 | yes | 4.356e-7 | -9.475 |
+| P_2 | - | 4 | 4.0007 | +0.018 | 2 | yes | 4.002 | +0.050 |
+| B_2 | cm^-1 A^-P | 2.00000e-09 | 1.98413e-09 | -0.794 | 5 | yes | 1.971e-9 | -1.450 |
+| background | 1/cm | 0.01 | 0.0101267 | +1.267 | 15 | yes | 0.01017 | +1.700 |
+| reduced chi^2 | - | 1 | 0.979363 | -2.064 |  | - |  |  |
+| model vs exact curve: median abs. deviation | % | 0 | 0.183806 |  | 2 | yes |  |  |
+| model vs exact curve: max abs. deviation | % | 0 | 1.22737 |  | 12 | yes |  |  |
+
+> B and P are strongly correlated (B carries units cm^-1 A^-P), so B has a wide tolerance whenever P is a free parameter
+
+> the quantity slit smearing at Q << SL gets wrong (review #14): the pre-fix grid gave +27 %
 
 > 1.0 expected for a correct model and correct error bars
 
@@ -295,6 +320,27 @@ Over the 98 quantities both packages report, the median deviation from the known
 
 > fitted model compared point-by-point with <name>_ideal.dat
 
+### `modeling_coreshellshell_number`
+
+*pyIrena settings — use the same in Irena:* population: size_dist, log-normal NUMBER distribution, core-shell-shell sphere (polydisperse core); SLDs and shell thicknesses held at the values quoted above (they set the contrast); radius grid 1000 bins, neglect tails 1e-4; local (TRF) fit, start = 0.60x truth
+
+| quantity | unit | true | pyIrena | dev % | tol % | in tol? | **Irena** | **Irena dev %** |
+|---|---|---|---|---|---|---|---|---|
+| pop1 mean_size (log-normal median) | A | 60 | 60.0918 | +0.153 | 4 | yes | 60.1006 | +0.168 |
+| pop1 sdeviation | - | 0.25 | 0.248749 | -0.500 | 6 | yes | 0.258996 | +3.598 |
+| pop1 scale | - | 0.01 | 0.00999981 | -0.002 | 6 | yes | 0.0100064 | +0.064 |
+| number density | 1/cm^3 | 3.29832e+15 | 3.28909e+15 | -0.280 | 3 | yes |  |  |
+| number-mean core radius | A | 61.9046 | 61.9969 | +0.149 | 3 | yes |  |  |
+| Rg (Guinier) | A | 81.9339 | 81.617 | -0.387 | 2 | yes |  |  |
+| background | 1/cm | 0.01 | 0.00999099 | -0.090 | 30 | yes | 0.0100173 | +0.173 |
+| reduced chi^2 | - | 1 | 1.01871 | +1.871 |  | - |  |  |
+| model vs exact curve: median abs. deviation | % | 0 | 0.0981997 |  | 3 | yes |  |  |
+| model vs exact curve: max abs. deviation | % | 0 | 0.676021 |  | 15 | yes |  |  |
+
+> a small flat background is a weakly determined nuisance parameter
+
+> fitted model compared point-by-point with <name>_ideal.dat
+
 ## Simple Fits
 
 ### `simple_guinier`
@@ -414,6 +460,27 @@ Over the 98 quantities both packages report, the median deviation from the known
 > degenerate with the other prefactor - only the product is determined by the data
 
 > the combination the data actually determine
+
+> fitted model compared point-by-point with <name>_ideal.dat
+
+### `simple_hybrid_hermans`
+
+*pyIrena settings — use the same in Irena:* model 'Hybrid Hermans', all listed parameters free, start = 0.60x truth, LamThick and LamSigma held at truth
+
+| quantity | unit | true | pyIrena | dev % | tol % | in tol? | **Irena** | **Irena dev %** |
+|---|---|---|---|---|---|---|---|---|
+| B | cm^-1 A^-4 | 1.00000e-04 | 9.99930e-05 | -0.007 | 3 | yes |  |  |
+| AmorphThick | A | 53 | 53.2959 | +0.558 | 3 | yes |  |  |
+| AmorphSigma | A | 47 | 46.8639 | -0.289 | 3 | yes |  |  |
+| G2 | 1/cm | 20 | 20.033 | +0.165 | 3 | yes |  |  |
+| Rg2 | A | 119.7 | 119.622 | -0.065 | 3 | yes |  |  |
+| G3 | 1/cm | 10000 | 10005.3 | +0.053 | 3 | yes |  |  |
+| Rg3 | A | 2000 | 1998.68 | -0.066 | 3 | yes |  |  |
+| B3 | cm^-1 A^-P3 | 8.35788e-05 | 8.18655e-05 | -2.050 | 3 | yes |  |  |
+| P3 | - | 2.5 | 2.50387 | +0.155 | 3 | yes |  |  |
+| reduced chi^2 | - | 1 | 0.938627 | -6.137 |  | - |  |  |
+| model vs exact curve: median abs. deviation | % | 0 | 0.0755931 |  | 2 | yes |  |  |
+| model vs exact curve: max abs. deviation | % | 0 | 0.340621 |  | 12 | yes |  |  |
 
 > fitted model compared point-by-point with <name>_ideal.dat
 
@@ -704,6 +771,24 @@ meaning.
 in `unified_two_level` (`B_1`, `B_2`) arrived as `2.3206-7` and `1.4765-6`, with
 the exponent's `e` lost in transcription, and have been rewritten as `2.3206e-7`
 and `1.4765e-6`.
+
+### Igor's log-normal min size
+
+Irena's Modeling II log-normal has a location parameter, *Min size*, and the
+panel does not accept a value below about 2 Å ("small-angle scattering theory
+fails" at atomic distances; it stores 1 Å). The datasets are generated with
+min size 0, and Irena's *Mean* is the median of r − min size, so its fitted
+*Mean* sits low by about the min size, with `sdeviation` slightly wider to
+compensate. On `modeling_coreshellshell_number` Irena was run with min size
+3 Å and returned Mean 57.10, σ 0.2590; pyIrena fitted with min_size held at
+3 Å returns 57.10 and 0.2591, and min size + Mean = 60.10 against the true
+60. That dataset's median row therefore carries **Mean + 3 Å**, and its σ row
+the value fitted at 3 Å (not directly comparable with the truth). The
+earlier Modeling rows (`modeling_hardsphere`, `modeling_sizedist_plus_peak`,
+Irena medians 0.78 and 0.88 Å below the truth) were most likely fitted with
+the 1 Å Igor stores and carry the raw *Mean*. The radius grid itself starts
+at 1 Å in both packages, so this is about the distribution's location
+parameter, not a size cut-off.
 
 ### Provenance of the numbers
 

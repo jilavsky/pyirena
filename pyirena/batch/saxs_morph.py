@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import traceback
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, Optional, Union
+from typing import TYPE_CHECKING, Dict, Union
 
 import numpy as np
 
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-from pyirena.batch._common import _load_config, _load_data, _result_file
+from pyirena.batch._common import _load_config, _load_data, _result_file, batch_failure
 
 # ===========================================================================
 # SAXS Morph (headless)
@@ -30,7 +30,7 @@ def fit_saxs_morph(
     data_file: Union[str, Path],
     config_file: Union[str, Path],
     save_to_nexus: bool = True,
-) -> Optional[Dict]:
+) -> Dict:
     """Run a SAXS Morph (3D voxelgram) calculation driven by a pyIrena config file.
 
     The standard workflow has three sequential steps (matching what the GUI
@@ -67,7 +67,7 @@ def fit_saxs_morph(
 
     Returns
     -------
-    dict or None    Same shape as :func:`fit_modeling`.
+    dict            Same shape as :func:`fit_modeling` (never None).
     """
     _ensure_console()
     from pyirena.core.saxs_morph import (
@@ -85,32 +85,32 @@ def fit_saxs_morph(
     try:
         config = _load_config(config_file)
         if config is None:
-            return None
+            return batch_failure(f"Could not read the config file {config_file!r}.", 'config')
         sm_cfg = config.get('saxs_morph')
         if sm_cfg is None:
             log.info(f"[pyirena.batch.fit_saxs_morph] No 'saxs_morph' section in '{config_file.name}'")
-            return {'success': False, 'message': "No 'saxs_morph' section in config file"}
-    except Exception:
+            return batch_failure("No 'saxs_morph' section in config file", 'config')
+    except Exception as exc:
         log.error(f"[pyirena.batch.fit_saxs_morph] Error reading config:\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Unexpected error reading the config: {exc}", 'config')
 
     # --- Load data ---
     try:
         data = _load_data(data_file)
         if data is None:
-            return None
-    except Exception:
+            return batch_failure(f"Could not load the data file {data_file!r}.", 'load')
+    except Exception as exc:
         log.error(f"[pyirena.batch.fit_saxs_morph] Error loading data:\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Unexpected error loading the data: {exc}", 'load')
 
     q = np.asarray(data['Q'], dtype=float)
     I = np.asarray(data['Intensity'], dtype=float)
-    # Data without uncertainties, and σ <= 0 points, get σ = |I| × the Data
-    # Selector's "Generated uncertainty fraction" (was a fixed 5 %).
+    # Data without uncertainties get σ estimated from the data (1.5.0);
+    # σ <= 0 points get |I| × the Data Selector's fallback fraction.
     from pyirena.core.saxs_morph import repair_sigma
     from pyirena.state.state_manager import text_import_settings
     error_fraction = text_import_settings()['error_fraction']
-    dI = repair_sigma(I, data.get('Error'), error_fraction)
+    dI = repair_sigma(I, data.get('Error'), error_fraction, q=q)
 
     # --- Step 1: Power-law pre-fit (if Q range provided) ---
     pl_qmin = sm_cfg.get('power_law_q_min')
@@ -155,10 +155,10 @@ def fit_saxs_morph(
             power_law_B=pl_B, power_law_P=pl_P, background=flat_bg,
             rng_seed=sm_cfg.get('rng_seed'),
         )
-    except Exception:
+    except Exception as exc:
         log.error(f"[pyirena.batch.fit_saxs_morph] Error building SaxsMorphConfig:\n"
               f"{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Could not build the model from the config: {exc}", 'config')
 
     # --- Step 3: Calculate 3D voxelgram at render resolution ---
     try:
@@ -167,10 +167,10 @@ def fit_saxs_morph(
             cfg, q, I, dI,
             voxel_size_override=cfg.voxel_size_render,
         )
-    except Exception:
+    except Exception as exc:
         log.error(f"[pyirena.batch.fit_saxs_morph] Calculate 3D failed:\n"
               f"{traceback.format_exc()}")
-        return {'success': False, 'message': 'SAXS Morph calculation failed'}
+        return batch_failure(f"SAXS Morph calculation failed: {exc}", 'fit')
 
     # --- Save ---
     out_path = None

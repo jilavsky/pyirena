@@ -21,6 +21,13 @@ Units returned:
   contrast (Δρ)² in 10²⁰ cm⁻⁴
   mu (linear absorption) in cm⁻¹
   transmission dimensionless [0, 1]
+
+Energy absorption (for the radiation dose, see core/radiation_dose.py):
+  mu_en/rho = Σ w_i [ mu_photo,i/rho + mu_incoh,i/rho · f_KN(E) ]   (Elam tables)
+  f_KN = mean Klein–Nishina energy-transfer fraction to the Compton electron.
+  Matches NIST mu_en/rho for water within ~1 % from 8 to 80 keV.  The
+  transmission above stays Chantler; only the ratio mu_en/mu_tot (both Elam)
+  is used for the dose, so it is self-consistent.
 """
 
 from __future__ import annotations
@@ -30,6 +37,8 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
+
+from pyirena.core import radiation_dose_tables as rdt
 
 log = logging.getLogger(__name__)
 
@@ -80,6 +89,10 @@ class AnomalousResult:
     xray_sld_anom: float = 0.0   # 10¹⁰ cm⁻²  (Chantler-corrected)
     mu_linear: float = 0.0       # cm⁻¹
     transmission: float = 1.0    # dimensionless
+    # Energy absorption (Elam + Klein–Nishina), for the radiation dose.
+    # NaN when the energy is outside the Elam tables (0.1–800 keV).
+    mu_en: float = 0.0           # cm⁻¹, energy-absorption coefficient
+    mu_tot_elam: float = 0.0     # cm⁻¹, Elam total attenuation (for μ_en/μ_tot)
 
 
 @dataclass
@@ -97,6 +110,11 @@ class ContrastResult:
     transmission_1: float = 1.0      # comp1 transmission
     transmission_2: float = 1.0      # comp2 transmission
     transmission_sample: float = 1.0 # combined sample transmission
+    # Energy absorption (Elam + Klein–Nishina), for the radiation dose
+    mu_en_1: float = 0.0             # comp1 energy-absorption coefficient [cm⁻¹]
+    mu_en_2: float = 0.0             # comp2 energy-absorption coefficient [cm⁻¹]
+    mu_en_sample: float = 0.0        # volume-fraction weighted [cm⁻¹]
+    mu_tot_elam_sample: float = 0.0  # Elam total, volume-fraction weighted [cm⁻¹]
 
 
 # Vacuum singleton (all zeros)
@@ -419,33 +437,66 @@ def _xray_symbol(symbol: str) -> str:
     return _parent_element(symbol).symbol
 
 
-def _chantler_range_eV(xsym: str) -> Tuple[float, float]:
-    """Energy span [eV] of the Chantler tables for an element, or ValueError."""
-    import xraydb
-    try:
-        e = np.asarray(xraydb.chantler_energies(xsym), dtype=float)
-    except Exception as exc:
-        raise ValueError(
-            f"Element '{xsym}' has no Chantler X-ray table (xraydb covers "
-            f"Z = 1–92); anomalous SLD and absorption cannot be computed.") from exc
-    return float(e.min()), float(e.max())
+# Energy-range checks live with the tables in radiation_dose_tables (shared
+# with Matilda); the private names are kept for this module's callers.
+_chantler_range_eV = rdt.chantler_range_eV
+_check_energies_eV = rdt.check_chantler_energies_eV
+#: Energy span of the Elam tables [eV]; xraydb warns, rather than raises, outside it.
+_ELAM_RANGE_EV = rdt.ELAM_RANGE_EV
+_check_elam_energies_eV = rdt.check_elam_energies_eV
 
 
-def _check_energies_eV(xsym: str, energies_eV) -> None:
-    """Raise unless every energy lies inside the element's Chantler table.
+def _weight_fraction(comp: CompoundProperties, sym: str, cnt: float) -> float:
+    """Weight fraction of element key ``sym`` in ``comp``; isotopes use their own mass."""
+    M_i = _resolve_atom(sym).mass
+    if sym in comp._isotope_overrides:
+        M_i = _isotope(_resolve_atom(sym), sym, comp._isotope_overrides[sym]).mass
+    return cnt * M_i / comp.mol_weight
 
-    Outside the table xraydb either raises an unhelpful error (low end) or
-    silently returns the last tabulated value (high end).
+
+def compute_mu_energy_absorption(comp: CompoundProperties, energy_keV):
+    """Linear energy-absorption and Elam total attenuation coefficients.
+
+    μ_en/ρ = Σ wᵢ [μ_photo,i/ρ + μ_incoh,i/ρ · f_KN(E)], with Elam
+    photoabsorption and incoherent tables (xraydb) and the Klein–Nishina mean
+    energy-transfer fraction f_KN. This matches NIST μ_en/ρ for water within
+    ~1 % from 8 to 80 keV; Chantler photoabsorption alone is 4–5 % low.
+    Fluorescence is counted as absorbed. Weight fractions are computed as in
+    :func:`compute_anomalous` (isotopes use the parent element's X-ray tables
+    and their own mass).
+
+    μ_tot is from the same Elam tables (photo + coherent + incoherent), so the
+    ratio μ_en/μ_tot used for the dose is self-consistent. The Chantler
+    absorption and transmission reported elsewhere are unchanged.
+
+    Args:
+        comp: Pre-computed compound (needs ``_element_counts``).
+        energy_keV: X-ray energy [keV], scalar or array.
+
+    Returns:
+        ``(mu_en_linear, mu_tot_elam_linear)`` in cm⁻¹ — floats for a scalar
+        energy, arrays otherwise. Zeros for vacuum or zero density.
+
+    Raises:
+        ValueError: Energy outside 0.1–800 keV, or an element the tables do
+            not cover.
     """
-    e = np.atleast_1d(np.asarray(energies_eV, dtype=float))
-    if not np.all(np.isfinite(e)):
-        raise ValueError("X-ray energy must be finite.")
-    lo, hi = _chantler_range_eV(xsym)
-    bad = (e < lo) | (e > hi)
-    if np.any(bad):
-        raise ValueError(
-            f"Energy {e[bad][0] / 1000.0:.6g} keV is outside the Chantler table "
-            f"for {xsym} ({lo / 1000.0:.4g}–{hi / 1000.0:.6g} keV).")
+    return rdt.mu_energy_absorption(_partial_densities(comp), energy_keV)
+
+
+def _partial_densities(comp: CompoundProperties, scale: float = 1.0) -> Dict[str, float]:
+    """``{xray_element: scale · ρ · wᵢ}`` [g/cm³] for the shared dose tables.
+
+    Isotopes map to their parent element's X-ray tables with their own mass
+    (D and H merge into ``'H'``). Empty for vacuum or zero density.
+    """
+    out: Dict[str, float] = {}
+    if not comp._element_counts or comp.density <= 0 or comp.mol_weight <= 0:
+        return out
+    for sym, cnt in comp._element_counts.items():
+        xsym = _xray_symbol(sym)
+        out[xsym] = out.get(xsym, 0.0) + scale * (comp.density * _weight_fraction(comp, sym, cnt))
+    return out
 
 
 def _isotope(el, element_symbol: str, iso_str):
@@ -560,10 +611,7 @@ def compute_anomalous(
         z = xraydb.atomic_number(xsym)
         f1_total += cnt * (z + float(xraydb.f1_chantler(xsym, energy_eV)))
         mu_mass = float(xraydb.mu_chantler(xsym, energy_eV))   # [cm²/g]
-        M_i = _resolve_atom(sym).mass
-        if sym in comp._isotope_overrides:
-            M_i = _isotope(_resolve_atom(sym), sym, comp._isotope_overrides[sym]).mass
-        w_i = cnt * M_i / comp.mol_weight   # weight fraction of element i
+        w_i = _weight_fraction(comp, sym, cnt)   # weight fraction of element i
         mu_linear += comp.density * w_i * mu_mass   # [cm⁻¹]
 
     n_mol_per_cm3 = comp.density * _N_A / comp.mol_weight
@@ -573,11 +621,24 @@ def compute_anomalous(
     thickness_cm = thickness_mm / 10.0
     transmission = float(np.exp(-mu_linear * thickness_cm))
 
+    # Energy absorption for the dose. Chantler reaches below the Elam tables
+    # (0.1 keV); there the SLD and transmission are still valid, so μ_en is
+    # NaN ("not available") rather than an error for the whole calculation.
+    lo, hi = _ELAM_RANGE_EV
+    if lo <= energy_eV <= hi:
+        mu_en, mu_tot_elam = compute_mu_energy_absorption(comp, energy_keV)
+    else:
+        log.info("Energy %.4g keV outside the Elam tables; mu_en not computed",
+                 energy_keV)
+        mu_en = mu_tot_elam = float('nan')
+
     return AnomalousResult(
         energy_keV=energy_keV,
         xray_sld_anom=xray_sld_anom,
         mu_linear=mu_linear,
         transmission=transmission,
+        mu_en=mu_en,
+        mu_tot_elam=mu_tot_elam,
     )
 
 
@@ -629,8 +690,189 @@ def compute_contrast_anomalous(
     base.transmission_1 = anom1.transmission
     base.transmission_2 = anom2.transmission
     base.transmission_sample = transmission_sample
+    # Same mixing rule as the transmission: linear coefficients add by volume.
+    base.mu_en_1 = anom1.mu_en
+    base.mu_en_2 = anom2.mu_en
+    base.mu_en_sample = vol_frac_comp1 * anom1.mu_en + vf2 * anom2.mu_en
+    base.mu_tot_elam_sample = (vol_frac_comp1 * anom1.mu_tot_elam
+                               + vf2 * anom2.mu_tot_elam)
 
     return base
+
+
+# ---------------------------------------------------------------------------
+# Fluorescence escape and absorbed share (for the radiation dose)
+# ---------------------------------------------------------------------------
+
+def fluorescence_emission(comp: CompoundProperties, energy_keV):
+    """Fluorescence emitted by a compound, as attenuation-like coefficients.
+
+    For every emission line l: ``c_l(E) = Σ ρ wᵢ τᵢ(E) p_s(E) ω_s I_l E_l / E``
+    [cm⁻¹], the rate at which absorbed beam energy is re-emitted in that line,
+    in the same units as μ_en. τᵢ is the Elam photoabsorption of element i;
+    the share p_s of it taken by shell s follows from the edge jump ratios,
+    outermost-last (the standard jump-ratio approximation); ω_s is the
+    fluorescence yield. Cascades (the L vacancy left after a K line) and
+    Coster–Kronig transitions are ignored. With every line escaping, μ_en − Σc
+    reproduces NIST μ_en/ρ within 1.4 % for Fe and Cu and 2–4 % for Zr and
+    Pb below their K edges (7.5 % for Pb at 100 keV, above its K edge).
+
+    Args:
+        comp: Compound (zero density or vacuum gives no lines).
+        energy_keV: Energy [keV], scalar or 1-D array, inside 0.1–800 keV.
+
+    Returns:
+        ``(coef, line_keV)``: coef of shape (n_lines, n_E) [cm⁻¹], line_keV of
+        shape (n_lines,).
+    """
+    return rdt.fluorescence_emission(_partial_densities(comp), energy_keV)
+
+
+def compute_absorbed_share(
+    phases,
+    energy_keV,
+    optical_depth_in=None,
+    fluorescence_escape: bool = True,
+):
+    """Absorbed share of the attenuation μ_en/μ_tot for a sample.
+
+    Args:
+        phases: ``[(compound, volume_fraction), ...]``; densities and linear
+            coefficients add by volume fraction. Compounds evaluated at
+            ρ = 1 give the same share (it does not depend on density).
+        energy_keV: Energy [keV], scalar or 1-D array.
+        optical_depth_in: Beam optical depth through the sample, μd = −ln T
+            (same shape as the energy), needed for the escape correction.
+        fluorescence_escape: Subtract the fluorescence that escapes through
+            the sample faces (:func:`radiation_dose.slab_escape_probability`).
+
+    Returns:
+        ``(share, escape_share)``. ``share`` = (μ_en − μ_esc)/μ_tot;
+        ``escape_share`` = μ_esc/μ_en, or None when not corrected. Both are
+        NaN (arrays) or None (scalars) outside the Elam tables (0.1–800 keV)
+        or for a sample with no material.
+    """
+    sample: Dict[str, float] = {}
+    for comp, vf in phases:
+        if float(vf) > 0:
+            for sym, rho_w in _partial_densities(comp, float(vf)).items():
+                sample[sym] = sample.get(sym, 0.0) + rho_w
+    return rdt.absorbed_share(sample, energy_keV, optical_depth_in,
+                              fluorescence_escape=fluorescence_escape)
+
+
+def compute_sample_dose(
+    comp1: CompoundProperties,
+    comp2: CompoundProperties,
+    energy_keV: float,
+    thickness_mm: float,
+    vol_frac_comp1: float,
+    *,
+    flux_ph_s: float,
+    area_mm2: Optional[float],
+    exposure_s: float = 1.0,
+    flux_is_per_mm2: bool = False,
+    measured_transmission: Optional[float] = None,
+    dose_limit_Gy: Optional[float] = None,
+    fluorescence_escape: bool = True,
+):
+    """Radiation dose for a two-phase sample (compound 1 in compound 2).
+
+    Builds the inputs of :mod:`pyirena.core.radiation_dose` from the compounds,
+    with the same mixing rule as :func:`compute_contrast_anomalous`: density and
+    linear coefficients add by volume fraction. Set compound 2 to
+    :data:`VACUUM` and ``vol_frac_comp1=1`` for a single material.
+
+    Calculated transmission (``measured_transmission=None``)::
+
+        T = exp(−μ_chantler · d),  mass per area = ρ_mix · d,
+        absorbed share = (μ_en − μ_esc) / μ_tot  (Elam, volume weighted)
+
+    Measured transmission: :func:`radiation_dose.dose_from_measurement` with
+    ρ_mix, μ_chantler/ρ_mix and the absorbed share from the composition; the
+    mass per area is then −ln T_meas / (μ/ρ), independent of packing. If both
+    compounds are vacuum, the result is the energy per volume only.
+
+    Args:
+        comp1, comp2: Compounds (either may be :data:`VACUUM`).
+        energy_keV: X-ray energy [keV].
+        thickness_mm: Sample thickness [mm].
+        vol_frac_comp1: Volume fraction of compound 1.
+        flux_ph_s: Flux on the sample [ph/s] (or [ph/s/mm²]).
+        area_mm2: Illuminated area [mm²]; ignored when ``flux_is_per_mm2``.
+        exposure_s: Exposure time [s].
+        flux_is_per_mm2: The flux is per mm² of beam.
+        measured_transmission: Measured sample transmission, or None to
+            calculate it.
+        dose_limit_Gy: Optional dose limit for ``time_to_limit_s``.
+        fluorescence_escape: Subtract fluorescence escaping through the
+            sample faces (default). False counts all fluorescence as absorbed.
+
+    Returns:
+        :class:`pyirena.core.radiation_dose.DoseResult`.
+    """
+    from pyirena.core import radiation_dose as rd
+
+    vf1 = float(vol_frac_comp1)
+    vf2 = 1.0 - vf1
+    rho = vf1 * comp1.density + vf2 * comp2.density
+    a1 = compute_anomalous(comp1, energy_keV, thickness_mm)
+    a2 = compute_anomalous(comp2, energy_keV, thickness_mm)
+    mu = vf1 * a1.mu_linear + vf2 * a2.mu_linear              # Chantler [cm⁻¹]
+    d_cm = float(thickness_mm) * 0.1
+    phases = [(comp1, vf1), (comp2, vf2)]
+
+    # Beam optical depth for the escape correction: measured when available.
+    T_meas = measured_transmission
+    if T_meas is not None and 0.0 < float(T_meas) < 1.0:
+        tau_in = -float(np.log(float(T_meas)))
+    else:
+        tau_in = mu * d_cm if np.isfinite(d_cm) and d_cm > 0 else None
+    ratio, esc_share = compute_absorbed_share(
+        phases, float(energy_keV), tau_in, fluorescence_escape=fluorescence_escape)
+
+    beam = dict(flux_ph_s=flux_ph_s, energy_keV=energy_keV, exposure_s=exposure_s,
+                area_mm2=area_mm2, flux_is_per_mm2=flux_is_per_mm2,
+                dose_limit_Gy=dose_limit_Gy, fluorescence_escape_share=esc_share)
+
+    if measured_transmission is None:
+        if not rho > 0 or not mu > 0:
+            return rd.DoseResult(
+                computed=False, method="theory", transmission=1.0,
+                reason="No sample material: both compounds are vacuum (or the volume "
+                       "fraction leaves only vacuum), so nothing absorbs.")
+        if not (np.isfinite(d_cm) and d_cm > 0):
+            return rd.DoseResult(
+                computed=False, method="theory",
+                reason=f"Sample thickness must be positive (got {thickness_mm!r} mm).")
+        res = rd.dose_from_attenuation(
+            transmission=float(np.exp(-mu * d_cm)),
+            mass_per_area_g_cm2=rho * d_cm, mu_en_over_mu_tot=ratio,
+            thickness_mm=thickness_mm, method="theory", **beam)
+    else:
+        have = rho > 0 and mu > 0
+        res = rd.dose_from_measurement(
+            transmission_measured=measured_transmission, thickness_mm=thickness_mm,
+            density=rho if have else None,
+            mu_tot_over_rho=mu / rho if have else None,
+            mu_en_over_mu_tot=ratio if have else None, **beam)
+
+    if res.computed:
+        if ratio is not None and rho > 0:
+            res.assumptions.append(
+                "μ_en/μ_tot from Elam photoabsorption + incoherent × Klein–Nishina "
+                "energy-transfer fraction; "
+                + ("transmission calculated from Chantler tables." if measured_transmission
+                   is None else "μ_tot/ρ for the mass per area from Chantler tables."))
+        elif rho > 0:
+            res.warnings.append(
+                f"μ_en is not available at {float(energy_keV):g} keV (Elam tables cover "
+                f"0.1–800 keV): only the Eq. 10 upper bound is reported.")
+        if 0 < vf1 < 1 and comp1.density > 0 and comp2.density > 0:
+            res.assumptions.append(
+                "Two-phase sample: density and absorption coefficients weighted by "
+                "volume fraction.")
+    return res
 
 
 def compute_anomalous_scan(
@@ -641,6 +883,7 @@ def compute_anomalous_scan(
     n_points: int = 500,
     thickness_mm: float = 1.0,
     vol_frac_comp1: float = 0.01,
+    fluorescence_escape: bool = True,
 ) -> Dict[str, np.ndarray]:
     """
     Compute anomalous X-ray quantities over an energy range.
@@ -657,6 +900,16 @@ def compute_anomalous_scan(
       'transmission_1'
       'transmission_2'
       'transmission_sample'
+      'mu_en_1', 'mu_en_2'       [cm⁻¹] energy absorption (Elam + Klein–Nishina,
+                                 fluorescence counted as absorbed)
+      'absorbed_share_sample'    (μ_en − μ_esc)/μ_tot of the sample
+      'dose_per_fluence'         [Gy per ph/mm²] dose of the sample per
+                                 incident fluence (× 10¹² = Gy per 10¹² ph/mm²)
+      'dose_per_fluence_upper'   [Gy per ph/mm²] the Eq. 10 upper bound
+    The μ_en-based arrays are NaN outside the Elam tables (0.1–800 keV); the
+    dose arrays are NaN for a sample of vacuum only. ``fluorescence_escape`` subtracts the fluorescence
+    escaping the sample faces from the absorbed share (see
+    :func:`compute_absorbed_share`).
     """
     import xraydb
 
@@ -681,10 +934,7 @@ def compute_anomalous_scan(
             z = xraydb.atomic_number(xsym)
             f_total_arr = z + np.asarray(xraydb.f1_chantler(xsym, energies_eV), dtype=float)
             mu_arr = np.asarray(xraydb.mu_chantler(xsym, energies_eV), dtype=float)
-            M_i = _resolve_atom(sym).mass
-            if sym in comp._isotope_overrides:
-                M_i = _isotope(_resolve_atom(sym), sym, comp._isotope_overrides[sym]).mass
-            w_i = cnt * M_i / comp.mol_weight
+            w_i = _weight_fraction(comp, sym, cnt)
             elem_data.append((cnt, f_total_arr, mu_arr, w_i))
 
         sld_arr = np.zeros(n_points)
@@ -709,6 +959,26 @@ def compute_anomalous_scan(
     mu_sample = vol_frac_comp1 * mu1 + vf2 * mu2
     T_sample = np.exp(-mu_sample * t_cm)
 
+    # Radiation dose per incident fluence (core/radiation_dose.py)
+    from pyirena.core.radiation_dose import dose_per_fluence
+    lo, hi = _ELAM_RANGE_EV
+    in_elam = (energies_eV >= lo) & (energies_eV <= hi)
+
+    def _mu_en_scan(comp: CompoundProperties) -> np.ndarray:
+        out = np.full(n_points, np.nan)
+        if in_elam.any():
+            out[in_elam] = compute_mu_energy_absorption(comp, energies[in_elam])[0]
+        return out
+
+    mu_en1 = _mu_en_scan(comp1)
+    mu_en2 = _mu_en_scan(comp2)
+    share, _esc = compute_absorbed_share(
+        [(comp1, vol_frac_comp1), (comp2, vf2)], energies,
+        optical_depth_in=mu_sample * t_cm, fluorescence_escape=fluorescence_escape)
+    mass_per_area = (vol_frac_comp1 * comp1.density + vf2 * comp2.density) * t_cm
+    dpf = dose_per_fluence(energies, T_sample, mass_per_area, share)
+    dpf_upper = dose_per_fluence(energies, T_sample, mass_per_area)   # needs no μ_en
+
     return {
         'energy': energies,
         'xray_contrast_anom': contrast_anom,
@@ -719,6 +989,11 @@ def compute_anomalous_scan(
         'transmission_1': T1,
         'transmission_2': T2,
         'transmission_sample': T_sample,
+        'mu_en_1': mu_en1,
+        'mu_en_2': mu_en2,
+        'absorbed_share_sample': share,
+        'dose_per_fluence': dpf,
+        'dose_per_fluence_upper': dpf_upper,
     }
 
 

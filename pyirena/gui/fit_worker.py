@@ -80,6 +80,60 @@ def _tell_panel(panel, message: str) -> None:
         label.setText(message)
 
 
+#: Threads let go by a closing window, kept alive until they end (detach_thread).
+_DETACHED: list = []
+_DETACHED_JOIN_HOOKED = False
+
+
+def _join_detached(timeout_ms: int = 30000) -> None:
+    """Wait for detached threads at application exit.
+
+    A QThread still running when Python finalises it aborts the process, so
+    quitting right after closing a window that left work behind waits for that
+    work (bounded) instead of crashing.
+    """
+    for thread in list(_DETACHED):
+        try:
+            if thread.isRunning():
+                thread.wait(timeout_ms)
+        except RuntimeError:            # C++ object already gone
+            pass
+    _DETACHED.clear()
+
+
+def detach_thread(thread) -> None:
+    """Let a running QThread finish after the window that owns it closes.
+
+    A QThread destroyed while running aborts the whole process ("QThread:
+    Destroyed while thread is still running"), and some work cannot be
+    interrupted: one large numpy call (SAXS Morph 3D), a blocking HTTP request
+    (AI advisor). Waiting for it freezes the GUI. Instead the thread's signals
+    are blocked, so its result reaches no widget; it loses its parent, so the
+    window's deletion does not take it along; and a module-level reference
+    keeps it alive until it ends. Its result is discarded. Finished threads
+    are dropped from the list on the next call.
+    """
+    global _DETACHED_JOIN_HOOKED
+    _DETACHED[:] = [t for t in _DETACHED if _still_running(t)]
+    if thread is None or not _still_running(thread):
+        return
+    thread.blockSignals(True)
+    thread.setParent(None)
+    _DETACHED.append(thread)
+    if not _DETACHED_JOIN_HOOKED:
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(_join_detached)
+            _DETACHED_JOIN_HOOKED = True
+
+
+def _still_running(thread) -> bool:
+    try:
+        return bool(thread.isRunning())
+    except RuntimeError:                # C++ object already gone
+        return False
+
+
 class FitWorker(QThread):
     """Runs one ``job(progress_cb, cancel_cb)`` on a worker thread.
 
@@ -110,7 +164,10 @@ class FitWorker(QThread):
             result = self._job(lambda a, b: self.progress.emit(a, b),
                                lambda: self._cancelled)
         except Exception as exc:
-            log.exception("Background fit job failed")
+            if self._cancelled:              # the user asked it to stop
+                log.info("Background job cancelled: %s", exc)
+            else:
+                log.exception("Background fit job failed")
             self.failed.emit(str(exc) or exc.__class__.__name__)
             return
         self.succeeded.emit(result)
@@ -257,6 +314,23 @@ class FitJobRunner(QObject):
         self._on_done = self._on_error = self._on_progress = None
         if not worker.wait(int(timeout_s * 1000)):
             log.warning("Background fit still running after %.0f s at window close", timeout_s)
+
+    def abandon(self) -> None:
+        """Cancel the running job and let it finish on its own (non-blocking).
+
+        For a window that closes while a job runs: the job is asked to stop,
+        its callbacks are dropped, and its thread is detached
+        (:func:`detach_thread`) so neither waiting for it nor destroying it
+        blocks or aborts the GUI.
+        """
+        worker = self._worker
+        if worker is None:
+            return
+        worker.cancel()
+        self._on_done = self._on_error = self._on_progress = self._on_stale = None
+        detach_thread(worker)
+        self._worker = None
+        self._pending = False
 
     # ── delivery (GUI thread) ────────────────────────────────────────────
 

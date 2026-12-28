@@ -1,7 +1,7 @@
 """Screenshots for docs/tools/carbon-fit.md.
 
 There is no carbon dataset in validationData/ or testData/, so the shots
-synthesise one, exactly as pyirena/tests/test_carbon_fit.py
+synthesise one, exactly as tests/test_carbon_fit.py
 (test_fit_recovers_parameters_from_noisy_data) does: the model's defaults
 with S_macro = 3.0e4 cm²/cm³, φ = 0.20 and pore radius 7.0 Å, evaluated on
 900 log-spaced points 0.001–4.47 Å⁻¹, 2 % Gaussian noise with seed 7. The

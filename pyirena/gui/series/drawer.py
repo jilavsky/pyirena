@@ -46,7 +46,7 @@ from pyirena.gui._qt import (
 from pyirena.gui.file_drop import enable_file_drop
 from pyirena.gui.file_filter import FILTER_PLACEHOLDER, FILTER_TOOLTIP, make_file_matcher
 from pyirena.gui.series.controller import ACTION_LABELS, ACTIONS, SeriesWalker
-from pyirena.gui.series.host import SERIES_STATE_SECTION
+from pyirena.gui.series.host import NOT_CONVERGED_NOTE, SERIES_STATE_SECTION
 from pyirena.gui.theme import muted_css, set_button_role
 
 log = logging.getLogger(__name__)
@@ -89,6 +89,7 @@ class SeriesDrawer(QWidget):
         self._walker.run_finished.connect(self._on_run_finished)
         self._walker.busy_changed.connect(self._on_busy_changed)
         self._run_is_batch = False
+        self._n_not_converged = 0      # accepted fits of this run that did not converge
 
         self.setFixedWidth(DRAWER_WIDTH)
         self._build()
@@ -533,6 +534,7 @@ class SeriesDrawer(QWidget):
                 "The tool is still fitting — wait for it (or cancel it) first.")
             return
         self._run_is_batch = batch
+        self._n_not_converged = 0
         self._walker.run(
             [self._path(n) for n in names], self.current_action(),
             reset_state=self._reset_state(),
@@ -608,6 +610,8 @@ class SeriesDrawer(QWidget):
             self._paint_item(item)
         if not ok:
             self.status_label.setText(f"✗ {name}: {message}")
+        elif NOT_CONVERGED_NOTE in (message or ""):
+            self._n_not_converged += 1
 
     def _on_run_finished(self, n_ok: int, n_failed: int, stopped: bool) -> None:
         if not self._run_is_batch:
@@ -620,6 +624,9 @@ class SeriesDrawer(QWidget):
                     "Fix the setup, then select the remaining files and run again."
                     if n_failed and not self.continue_check.isChecked()
                     else f"Run stopped: {n_ok} done, {n_failed} failed.")
+        if self._n_not_converged:
+            text += (f" {self._n_not_converged} of the done fits did not converge "
+                     "(kept; marked in the list).")
         self.status_label.setText(text)
 
     def _on_busy_changed(self, busy: bool) -> None:

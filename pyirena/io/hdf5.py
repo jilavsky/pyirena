@@ -313,7 +313,8 @@ def _parse_text_columns(lines):
                   'n_trailer_lines': n_trailer}
 
 
-def readTextFile(path, filename, error_fraction=0.05, q_unit='1/A'):
+def readTextFile(path, filename, error_fraction=0.05, q_unit='1/A',
+                 correlated_noise='estimate', estimate_missing=True):
     """
     Read text data files (.dat, .txt, .csv) with Q, Intensity, and optional
     Error columns.
@@ -329,22 +330,33 @@ def readTextFile(path, filename, error_fraction=0.05, q_unit='1/A'):
     counted (``n_duplicate_q``); the fits merge them with the shared point
     rule of :mod:`pyirena.core.fit_data`.
 
-    Files with only 2 columns (Q and I) are accepted. In that case the uncertainty
-    is generated as  Error = Intensity * error_fraction  so that downstream tools
-    always receive valid uncertainty data.
+    Files with only 2 columns (Q and I) are accepted. In that case the
+    uncertainty is estimated from the point-to-point scatter of the data
+    (:func:`pyirena.core.uncertainty_estimate.estimate_uncertainty`; until
+    1.5.0 it was Intensity × error_fraction) so that downstream tools always
+    receive valid uncertainty data; ``'uncertainty'`` in the result says how.
 
     Args:
         path: Directory path
         filename: File name
-        error_fraction: Fraction of intensity used to generate uncertainty when no
-                        error column is present in the file (default 0.05 = 5%).
+        error_fraction: Fraction of intensity used for the uncertainty when there
+                        is no error column and too few points to estimate it
+                        from (default 0.05 = 5%).
         q_unit: Unit of the Q (and dQ) column in the file. One of
                 ``Q_UNIT_TO_ANGSTROM``'s keys. Q is converted to 1/Å
                 (pyIrena's native unit) on read. Default '1/A' (no conversion).
+        correlated_noise: 'estimate' or 'fraction' — what to use when the
+                estimated uncertainties look correlated between neighbours
+                (see ``io.text_import.resolve_correlated_noise``).
+        estimate_missing: False skips the estimate and returns I × error_fraction
+                as a placeholder (for ``ensure_nxcansas_sibling``, which
+                estimates after cleaning).
 
     Returns:
-        dict: Dictionary with 'Q', 'Intensity', 'Error', 'dQ' and
-              'error_generated' keys, plus how the file was read: 'layout',
+        dict: Dictionary with 'Q', 'Intensity', 'Error', 'dQ',
+              'error_generated' and 'uncertainty' (JSON-able description of
+              an estimate, None when the file had an error column) keys, plus
+              how the file was read: 'layout',
               'n_header_lines', 'n_trailer_lines', 'was_sorted',
               'n_duplicate_q'. Returns None if the file cannot be read
               (the reason is logged).
@@ -410,14 +422,20 @@ def readTextFile(path, filename, error_fraction=0.05, q_unit='1/A'):
 
         # Check for error column; generate from intensity if absent
         error_generated = data.shape[1] < 3
+        uncertainty = None
         if not error_generated:
             error = data[:, 2]
+        elif not estimate_missing:
+            error = np.abs(I) * error_fraction
         else:
-            error = I * error_fraction
-            logging.info(
-                f"No uncertainty column in {filename}; "
-                f"generated as I × {error_fraction:.4f} (fractional uncertainty)"
-            )
+            from pyirena.core.uncertainty_estimate import estimate_uncertainty
+            from pyirena.io.text_import import resolve_correlated_noise
+            est = resolve_correlated_noise(
+                estimate_uncertainty(Q, I, fallback_fraction=error_fraction),
+                I, correlated_noise, None, filename)
+            error = est.sigma
+            uncertainty = est.info()
+            logging.info(f"No uncertainty column in {filename}; {est.note()}")
 
         # Check for dQ column
         dQ = None
@@ -432,8 +450,9 @@ def readTextFile(path, filename, error_fraction=0.05, q_unit='1/A'):
             'Intensity': I,
             'Error': error,
             'dQ': dQ,
-            # True when Error was made up as I × error_fraction (no column).
+            # True when the file had no error column (Error was estimated).
             'error_generated': error_generated,
+            'uncertainty': uncertainty,
             # How the file was read, for the conversion note.
             'layout': layout['layout'],
             'n_header_lines': layout['n_header_lines'],
@@ -980,31 +999,8 @@ def file_has_smr_entry(path, filename):
         return any(_is_smr(d) for d in _selectable_sasdata(f))
 
 
-def readGenericNXcanSAS(path, filename, data_path=None, prefer_slit_smeared=False):
-    """Read NXcanSAS data from a NeXus file.
-
-    Only the minimum required to plot/analyse is needed: a Q/I(/Idev) triplet
-    inside a SASdata group. The reader tolerates both the strict NXcanSAS
-    ``I_axes`` attribute and the loose generic-NeXus ``axes`` attribute, and
-    accepts SASentry groups written as either ``NXentry`` (Igor/Irena) or
-    ``NXsubentry`` (pyirena).
-
-    Args:
-        path:      Directory containing the file.
-        filename:  File name.
-        data_path: Optional explicit HDF5 path to a specific SASdata group
-                   (as returned by :func:`list_nxcansas_datasets`). When given,
-                   exactly that dataset is read. When ``None`` and the file
-                   holds more than one dataset, the FIRST one is read and a
-                   warning is logged listing all available datasets — callers
-                   that want user selection should call
-                   :func:`list_nxcansas_datasets` first.
-
-    Returns:
-        dict with keys ``Intensity``, ``Q``, ``dQ``, ``Error`` (+ attribute
-        sub-dicts), or ``None`` if no SAS data could be located. Falls back to
-        :func:`readSimpleHDF5` for files with no recognisable NXcanSAS group.
-    """
+def _read_generic_nxcansas_raw(path, filename, data_path=None, prefer_slit_smeared=False):
+    """readGenericNXcanSAS without the uncertainty completion."""
     Filepath = os.path.join(path, filename)
     with open_h5(Filepath, 'r') as f:
         # If the caller already chose a dataset, just read it.
@@ -1044,6 +1040,77 @@ def readGenericNXcanSAS(path, filename, data_path=None, prefer_slit_smeared=Fals
             )
 
         return _read_one_sasdata(f, datasets[0]['path'])
+
+def readGenericNXcanSAS(path, filename, data_path=None, prefer_slit_smeared=False):
+    """Read NXcanSAS data from a NeXus file.
+
+    Only the minimum required to plot/analyse is needed: a Q/I(/Idev) triplet
+    inside a SASdata group. The reader tolerates both the strict NXcanSAS
+    ``I_axes`` attribute and the loose generic-NeXus ``axes`` attribute, and
+    accepts SASentry groups written as either ``NXentry`` (Igor/Irena) or
+    ``NXsubentry`` (pyirena).
+
+    Args:
+        path:      Directory containing the file.
+        filename:  File name.
+        data_path: Optional explicit HDF5 path to a specific SASdata group
+                   (as returned by :func:`list_nxcansas_datasets`). When given,
+                   exactly that dataset is read. When ``None`` and the file
+                   holds more than one dataset, the FIRST one is read and a
+                   warning is logged listing all available datasets — callers
+                   that want user selection should call
+                   :func:`list_nxcansas_datasets` first.
+
+    Data without uncertainties get them estimated from the data
+    (:mod:`pyirena.core.uncertainty_estimate`, 1.5.0); ``error_generated``
+    is then True. ``uncertainty`` describes where σ came from whenever that
+    is recorded — an estimate made here, or the ``uncertainty_source``
+    attributes pyIrena writes on ``Idev`` — and is None for uncertainties
+    from an instrument.
+
+    Returns:
+        dict with keys ``Intensity``, ``Q``, ``dQ``, ``Error`` (+ attribute
+        sub-dicts), ``error_generated`` and ``uncertainty``, or ``None`` if
+        no SAS data could be located. Falls back to
+        :func:`readSimpleHDF5` for files with no recognisable NXcanSAS group.
+    """
+    result = _read_generic_nxcansas_raw(path, filename, data_path=data_path,
+                                        prefer_slit_smeared=prefer_slit_smeared)
+    return complete_uncertainty(result, filename)
+
+
+def complete_uncertainty(result, name=""):
+    """Give a reader result uncertainties if it has none, and say where σ came from.
+
+    Sets ``result['Error']`` (estimated from the data when missing),
+    ``result['error_generated']`` and ``result['uncertainty']`` (see
+    :func:`readGenericNXcanSAS`). Returns *result* (None passes through).
+    """
+    if result is None:
+        return None
+    from pyirena.core.uncertainty_estimate import estimate_uncertainty, info_from_attrs
+    err = result.get('Error')
+    if err is not None and np.size(err) == np.size(result.get('Intensity')):
+        result.setdefault('error_generated', False)
+        result['uncertainty'] = info_from_attrs(
+            result.get('Error_Attributes') or result.get('Error_attributes'))
+        return result
+    Q, I = result.get('Q'), result.get('Intensity')
+    if Q is None or I is None or np.size(Q) != np.size(I) or np.ndim(I) != 1:
+        result.setdefault('uncertainty', None)
+        return result
+    est = estimate_uncertainty(Q, I)
+    result['Error'] = est.sigma
+    result['error_generated'] = True
+    result['uncertainty'] = est.info()
+    attrs = dict(result.get('Error_Attributes') or {})
+    attrs.update(est.attrs())
+    result['Error_Attributes'] = attrs
+    logging.info("%s has no uncertainties; %s", name or "data", est.note())
+    for w in est.warnings if est.source == "estimated" else []:
+        logging.warning("%s: %s", name or "data", w)
+    return result
+
 
 # Function to recursively read a group and store its datasets in a dictionary
 def read_group_to_dict(group):

@@ -1,4 +1,4 @@
-"""Headless plotting for the api surface — matplotlib (Agg) only.
+"""Headless plotting for the api surface — a plain matplotlib Figure (Agg), never pyplot.
 
 Both helpers save a PNG and optionally return base64 so an MCP client can
 inline-display the image.
@@ -69,9 +69,9 @@ def plot_iq(
     dpi : int
         Output resolution.
     """
-    import matplotlib
-    matplotlib.use("Agg", force=True)
-    import matplotlib.pyplot as plt
+    # A plain Figure, never pyplot: the session backend is left alone
+    # (see pyirena.api.control._images).
+    from pyirena.api.control._images import new_figure
 
     if not paths:
         raise ValueError("plot_iq requires at least one path")
@@ -89,7 +89,7 @@ def plot_iq(
         raise RuntimeError("None of the supplied files contain readable reduced data")
 
     if overlay:
-        fig, ax = plt.subplots(figsize=(8, 6))
+        fig, ax = new_figure(figsize=(8, 6))
         for name, rd in curves:
             ax.plot(rd["Q"], rd["I"], marker="o", linestyle="", markersize=2.5,
                     label=name)
@@ -106,7 +106,7 @@ def plot_iq(
         n = len(curves)
         cols = min(2, n)
         rows = (n + cols - 1) // cols
-        fig, axes = plt.subplots(rows, cols, figsize=(8 * cols, 5 * rows),
+        fig, axes = new_figure(rows, cols, figsize=(8 * cols, 5 * rows),
                                   squeeze=False)
         for ax, (name, rd) in zip(axes.flat, curves):
             ax.plot(rd["Q"], rd["I"], marker="o", linestyle="", markersize=2.5)
@@ -126,7 +126,6 @@ def plot_iq(
     out = _resolve_output(output_path, default_name="pyirena_iq.png")
     fig.savefig(out, dpi=dpi)
     w_px, h_px = fig.canvas.get_width_height()
-    plt.close(fig)
 
     result = PlotResult(
         path=str(out),
@@ -156,9 +155,9 @@ def plot_parameter_trend(
     Internally calls :func:`tabulate_parameter` and renders the resulting
     rows as a line+marker plot with stddev error bars when available.
     """
-    import matplotlib
-    matplotlib.use("Agg", force=True)
-    import matplotlib.pyplot as plt
+    # A plain Figure, never pyplot: the session backend is left alone
+    # (see pyirena.api.control._images).
+    from pyirena.api.control._images import new_figure
 
     tab = tabulate_parameter(
         folder=folder, tool=tool, parameter=parameter, x_axis=x_axis,
@@ -190,7 +189,7 @@ def plot_parameter_trend(
             f"All {len(rows)} rows had value=None for {tool}.{parameter}"
         )
 
-    fig, ax = plt.subplots(figsize=(9, 5))
+    fig, ax = new_figure(figsize=(9, 5))
     has_err = any(np.isfinite(e) for e in es)
     if has_err:
         ax.errorbar(xs, ys, yerr=[None if np.isnan(e) else e for e in es],
@@ -211,7 +210,6 @@ def plot_parameter_trend(
                           default_name=f"pyirena_trend_{tool}_{parameter}.png")
     fig.savefig(out, dpi=dpi)
     w_px, h_px = fig.canvas.get_width_height()
-    plt.close(fig)
 
     result = PlotResult(
         path=str(out),

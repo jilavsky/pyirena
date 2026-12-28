@@ -16,6 +16,7 @@ import numpy as np
 from scipy.optimize import minimize
 
 from pyirena.core.data_manipulation import _conforming_dq
+from pyirena.core.interpolation import interp_loglog
 
 log = logging.getLogger(__name__)
 
@@ -84,6 +85,72 @@ class MergeConfig:
     # fields only drive the provenance of the merged output.
     slit_length_ds1: float = 0.0
     slit_length_ds2: float = 0.0
+
+    def to_dict(self) -> dict:
+        """The settings a merge JSON config stores (:data:`MERGE_SETTING_KEYS`).
+
+        The slit lengths are left out: they are each file's own provenance,
+        read from its dQl, and would be wrong for the next pair in a batch.
+        """
+        return {k: getattr(self, k) for k in MERGE_SETTING_KEYS}
+
+    @classmethod
+    def from_dict(cls, cfg: dict, **overrides) -> "MergeConfig":
+        """A config from a saved settings dict, with a default for every field.
+
+        One reader for the GUI's *Load params*, batch and the API, so a setup
+        saved by the GUI replays exactly in batch (until 1.5.0 the export left
+        out the fixed scale / Q shift / background and the method, and batch
+        used 1.0 / 0 / 0). *overrides* (the overlap bounds, the pair's slit
+        lengths) win over *cfg*.
+        """
+        cfg = dict(cfg or {})
+        cfg.update({k: v for k, v in overrides.items() if v is not None})
+        d = cls(q_overlap_min=0.0, q_overlap_max=0.0)
+        kw = {}
+        for name, conv in _MERGE_FIELD_TYPES.items():
+            value = cfg.get(name)
+            kw[name] = conv(value) if value is not None else getattr(d, name)
+        return cls(**kw)
+
+
+#: Keys of a saved merge settings dict (MergeConfig.to_dict / from_dict).
+MERGE_SETTING_KEYS = (
+    "q_overlap_min", "q_overlap_max",
+    "fit_scale", "scale_dataset", "fixed_scale_value",
+    "fit_qshift", "fixed_qshift_value", "qshift_dataset",
+    "fit_background", "fixed_background_value",
+    "method", "split_at_left_cursor",
+)
+
+_MERGE_FIELD_TYPES = {
+    "q_overlap_min": float, "q_overlap_max": float,
+    "fit_scale": bool, "scale_dataset": int, "fixed_scale_value": float,
+    "fit_qshift": bool, "fixed_qshift_value": float, "qshift_dataset": int,
+    "fit_background": bool, "fixed_background_value": float,
+    "method": str, "split_at_left_cursor": bool,
+    "slit_length_ds1": float, "slit_length_ds2": float,
+}
+
+
+def auto_overlap_range(q1, q2, q_min=None, q_max=None):
+    """Overlap bounds for a merge: 10–90 % of the Q intersection.
+
+    Each missing bound is filled on its own (a given bound is kept). Returns
+    ``(q_min, q_max)``, or None when the two Q ranges do not overlap.
+    """
+    q1 = np.asarray(q1, dtype=float)
+    q2 = np.asarray(q2, dtype=float)
+    q1 = q1[np.isfinite(q1)]
+    q2 = q2[np.isfinite(q2)]
+    lo = max(float(q1.min()), float(q2.min()))
+    hi = min(float(q1.max()), float(q2.max()))
+    if hi <= lo:
+        return None
+    span = hi - lo
+    q_min = lo + 0.1 * span if q_min is None else float(q_min)
+    q_max = hi - 0.1 * span if q_max is None else float(q_max)
+    return q_min, q_max
 
 
 @dataclass
@@ -627,8 +694,7 @@ class DataMerge:
         if mask2_all.sum() < 1:
             return None
 
-        q2_valid = q2_adj[mask2_all]
-        I2_valid = I2[mask2_all]
+        q2_valid = q2_adj[mask2_all]          # sets the range; see the interpolation below
         q2_min = float(q2_valid.min())
         q2_max = float(q2_valid.max())
 
@@ -641,13 +707,16 @@ class DataMerge:
         I1_ov  = I1[mask1_clipped]
         dI1_ov = dI1[mask1_clipped]
 
-        # Interpolate DS2 onto DS1's Q positions (log-log)
+        # Interpolate DS2 onto DS1's Q positions (log-log), from every finite
+        # DS2 point: a target next to a measured I <= 0 point gets NaN and is
+        # skipped, never bridged (core/interpolation.py; decided 26-12-2026).
+        fin2 = np.isfinite(I2) & np.isfinite(q2_adj)
         try:
-            I2_interp = self._interp_loglog(q1_ov, q2_valid, I2_valid)
+            I2_interp = interp_loglog(q1_ov, q2_adj[fin2], I2[fin2])
         except Exception:
             return None
 
-        # Discard any NaN results (should not occur after range clipping, but be safe)
+        # Discard NaN results (targets next to an I <= 0 point of DS2)
         good = np.isfinite(I2_interp) & (I2_interp > 0)
         if good.sum() < 2:
             return None
@@ -883,13 +952,21 @@ class DataMerge:
             & (I2_adj > 0) & np.isfinite(I2_adj) & np.isfinite(q2_adj)
         )
 
+        # Never bridge a *measured* I <= 0 point of DS1 (decided 26-12-2026):
+        # targets next to one are left out. Judged on the measured I1, not on
+        # I1 minus the trial background, so the point set does not depend on
+        # the parameters (otherwise a large background could lower χ² by
+        # dropping points).
+        fin1 = np.isfinite(I1) & np.isfinite(q1_adj)
+        blocked = ~np.isfinite(interp_loglog(q2_adj[mask2], q1_adj[fin1], I1[fin1]))
+        if np.any(blocked):
+            mask2 = mask2.copy()
+            mask2[np.flatnonzero(mask2)[blocked]] = False
         if mask2.sum() < 1:
             return 1e30
 
         try:
-            I1_interp = self._interp_loglog(
-                q2_adj[mask2], q1_adj[mask1], I1_adj[mask1]
-            )
+            I1_interp = interp_loglog(q2_adj[mask2], q1_adj[mask1], I1_adj[mask1])
         except Exception:
             return 1e30
 
@@ -940,24 +1017,3 @@ class DataMerge:
 
         return q1, I1_adj, q2, I2
 
-    @staticmethod
-    def _interp_loglog(
-        q_target: np.ndarray,
-        q_known: np.ndarray,
-        I_known: np.ndarray,
-    ) -> np.ndarray:
-        """Interpolate I at q_target using log-log linear interpolation.
-
-        q_known and I_known must be positive and finite (caller is responsible).
-        Out-of-range q_target values return NaN (no extrapolation).
-
-        Returns I values in linear units.
-        """
-        log_I = np.interp(
-            np.log10(q_target),
-            np.log10(q_known),
-            np.log10(I_known),
-            left=float('nan'),
-            right=float('nan'),
-        )
-        return 10.0 ** log_I

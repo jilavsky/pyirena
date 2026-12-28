@@ -59,7 +59,7 @@ def read_number_dist(group: h5py.Group, name: str) -> Optional[np.ndarray]:
 # a source file.  Derived from TOOL_REGISTRY rather than listed by hand: a
 # hand-maintained copy silently fell two tools behind (SAXS Morph and Fractals
 # results were being carried into derived data files), which is what
-# pyirena/tests/test_tool_registration.py now guards.
+# tests/test_tool_registration.py now guards.
 PYIRENA_RESULT_GROUPS = [schema['group'] for schema in TOOL_REGISTRY.values()]
 
 

@@ -40,6 +40,7 @@ from pyirena.core.form_factors import (
 )
 from pyirena.core.modeling import (
     POPULATION_PANEL_BLOCKS,
+    TAIL_PRECISION_RANGE,
     DiffractionPeakPopulation,
     GuinierPorodPopulation,
     MassFractalPopulation,
@@ -72,7 +73,6 @@ from pyirena.gui._qt import (
     QSplitter,
     Qt,
     QTabWidget,
-    QThread,
     QTimer,
     QUrl,
     QVBoxLayout,
@@ -88,6 +88,8 @@ from pyirena.gui.sas_plot import (
     RadiusAxisItem,
     add_plot_annotation,
     add_slope_line_menu,
+    log_cursor_q,
+    place_log_cursor,
     plot_iq_data,
     reset_user_view,
     set_robust_y_range,
@@ -480,6 +482,21 @@ class PopulationTab(QWidget):
         self.num_dist_rb.stateChanged.connect(self._on_num_dist_changed)
         dist_type_row.addWidget(self.num_dist_rb)
         dist_type_row.addStretch()
+        # Igor Modeling II's "R dist neglect tails": the fraction of the
+        # distribution left out at each end of the radius grid.
+        dist_type_row.addWidget(QLabel('Neglect tails:'))
+        self.tail_edit = QLineEdit('0.01')
+        self.tail_edit.setFixedWidth(65)
+        self.tail_edit.setToolTip(
+            'Fraction of the distribution left out at each end of the radius '
+            'grid (Igor: "R dist neglect tails").\n'
+            'Large particles dominate the intensity, so the cut upper tail can '
+            'matter:\nat 0.01 a log-normal of width 0.25 is ~3 % low at low Q as '
+            'a volume distribution,\n~14 % as a number distribution. For broad '
+            'or number distributions use 0.0001 with 1000 bins\n(smaller values '
+            'make it worse again: the end bins become very wide).')
+        self.tail_edit.editingFinished.connect(self._on_tail_edited)
+        dist_type_row.addWidget(self.tail_edit)
         c.addLayout(dist_type_row)
 
         c.addWidget(_sep())
@@ -563,7 +580,9 @@ class PopulationTab(QWidget):
         self.contrast_hi_edit.editingFinished.connect(self._emit_changed)
         phys_lay.addWidget(self.contrast_hi_edit, 0, 4)
 
-        phys_lay.addWidget(QLabel('Scale [= Vf(1−Vf)]:'), 1, 0)
+        # The scale is the volume fraction φ (1.5.0; it was labelled
+        # Vf(1−Vf) and a separate row showed the root). Year-end review 52.
+        phys_lay.addWidget(QLabel('Volume fraction (Vf):'), 1, 0)
         self.scale_edit = ScrubbableLineEdit()
         self.scale_edit.setText('0.001')
         self.scale_edit.setFixedWidth(90)
@@ -572,8 +591,8 @@ class PopulationTab(QWidget):
         self.scale_fit_cb = QCheckBox('Fit')
         self.scale_fit_cb.setChecked(True)
         self.scale_fit_cb.setToolTip(
-            'Fit the scale [= Vf(1−Vf)].\n'
-            'Scale and Contrast have the same effect on the model, so only one\n'
+            'Fit the volume fraction Vf of this population.\n'
+            'Vf and Contrast have the same effect on the model, so only one\n'
             'of the two can be fitted — checking this unchecks Contrast.')
         self.scale_fit_cb.stateChanged.connect(self._on_scale_fit_changed)
         phys_lay.addWidget(self.scale_fit_cb, 1, 2)
@@ -593,12 +612,6 @@ class PopulationTab(QWidget):
         self._hard_bounds[id(self.contrast_lo_edit)] = (0.0, 1e10)
         self._hard_bounds[id(self.scale_lo_edit)]    = (1e-8, 1.0)
 
-        phys_lay.addWidget(QLabel('Volume fraction (Vf):'), 2, 0)
-        self.vf_label = QLabel('0.001')
-        self.vf_label.setStyleSheet(
-            'color: #555; background: #f5f5f5; padding: 2px 4px; border-radius: 2px;'
-        )
-        phys_lay.addWidget(self.vf_label, 2, 1)
 
         c.addWidget(phys_group)
 
@@ -1095,14 +1108,15 @@ class PopulationTab(QWidget):
             self._building = was_building
 
     def _on_scale_changed(self):
-        scale = _parse(self.scale_edit.text(), 0.001)
-        scale = max(0.0, min(1.0, scale))
-        # Compute Vf from scale = Vf*(1-Vf) → quadratic
-        disc = max(1.0 - 4.0 * scale, 0.0)
-        vf = 0.5 * (1.0 - disc ** 0.5)
-        self.vf_label.setText(f'{vf:.5f}')
         self._update_single_row_limits(
             self.scale_edit, self.scale_lo_edit, self.scale_hi_edit)
+        self._emit_changed()
+
+    def _on_tail_edited(self):
+        """Clip the neglected-tail fraction to its range and show the value used."""
+        lo, hi = TAIL_PRECISION_RANGE
+        value = min(max(_parse(self.tail_edit.text(), 0.01), lo), hi)
+        self.tail_edit.setText(_fmt(value))
         self._emit_changed()
 
     def _emit_changed(self, *_):
@@ -1343,6 +1357,8 @@ class PopulationTab(QWidget):
         )
         pop.use_number_dist = self.num_dist_rb.isChecked()
         pop.n_bins = self.nbins_spin.value()
+        lo, hi = TAIL_PRECISION_RANGE
+        pop.tail_precision = min(max(_parse(self.tail_edit.text(), 0.01), lo), hi)
         pop.label = self.label_edit.text().strip()
         return pop
 
@@ -1467,6 +1483,7 @@ class PopulationTab(QWidget):
         self.vol_dist_rb.setChecked(not pop.use_number_dist)
         self.num_dist_rb.setChecked(pop.use_number_dist)
         self.nbins_spin.setValue(pop.n_bins)
+        self.tail_edit.setText(_fmt(getattr(pop, 'tail_precision', 0.01)))
         self._enforce_contrast_scale_exclusive()
         self._on_scale_changed()
         self.label_edit.setText(pop.label)
@@ -1792,6 +1809,7 @@ class PopulationTab(QWidget):
             'scale_limits': list(sd.scale_limits),
             'use_number_dist': sd.use_number_dist,
             'n_bins': sd.n_bins,
+            'tail_precision': sd.tail_precision,
             'uf': self._read_uf_state_dict(),
             'peak': self._read_peak_state_dict(),
             'gp': self._read_gp_state_dict(),
@@ -2043,15 +2061,15 @@ class ModelingGraphWindow(QWidget):
         """Return current cursor Q range (linear Å⁻¹)."""
         if self._cursor_left_line is None:
             return (0.001, 1.0)
-        lo = 10 ** self._cursor_left_line.getPos()[0]
-        hi = 10 ** self._cursor_right_line.getPos()[0]
+        lo = log_cursor_q(self._cursor_left_line)
+        hi = log_cursor_q(self._cursor_right_line)
         return (min(lo, hi), max(lo, hi))
 
     def set_q_range(self, q_min: float, q_max: float):
         """Set cursor positions from linear Q values."""
         if self._cursor_left_line is not None and q_min > 0 and q_max > 0:
-            self._cursor_left_line.setPos(np.log10(q_min))
-            self._cursor_right_line.setPos(np.log10(q_max))
+            place_log_cursor(self._cursor_left_line, q_min)
+            place_log_cursor(self._cursor_right_line, q_max)
 
     # ── Data plotting ─────────────────────────────────────────────────────────
 
@@ -2224,108 +2242,6 @@ class ModelingGraphWindow(QWidget):
 # Background worker threads
 # ──────────────────────────────────────────────────────────────────────────────
 
-class _FitCancelled(Exception):
-    """Raised when the user cancels a fit in progress."""
-
-
-class _FitWorker(QThread):
-    """Runs ModelingEngine.fit() off the GUI thread."""
-    finished = Signal(object)   # ModelingResult
-    error    = Signal(str)
-
-    def __init__(self, engine, config, q, I, dI, parent=None):
-        super().__init__(parent)
-        self._engine = engine
-        self._config = config
-        self._q, self._I, self._dI = q, I, dI
-        self._cancelled = False
-
-    def cancel(self):
-        """Request cancellation — checked by the callback injected into the solver."""
-        self._cancelled = True
-
-    def run(self):
-        try:
-            # Inject a cancellation callback that raises on each function evaluation
-            original_residuals = self._engine._residuals
-            original_chi2 = self._engine._chi2
-            worker = self
-
-            def _checked_residuals(x, *args, **kwargs):
-                if worker._cancelled:
-                    raise _FitCancelled('Fit cancelled by user.')
-                return original_residuals(x, *args, **kwargs)
-
-            def _checked_chi2(x, *args, **kwargs):
-                if worker._cancelled:
-                    raise _FitCancelled('Fit cancelled by user.')
-                return original_chi2(x, *args, **kwargs)
-
-            self._engine._residuals = _checked_residuals
-            self._engine._chi2 = _checked_chi2
-            try:
-                # cancel_cb lets the parallel global search (workers > 1) poll
-                # for cancellation via the DE per-generation callback, since its
-                # worker processes can't see the wrapped _chi2 above.
-                result = self._engine.fit(
-                    self._config, self._q, self._I, self._dI,
-                    cancel_cb=lambda: worker._cancelled,
-                )
-                self.finished.emit(result)
-            finally:
-                # Restore original methods
-                self._engine._residuals = original_residuals
-                self._engine._chi2 = original_chi2
-        except _FitCancelled:
-            self.error.emit('Fit cancelled by user.')
-        except Exception as exc:
-            log.exception("Error traceback")
-            self.error.emit(str(exc))
-
-
-class _MCWorker(QThread):
-    """Runs ModelingEngine.calculate_uncertainty_mc() off the GUI thread."""
-    progress = Signal(int, int)  # (passes_done, total_runs)
-    finished = Signal(dict)      # stds dict
-    error    = Signal(str)
-
-    def __init__(self, engine, config, q, I, dI, n_runs, workers=None, parent=None):
-        super().__init__(parent)
-        self._engine = engine
-        self._config = config
-        self._q, self._I, self._dI = q, I, dI
-        self._n_runs = n_runs
-        self._workers = workers
-        self._cancelled = False
-
-    def cancel(self):
-        """Request cancellation — polled between MC passes.
-
-        A pass already in flight is not interrupted, so this takes effect within
-        roughly one pass; the uncertainties from completed passes are kept.
-        """
-        self._cancelled = True
-
-    @property
-    def cancelled(self) -> bool:
-        return self._cancelled
-
-    def run(self):
-        try:
-            worker = self
-            stds = self._engine.calculate_uncertainty_mc(
-                self._config, self._q, self._I, self._dI,
-                n_runs=self._n_runs,
-                progress_cb=lambda i, n: self.progress.emit(i, n),
-                cancel_cb=lambda: worker._cancelled,
-                workers=self._workers,
-            )
-            self.finished.emit(stds)
-        except Exception as exc:
-            log.exception("Error traceback")
-            self.error.emit(str(exc))
-
-
 # ──────────────────────────────────────────────────────────────────────────────
 # Main panel
 # ──────────────────────────────────────────────────────────────────────────────
@@ -2353,16 +2269,18 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self._data_dI: Optional[np.ndarray] = None
         self._file_path: Optional[Path] = None
         self._last_result: Optional[ModelingResult] = None
-        self._fit_pending = False     # fit started, result not yet delivered
         # Bumped on every set_data; a fit/MC that finishes under a different
         # generation ran on the previous data and is discarded (review #26).
         self._data_generation = 0
-        self._job_generation = 0
+        # Fit and Monte Carlo run through the shared job runner, as in every
+        # other fit tool (gui/fit_worker.py; this panel had its own threads
+        # until 26-12-2026). Created first, so signals fired while the panel
+        # is built can ask whether a job runs; controls are added below.
+        from pyirena.gui.fit_worker import FitJobRunner
+        self._jobs = FitJobRunner(self)
 
         self._engine = ModelingEngine()
         self._state = StateManager()
-        self._fit_worker: Optional[_FitWorker] = None
-        self._mc_worker: Optional[_MCWorker] = None
         self._mc_progress: tuple = (0, 0)   # (passes done, total) for the status line
         self._pre_fit_state: Optional[dict] = None   # snapshot for Revert
 
@@ -2402,6 +2320,9 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
                              splitters={'main': splitter})
         # ⌘W / Ctrl+W to close, F1 for help (GitHub issue #16).
         install_standard_shortcuts(self, on_help=self._help_btn)
+        # Locked while a fit or MC runs; the job's own button becomes Cancel.
+        self._jobs.add_lock(self.data_loader, self.btn_graph, self.btn_fit,
+                            self.btn_mc, self.btn_revert, self.btn_save)
         # Series drawer (hidden until its button on the loader row is pressed).
         attach_series_drawer(self, splitter)
 
@@ -2880,7 +2801,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             return
         if self._data_q is None:
             return
-        if self._fit_worker is not None and self._fit_worker.isRunning():
+        if self._jobs.busy:
             return
         self._auto_update_pending = True
         if not self._auto_update_timer.isActive():
@@ -2891,8 +2812,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         re-arm if more changes arrived during the (blocking) graph call."""
         self._auto_update_pending = False
         if (self.autoupdate_cb.isChecked() and self._data_q is not None
-                and not (self._fit_worker is not None
-                         and self._fit_worker.isRunning())):
+                and not self._jobs.busy):
             self.graph_model(silent=True)
         if self._auto_update_pending and not self._auto_update_timer.isActive():
             self._auto_update_timer.start()
@@ -3076,17 +2996,34 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         frac = text_import_settings(self._state)["error_fraction"]
         return np.abs(np.asarray(I, dtype=float)) * frac
 
-    def _repaired_error(self, I, err):
-        """Measured σ with σ <= 0 points repaired to |I| × the generated
-        fraction (the shared point rule, issue #38) — the core used to floor
-        them at 1e-30, giving one point a dominant weight."""
-        I = np.asarray(I, dtype=float)
-        if err is None:
+    def _repaired_error(self, I, err, q=None):
+        """σ for display and residuals, by the shared point rule.
+
+        :func:`pyirena.core.fit_data.residual_sigma`: σ <= 0 or non-finite is
+        repaired to |I| × the generated fraction; where that is still not
+        positive (I = 0) σ is NaN, so the point shows no residual. Missing σ
+        is estimated from the data (needs *q*), as batch and the API do; the
+        panel's own rule floored such points at 1e-30 in the engine, giving
+        them a weight of ~1e60 (consolidated 26-12-2026).
+        """
+        from pyirena.core.fit_data import residual_sigma
+        from pyirena.state.state_manager import text_import_settings
+        frac = text_import_settings(self._state)["error_fraction"]
+        if err is None and q is None:
             return self._generated_error(I)
-        err = np.array(err, dtype=float)
-        bad = ~np.isfinite(err) | (err <= 0)
-        err[bad] = self._generated_error(I)[bad]
-        return err
+        return residual_sigma(np.asarray(I, dtype=float), err, frac, q=q)
+
+    def _fit_arrays(self):
+        """``(q, I, σ)`` the fit runs on: :func:`prepare_fit_arrays` of the data.
+
+        The shared rule of every tool (fit_runner, batch, API): sorted by Q,
+        equal Q merged, σ repaired, points without a usable σ dropped.
+        """
+        from pyirena.core.fit_data import prepare_fit_arrays
+        from pyirena.state.state_manager import text_import_settings
+        frac = text_import_settings(self._state)["error_fraction"]
+        prep = prepare_fit_arrays(self._data_q, self._data_I, self._data_dI, frac)
+        return prep.q, prep.intensity, prep.error
 
     def _on_loader_data_loaded(self, data, hdf5_path: str, display_name: str):
         """Slot wired to DataFileLoaderRow.data_loaded — calls set_data."""
@@ -3094,7 +3031,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         q   = _np.asarray(data['Q'],        dtype=float)
         I   = _np.asarray(data['Intensity'], dtype=float)
         err = data.get('Error')
-        dI  = self._repaired_error(I, err)
+        dI  = self._repaired_error(I, err, q=q)
         self.set_data(q, I, dI,
                       filename=display_name,
                       filepath=hdf5_path,
@@ -3117,7 +3054,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
                 return
             I = _np.asarray(d['Intensity'], dtype=float)
             err = d.get('Error')
-            dI = self._repaired_error(I, err)
+            dI = self._repaired_error(I, err, q=_np.asarray(d['Q'], dtype=float))
             self.set_data(_np.asarray(d['Q'], dtype=float), I, dI,
                           filename=Path(fp).name,
                           filepath=str(fp), is_nxcansas=True,
@@ -3146,13 +3083,15 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         I = np.asarray(I, dtype=float)
         # Generated fraction for missing σ (was a fixed 5 % on this entry
         # point), repaired σ <= 0 — one rule for every way data arrive.
-        dI = self._repaired_error(I, dI)
+        dI = self._repaired_error(I, dI, q=q)
 
         self._file_path = Path(filepath) if filepath else None
         self._data_q = q
         self._data_I = I
         self._data_dI = dI
+        self._fit_data_arrays = None   # belongs to the previous data
         self._data_generation += 1
+        self._jobs.invalidate()       # a running fit/MC belongs to the old data
         self._fit_stamp = None   # no fit belongs to the new data (#27)
 
         # New data invalidate the previous fit. Without this, Store in File
@@ -3162,7 +3101,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self._last_result = None
         self._last_quality_metrics = None
         self.btn_save.setEnabled(False)
-        if self._mc_worker is None or not self._mc_worker.isRunning():
+        if not self._jobs.busy:
             self.btn_mc.setEnabled(False)
 
         self._refresh_slit_ui_from_data(slit_length, is_slit_smeared, filepath)
@@ -3178,6 +3117,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self.graph.plot_data(q, I, dI)
         set_robust_y_range(self.graph.iq_plot, I)
         self.graph.add_cursors(np.log10(q_min), np.log10(q_max))
+        self.graph.set_q_range(q_min, q_max)   # exact data ends (review 37)
 
         # Restore the saved Q range, each bound clamped to this file's data by
         # the shared rule (#32). It used to fall back to the full range when
@@ -3205,10 +3145,6 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
 
     # ── Series drawer hooks (see gui/series/host.py) ─────────────────────────
 
-    def series_fit_busy(self) -> bool:
-        mc_running = self._mc_worker is not None and self._mc_worker.isRunning()
-        return bool(self._fit_pending or mc_running)
-
     def series_has_data(self) -> bool:
         return self._data_q is not None
 
@@ -3220,7 +3156,12 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self.load_state()
 
     def _series_status_text(self) -> str:
-        return self.status_lbl.text()
+        # The status label belongs to the graph window; reading
+        # ``self.status_lbl`` raised AttributeError on a failed Series fit.
+        return self.graph.status_lbl.text()
+
+    def _series_set_status(self, text: str) -> None:
+        self.graph.set_status(text, 'error')
 
     def load_file(self, file_path: Path):
         """Load SAS data from a file (HDF5 or text). Used by __main__."""
@@ -3383,22 +3324,21 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
 
     def run_fit(self):
         """Start a background fit and update GUI when done."""
-        # If already fitting, treat click as a cancel request
-        if self._fit_worker is not None and self._fit_worker.isRunning():
-            self._fit_worker.cancel()
-            self.btn_fit.setEnabled(False)
+        # A click while a fit runs cancels it (the button reads "Cancel Fit").
+        if self._jobs.busy:
+            self._jobs.cancel()
             self.graph.set_status('Cancelling fit …', 'working')
             return
 
         if self._data_q is None:
-            QMessageBox.information(self, 'No data', 'Please open an HDF5 file first.')
+            self._tell_user('No data', 'Please open an HDF5 file first.', 'information')
             return
 
         config = self._build_config()
         active = [p for p in config.populations if p.enabled]
         if not active:
-            QMessageBox.information(self, 'No populations',
-                                    'Enable at least one population tab.')
+            self._tell_user('No populations', 'Enable at least one population tab.',
+                            'information')
             return
 
         # Snapshot current parameters so user can revert if fit is poor
@@ -3409,52 +3349,31 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         }
 
         self._engine.clear_cache()
-        self.btn_fit.setText('Cancel Fit')
-        set_button_role(self.btn_fit, 'stop')
-        self.btn_graph.setEnabled(False)
-        self.btn_mc.setEnabled(False)
-        self.btn_revert.setEnabled(False)
         self.graph.set_status('Fitting … please wait.', 'working')
+        # The shared job runner (gui/fit_worker.py, as every other fit tool):
+        # locks the controls, turns Fit into "Cancel Fit", drops the result if
+        # new data arrived meanwhile. The engine polls cancel_cb on every
+        # evaluation (core/modeling.FitCancelled).
+        self._fit_data_arrays = self._fit_arrays()
+        q, I, dI = (np.array(a) for a in self._fit_data_arrays)
+        engine = self._engine
 
-        self._fit_worker = _FitWorker(
-            self._engine, config, self._data_q, self._data_I, self._data_dI,
-            parent=self,
-        )
-        self._fit_worker.finished.connect(self._on_fit_done)
-        self._fit_worker.error.connect(self._on_fit_error)
-        self._fit_pending = True
-        self._start_job()
-        self._fit_worker.start()
+        def job(progress_cb, cancel_cb):
+            return engine.fit(config, q, I, dI, cancel_cb=cancel_cb)
 
-    # ── Background-job bookkeeping (review #26) ──────────────────────────────
+        self._jobs.start(job, self._on_fit_done, on_error=self._on_fit_error,
+                         on_stale=self._on_job_stale, button=self.btn_fit,
+                         cancellable=True, busy_text='Cancel Fit')
 
-    def _start_job(self) -> None:
-        """A fit or MC starts: no new file may be loaded until it ends."""
-        self._job_generation = self._data_generation
-        self.data_loader.setEnabled(False)
-
-    def _end_job(self) -> bool:
-        """A fit or MC ended. Returns False when it ran on the previous data."""
-        self.data_loader.setEnabled(True)
-        if self._job_generation == self._data_generation:
-            return True
+    def _on_job_stale(self) -> None:
+        """A fit or MC finished after new data were loaded: drop it."""
         self.graph.set_status(
             'The job started on the previous data finished after new data were '
             'loaded; its result was discarded. Fit again.', 'warning')
-        return False
-
-    def _restore_fit_button(self):
-        """Restore the Fit button to its normal appearance after fitting/cancel."""
-        self.btn_fit.setText('Fit')
-        set_button_role(self.btn_fit, 'primary')
+        self.btn_mc.setEnabled(self._last_result is not None)
+        self.btn_save.setEnabled(self._last_result is not None)
 
     def _on_fit_done(self, result):
-        self._fit_pending = False
-        self._restore_fit_button()
-        if not self._end_job():
-            self.btn_fit.setEnabled(True)
-            self.btn_graph.setEnabled(True)
-            return
         self._last_result = result
 
         try:
@@ -3490,14 +3409,16 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
 
             # Residuals over fitted Q range — rescaled (robust, MAD-based) +
             # quality summary, uniform across all fit tools.
-            mask = ((self._data_q >= result.config.q_min) &
-                    (self._data_q <= result.config.q_max))
-            q_fit  = self._data_q[mask]
-            dI_fit = self._data_dI[mask]
+            # On the arrays the fit ran on (_fit_arrays), so the model curve
+            # lines up point for point.
+            fq, fI, fdI = getattr(self, '_fit_data_arrays', None) or self._fit_arrays()
+            mask = (fq >= result.config.q_min) & (fq <= result.config.q_max)
+            q_fit  = fq[mask]
+            dI_fit = fdI[mask]
             from pyirena.gui.quality_display import compute_quality_display
             n_free = max(1, len(q_fit) - int(result.dof))
             q_plot, r_prime, _q_suffix, _m = compute_quality_display(
-                q_fit, self._data_I[mask], result.model_I, dI_fit, n_params=n_free)
+                q_fit, fI[mask], result.model_I, dI_fit, n_params=n_free)
             self.graph.plot_residuals(q_plot, r_prime)
             self._last_quality_metrics = _m  # stashed for save → NeXus
 
@@ -3535,15 +3456,12 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self._stamp_fit()
 
     def _on_fit_error(self, msg: str):
-        self._fit_pending = False
-        self._restore_fit_button()
-        if not self._end_job():
-            self.btn_fit.setEnabled(True)
-            self.btn_graph.setEnabled(True)
-            return
-        self.graph.set_status(f'Fit error: {msg}', 'error')
-        self.btn_fit.setEnabled(True)
-        self.btn_graph.setEnabled(True)
+        if 'cancelled' in msg.lower():
+            self.graph.set_status('Fit cancelled.', 'warning')
+        else:
+            self.graph.set_status(f'Fit error: {msg}', 'error')
+        self.btn_mc.setEnabled(self._last_result is not None)
+        self.btn_save.setEnabled(self._last_result is not None)
         self.btn_revert.setEnabled(self._pre_fit_state is not None)
 
     def revert_to_pre_fit(self):
@@ -3564,12 +3482,10 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
 
     def calc_uncertainty_mc(self):
         """Start Monte-Carlo uncertainty estimation in a background thread."""
-        # If MC is already running, treat the click as a cancel request — same
-        # pattern as the Fit button. Passes already in flight finish, so this
-        # takes effect within roughly one pass.
-        if self._mc_worker is not None and self._mc_worker.isRunning():
-            self._mc_worker.cancel()
-            self.btn_mc.setEnabled(False)
+        # A click while MC runs cancels it (passes in flight finish, so this
+        # takes effect within roughly one pass; finished passes are kept).
+        if self._jobs.busy:
+            self._jobs.cancel()
             self.graph.set_status(
                 'Cancelling MC — waiting for passes in flight …', 'working')
             return
@@ -3580,28 +3496,20 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
 
         n = self.n_runs_spin.value()
         self._mc_progress = (0, n)
-        self.btn_mc.setText('Cancel MC')
-        set_button_role(self.btn_mc, 'stop')
-        self.btn_fit.setEnabled(False)
         self.graph.set_status(f'Starting MC — 0 / {n} passes …', 'working')
+        config = deepcopy(self._last_result.config)
+        q, I, dI = (np.array(a) for a in self._fit_arrays())
+        engine = self._engine
+        workers = self.mc_workers_spin.value()
 
-        self._mc_worker = _MCWorker(
-            self._engine, deepcopy(self._last_result.config),
-            self._data_q, self._data_I, self._data_dI, n_runs=n,
-            workers=self.mc_workers_spin.value(),
-            parent=self,
-        )
-        self._mc_worker.progress.connect(self._on_mc_progress)
-        self._mc_worker.finished.connect(self._on_mc_done)
-        self._mc_worker.error.connect(self._on_mc_error)
-        self._start_job()
-        self._mc_worker.start()
+        def job(progress_cb, cancel_cb):
+            return engine.calculate_uncertainty_mc(
+                config, q, I, dI, n_runs=n, progress_cb=progress_cb,
+                cancel_cb=cancel_cb, workers=workers)
 
-    def _restore_mc_button(self):
-        """Restore the MC button to its normal appearance after a run/cancel."""
-        self.btn_mc.setText('Calc. Uncertainty (MC)')
-        set_button_role(self.btn_mc, 'analysis')
-        self.btn_mc.setEnabled(True)
+        self._jobs.start(job, self._on_mc_done, on_error=self._on_mc_error,
+                         on_progress=self._on_mc_progress, on_stale=self._on_job_stale,
+                         button=self.btn_mc, cancellable=True, busy_text='Cancel MC')
 
     def _on_mc_progress(self, done: int, total: int):
         # Passes complete out of order when running in parallel, so this is a
@@ -3610,18 +3518,12 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self.graph.set_status(f'MC uncertainty — {done} / {total} passes …', 'working')
 
     def _on_mc_done(self, stds: dict):
-        if not self._end_job():
-            self._restore_mc_button()
-            self.btn_mc.setEnabled(self._last_result is not None)
-            self.btn_fit.setEnabled(True)
-            return
         if self._last_result is not None:
             self._last_result.params_std = stds
 
-        cancelled = self._mc_worker is not None and self._mc_worker.cancelled
+        cancelled = self._jobs.cancelled
         done, total = getattr(self, '_mc_progress', (0, 0))
-        self._restore_mc_button()
-        self.btn_fit.setEnabled(True)
+        self.btn_save.setEnabled(self._last_result is not None)
 
         if stds:
             from pyirena.gui.fmt_utils import eng_fmt
@@ -3645,14 +3547,8 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             )
 
     def _on_mc_error(self, msg: str):
-        if not self._end_job():
-            self._restore_mc_button()
-            self.btn_mc.setEnabled(self._last_result is not None)
-            self.btn_fit.setEnabled(True)
-            return
         self.graph.set_status(f'MC error: {msg}', 'error')
-        self._restore_mc_button()
-        self.btn_fit.setEnabled(True)
+        self.btn_save.setEnabled(self._last_result is not None)
 
     # ── Save / Export ─────────────────────────────────────────────────────────
 
@@ -3673,12 +3569,17 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         )
 
     def _data_info_for_report(self):
-        """Q/I/error arrays for the report's data-summary section."""
-        q = getattr(self, '_q', None)
-        intensity = getattr(self, '_I', None)
+        """Q/I/error arrays for the report's data-summary section.
+
+        The panel keeps its data in ``_data_q`` / ``_data_I`` / ``_data_dI``;
+        ``_q`` / ``_I`` / ``_dI`` exist only on the worker threads, so reading
+        those left the report without its data summary (review 37).
+        """
+        q = self._data_q
+        intensity = self._data_I
         if q is None or intensity is None:
             return None
-        return {'Q': q, 'I': intensity, 'I_error': getattr(self, '_dI', None)}
+        return {'Q': q, 'I': intensity, 'I_error': self._data_dI}
 
     def _fit_stamp_extra(self) -> dict:
         """The fit Q range, which the setup dict leaves empty (#27)."""
@@ -3715,7 +3616,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             self.graph.set_status(f'Results saved to {self._file_path.name}', 'success')
             return True
         except Exception as e:
-            QMessageBox.critical(self, 'Save error', str(e))
+            self._tell_user('Save error', str(e), 'critical')
         return False
 
     def _get_data_folder(self) -> str:
@@ -3907,14 +3808,9 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
                 if val is None:
                     continue
                 std = pop_stds.get(name)
-                # volume_fraction is derived from the fitted 'scale' param —
-                # propagate scale's uncertainty:  vf = 0.5(1 - sqrt(1-4·scale)),
-                # dvf/dscale = 1/sqrt(1-4·scale).
+                # volume_fraction is the fitted 'scale' itself (1.5.0).
                 if std is None and name == 'volume_fraction':
-                    scale_std = pop_stds.get('scale')
-                    scale_val = getattr(pop, 'scale', None)
-                    if _valid(scale_std) and scale_val is not None and (1.0 - 4.0 * scale_val) > 0:
-                        std = scale_std / np.sqrt(1.0 - 4.0 * scale_val)
+                    std = pop_stds.get('scale')
                 if _valid(std):
                     lines.append(f'{pop_label}: {name} = {eng_fmt(val)} ± {eng_fmt(std, sig=3)}')
                 else:
@@ -3938,8 +3834,13 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self.graph.set_status('Parameters reset to defaults.', 'success')
 
     def closeEvent(self, event):
-        """Save state automatically when the window is closed."""
+        """Save state when the window closes; let a running fit or MC go.
+
+        The job is cancelled and its thread detached (FitJobRunner.abandon):
+        no wait at close, and no running QThread destroyed with the panel.
+        """
         self.save_state()
+        self._jobs.abandon()
         super().closeEvent(event)
 
 

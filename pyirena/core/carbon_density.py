@@ -76,7 +76,7 @@ def rho_struc_from_spacings(
        The planning transcription of the corrigendum had the in-plane ratio
        inverted, ``(d100/d100_graphite)²``, which would make a swollen lattice
        *denser*.  The form above is the one the unit-cell geometry gives and is
-       what this code uses; ``pyirena/tests/test_carbon_fit.py`` pins both the
+       what this code uses; ``tests/test_carbon_fit.py`` pins both the
        graphite self-consistency case (ρ_struc = ρ_graphite when both spacings
        match) and the monotonic direction.
 
@@ -118,11 +118,24 @@ def xray_sld_per_gram(formula: str) -> float:
 
     Returns ``nan`` rather than raising when the formula will not parse, since
     this is called live from the GUI while the user is still typing.
+
+    Raises:
+        ImportError: the contrast libraries (``periodictable``, ``xraydb``,
+            the ``pyirena[contrast]`` extra) are not installed. This used to
+            return ``nan`` too, and the model then quietly used its manual
+            contrasts, 3–20 % off on the default model (decided 26-12-2026:
+            raise, so a bare ``pip install pyirena`` fails visibly).
     """
     try:
         from pyirena.core.scattering_contrast import compute_compound
         # Any positive reference density works; the ratio is density-independent.
         return float(compute_compound(formula, 1.0).xray_sld_per_gram)
+    except ImportError as exc:
+        raise ImportError(
+            "The Carbon model's automatic contrast needs the periodictable and "
+            "xraydb packages: pip install 'pyirena[contrast]'. Or set "
+            "contrast_mode='manual' and give the two contrasts yourself."
+        ) from exc
     except Exception:
         log.debug("xray_sld_per_gram(%r) failed", formula, exc_info=True)
         return float('nan')

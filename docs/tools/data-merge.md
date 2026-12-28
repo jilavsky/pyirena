@@ -278,9 +278,12 @@ if result and result['success']:
     print(f"scale={result['scale']:.4g}  BG={result['background']:.4g}")   # scale ≈ 1/1.15
     print(f"Saved to: {result['output_path']}")
 
-# Use a saved config file (written here by hand; the GUI's Save JSON Config… writes one)
+# Use a saved config file (written here by hand; the GUI's Save JSON Config… writes one).
+# Keys: q_overlap_min/max, fit_scale, scale_dataset, fixed_scale_value, fit_qshift,
+# fixed_qshift_value, qshift_dataset, fit_background, fixed_background_value, method,
+# split_at_left_cursor (MergeConfig.to_dict); missing keys take their defaults.
 with open("merge_config.json", "w") as f:
-    json.dump({"version": "1.0", "q_overlap_min": 0.01, "q_overlap_max": 0.04,
+    json.dump({"version": "1.1", "q_overlap_min": 0.01, "q_overlap_max": 0.04,
                "fit_scale": True, "scale_dataset": 2, "fit_background": True}, f, indent=2)
 result = merge_data(
     "validationData/merge/merge_usaxs.h5",

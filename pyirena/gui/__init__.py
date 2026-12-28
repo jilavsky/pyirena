@@ -5,11 +5,11 @@ This module provides graphical user interfaces for data selection,
 analysis, and visualization.
 
 Requires:
-    PySide6 or PyQt6 (install with: pip install pyirena[gui])
+    PySide6 (install with: pip install pyirena[gui])
 """
 
 try:
-    # Single import point for the whole gui package (PySide6 → PyQt6).
+    # Single import point for the whole gui package (PySide6 only).
     from pyirena.gui._qt import QT_BINDING as QT_BACKEND
     from pyirena.gui._qt import QtCore, QtGui, QtWidgets
 

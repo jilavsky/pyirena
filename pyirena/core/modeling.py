@@ -49,9 +49,12 @@ from typing import Optional
 
 import numpy as np
 from scipy.optimize import differential_evolution, least_squares, minimize
-from scipy.special import erf as _scipy_erf
 
+from pyirena.core import peak_shapes as _ps
 from pyirena.core.unified import sphere_amplitude as _sphere_amplitude
+from pyirena.core.unified import unified_K as _unified_K
+from pyirena.core.unified import unified_level_intensity as _unified_level_intensity_core
+from pyirena.core.unified import unified_level_terms as _unified_level_terms
 
 log = logging.getLogger(__name__)
 
@@ -323,11 +326,25 @@ class SizeDistPopulation(SerialisableDataclass):
                    Hard-Sphere:   {'radius': float, 'volume_fraction': float}
     sf_params_fit, sf_params_limits: analogous to dist_params_*.
     contrast:      (Δρ)² in units of 10²⁰ cm⁻⁴.
-    scale:         Volume-fraction proxy: scale ≈ Vf*(1-Vf).
-                   The GUI shows Vf = 0.5*(1 - sqrt(1 - 4*scale)).
+    scale:         Volume fraction φ of the population (∫ vol_dist dr = φ),
+                   as in Size Distribution and Igor Modeling II ("Fraction").
+                   The intensity is the dilute-limit φ·Δρ²·V·F², no (1−φ).
+                   Kept under the name ``scale`` for saved files; before
+                   1.5.0 the derived volume fraction read it as φ(1−φ)
+                   (year-end review 52, decided 26-12-2026).
     use_number_dist: If True the user-supplied distribution is a number
                    distribution; otherwise it is a volume distribution.
     n_bins:        Number of radius bins for the radius grid (default 200).
+    tail_precision: Fraction of the distribution left out at each end of the
+                   radius grid (default 0.01), Igor Modeling II's "R dist
+                   neglect tails". The grid is spaced in equal steps of the
+                   distribution's cumulative probability, but the intensity
+                   weights large particles by ~R³ (volume distribution) or
+                   ~R⁶ (number distribution), so the cut upper tail can matter:
+                   at the default, a log-normal of width 0.25 is 3 % (volume)
+                   or 14 % (number) low at low Q. 1e-4 with 1000 bins brings
+                   it within ~1 %; smaller values make it worse again (wide end
+                   bins). See planning/TODO.md, "Modeling radius grid".
     """
     pop_type: str = 'size_dist'
     enabled: bool = True
@@ -371,6 +388,7 @@ class SizeDistPopulation(SerialisableDataclass):
 
     use_number_dist: bool = False
     n_bins: int = 200
+    tail_precision: float = 0.01
     label: str = ''
 
 
@@ -660,6 +678,20 @@ POPULATION_PANEL_BLOCKS = {
 }
 
 
+#: Allowed range of SizeDistPopulation.tail_precision.
+TAIL_PRECISION_RANGE = (1e-8, 0.2)
+
+
+def _tail_precision(pop) -> float:
+    """The population's neglected-tail fraction, clipped to a usable range."""
+    lo, hi = TAIL_PRECISION_RANGE
+    try:
+        t = float(getattr(pop, 'tail_precision', 0.01))
+    except (TypeError, ValueError):
+        return 0.01
+    return 0.01 if not np.isfinite(t) else min(max(t, lo), hi)
+
+
 def population_from_dict(d: dict):
     """Rebuild the right population class from a saved dict.
 
@@ -860,20 +892,12 @@ def _hard_sphere_sf(q: np.ndarray, radius: float,
 def unified_level_intensity(
     q: np.ndarray, pop: UnifiedLevelPopulation,
 ) -> np.ndarray:
-    """Single Beaucage Unified level intensity.  Port of unified.py calculate_level_intensity."""
-    K = 1.0 if pop.P > 3.0 else 1.06
-    Rg = max(pop.Rg, 1e-10)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        erf_term = np.maximum(_scipy_erf(K * q * Rg / np.sqrt(6.0)), 1e-10)
-        Q_star   = q / (erf_term ** 3)
-        guinier  = pop.G * np.exp(-q ** 2 * Rg ** 2 / 3.0)
-        cutoff   = np.exp(-pop.RgCO ** 2 * q ** 2 / 3.0) if pop.RgCO > 0 else 1.0
-        powerlaw = pop.B / np.maximum(Q_star, 1e-100) ** pop.P * cutoff
-    I = guinier + powerlaw
-    if pop.correlations and pop.PACK > 0:
-        I /= (1.0 + pop.PACK * _sphere_amplitude(q, pop.ETA))
-    return I
+    """Single Beaucage Unified level intensity: the shared
+    :func:`pyirena.core.unified.unified_level_intensity`, with this tool's
+    input rules (Rg clamped at 1e-10, RgCO <= 0 means no cutoff)."""
+    return _unified_level_intensity_core(
+        q, pop.G, max(pop.Rg, 1e-10), pop.B, pop.P, pop.RgCO if pop.RgCO > 0 else 0.0,
+        pop.ETA, pop.PACK, pop.correlations, K=_unified_K(pop.P))
 
 
 
@@ -885,13 +909,19 @@ def _diffraction_peak_intensity(
     """Gaussian, Lorentzian, or pseudo-Voigt diffraction peak."""
     dq = q - pop.position
     w  = max(pop.width, 1e-10)
-    g  = np.exp(-dq ** 2 / (2.0 * w ** 2))
-    l  = 1.0 / (1.0 + (dq / w) ** 2)
+    # Shared shapes (core/peak_shapes.py): width is σ of the Gaussian and
+    # HWHM of the Lorentzian, this tool's convention.
+    g  = _ps.gaussian(dq, w)
+    l  = _ps.lorentzian(dq, w)
     if pop.peak_type == 'gaussian':
         return pop.amplitude * g
     if pop.peak_type == 'lorentzian':
         return pop.amplitude * l
-    # pseudo-Voigt
+    # pseudo-Voigt. The Gaussian and the Lorentzian share the parameter
+    # ``width`` (σ of the Gaussian, HWHM of the Lorentzian), so their FWHMs
+    # differ (2.355·w and 2·w); WAXS Peak Fit uses a common FWHM instead. Kept
+    # as it is (decided 26-12-2026, year-end review 52): pseudo-Voigt is an
+    # approximate shape in either form, and changing it would move stored fits.
     eta = float(np.clip(pop.eta_voigt, 0.0, 1.0))
     return pop.amplitude * (eta * l + (1.0 - eta) * g)
 
@@ -908,20 +938,13 @@ def _diffraction_peak_intensity(
 
 def _unified_level_derivs(q: np.ndarray, pop) -> dict:
     """∂I/∂param for a Unified Level population; keys G, Rg, B, P, RgCO, ETA, PACK."""
-    K = 1.0 if pop.P > 3.0 else 1.06
+    K = _unified_K(pop.P)
     Rg = max(pop.Rg, 1e-10)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        u = K * q * Rg / np.sqrt(6.0)
-        erf_raw = _scipy_erf(u)
-        E = np.maximum(erf_raw, 1e-10)
-        not_clamped = erf_raw > 1e-10
-        Q_star = q / (E ** 3)
-        Q_star_safe = np.maximum(Q_star, 1e-100)
-        guinier = pop.G * np.exp(-q ** 2 * Rg ** 2 / 3.0)
-        cutoff = (np.exp(-pop.RgCO ** 2 * q ** 2 / 3.0)
-                  if pop.RgCO > 0 else np.ones_like(q))
-        power_law = pop.B / Q_star_safe ** pop.P * cutoff
+    t = _unified_level_terms(q, pop.G, Rg, pop.B, pop.P,
+                             pop.RgCO if pop.RgCO > 0 else 0.0, K)
+    u, E = t["u"], t["E"]
+    not_clamped = t["erf_raw"] > 1e-10
+    guinier, power_law = t["guinier"], t["power_law"]
     bare = guinier + power_law
     derf_du = 2.0 / np.sqrt(np.pi) * np.exp(-u ** 2)
 
@@ -961,14 +984,9 @@ def _diffraction_peak_derivs(q: np.ndarray, pop) -> dict:
     """∂I/∂param for a diffraction peak; keys position, amplitude, width, eta_voigt."""
     dq = q - pop.position
     w = max(pop.width, 1e-10)
-    g = np.exp(-dq ** 2 / (2.0 * w ** 2))
-    lor = 1.0 / (1.0 + (dq / w) ** 2)
+    g, dg_pos, dg_w = _ps.gaussian_derivs(dq, w)
+    lor, dl_pos, dl_w = _ps.lorentzian_derivs(dq, w)
     A = pop.amplitude
-
-    dg_pos = g * (dq / w ** 2)
-    dg_w = g * (dq ** 2 / w ** 3)
-    dl_pos = (2.0 * dq / w ** 2) * lor ** 2
-    dl_w = (2.0 * dq ** 2 / w ** 3) * lor ** 2
 
     if pop.peak_type == 'gaussian':
         return {'amplitude': g, 'position': A * dg_pos, 'width': A * dg_w,
@@ -1338,7 +1356,10 @@ def compute_derived(radius_grid, vol_dist, num_dist, pop) -> dict:
     """Compute convenient derived quantities from a fitted population.
 
     For size-distribution populations returns: vol_mean_r, num_mean_r,
-    volume_fraction, Rg, specific_surface.
+    volume_fraction (= pop.scale), Rg (Guinier radius of gyration of the
+    population, see :func:`pyirena.core.form_factors.ensemble_rg`), Rg_volume
+    (the volume-weighted mean of the per-particle Rg², which was "Rg" before
+    1.5.0) and specific_surface.
     For Unified-level populations returns: Rg, G, B, P, invariant.
     For diffraction-peak populations returns: position, amplitude, width.
     """
@@ -1372,12 +1393,9 @@ def compute_derived(radius_grid, vol_dist, num_dist, pop) -> dict:
     num_mean_r = (np.sum(radius_grid * num_dist * dr) / num_tot
                   if num_tot > 0 else 0.0)
 
-    # Volume fraction from scale ≈ Vf*(1-Vf)  → quadratic
-    scale = pop.scale
-    if 4.0 * scale > 1.0:
-        vf = 0.5
-    else:
-        vf = 0.5 * (1.0 - np.sqrt(max(1.0 - 4.0 * scale, 0.0)))
+    # The scale is the volume fraction (1.5.0). It used to be read as
+    # φ(1−φ) here only, while the distributions treated it as φ.
+    vf = float(pop.scale)
 
     # Per-particle Rg² and S/V from the shared shape geometry, then
     # volume-weighted over the distribution.
@@ -1386,11 +1404,17 @@ def compute_derived(radius_grid, vol_dist, num_dist, pop) -> dict:
     geom = _pop_geometry(radius_grid, pop)
 
     if vol_tot > 0:
-        Rg2 = np.sum(geom['rg2'] * vol_dist * dr) / vol_tot
-        Rg = np.sqrt(max(Rg2, 0.0))
+        # Rg: Guinier radius of gyration, per-particle Rg² weighted by each
+        # bin's forward intensity (form_factors.ensemble_rg, same weights).
+        w = vol_dist * dr * geom['i0_weight']
+        w_tot = float(np.sum(w))
+        Rg = float(np.sqrt(max(np.sum(w * geom['rg2']) / w_tot, 0.0))) if w_tot > 0 else 0.0
+        # Rg_volume: the volume-weighted mean of the per-particle Rg², which
+        # this function reported as Rg before 1.5.0.
+        Rg_volume = float(np.sqrt(max(np.sum(geom['rg2'] * vol_dist * dr) / vol_tot, 0.0)))
         specific_surface = np.sum(geom['sv'] * vol_dist * dr) / vol_tot
     else:
-        Rg = 0.0
+        Rg = Rg_volume = 0.0
         specific_surface = 0.0
 
     # For core-shell: also report volume-weighted mean outer radius
@@ -1399,6 +1423,7 @@ def compute_derived(radius_grid, vol_dist, num_dist, pop) -> dict:
         'num_mean_r':       num_mean_r,
         'volume_fraction':  vf,
         'Rg':               Rg,
+        'Rg_volume':        Rg_volume,
         'specific_surface': specific_surface,
     }
     if is_cs and vol_tot > 0:
@@ -1410,10 +1435,16 @@ def compute_derived(radius_grid, vol_dist, num_dist, pop) -> dict:
 # Main engine
 # ──────────────────────────────────────────────────────────────────────────────
 
+class FitCancelled(Exception):
+    """Raised inside :meth:`ModelingEngine.fit` when its ``cancel_cb`` says stop."""
+
+
 class ModelingEngine:
     """Compute and fit multi-population size-distribution models for SAS data."""
 
     def __init__(self) -> None:
+        # Set by fit() for its duration; _residuals polls it ("Cancel Fit").
+        self._cancel_cb = None
         # "Graph Model" cache — keyed on full param hash, persists across calls
         self._g_cache: dict[str, np.ndarray] = {}
         # Fit-time smart cache — keyed on (r_grid, form_factor, ff_params, contrast)
@@ -1506,17 +1537,19 @@ class ModelingEngine:
     def _radius_grid_and_widths(self, pop: SizeDistPopulation):
         """(radius grid, bin widths) for *pop*, memoised on their inputs.
 
-        The grid depends only on the distribution type, its parameters and the
-        bin count, so this holds a single entry and returns it whenever those
-        are unchanged. Both arrays are treated as read-only by every caller.
+        The grid depends only on the distribution type, its parameters, the
+        bin count and the neglected tails, so this holds a single entry and
+        returns it whenever those are unchanged. Both arrays are treated as
+        read-only by every caller.
         """
-        key = (pop.dist_type, tuple(sorted(pop.dist_params.items())), pop.n_bins)
+        tail = _tail_precision(pop)
+        key = (pop.dist_type, tuple(sorted(pop.dist_params.items())), pop.n_bins, tail)
         cache = self._rg_cache
         if cache.get('key') == key:
             return cache['rg'], cache['dr']
         rg = D.generate_radius_grid(
             pop.dist_type, pop.dist_params,
-            n_bins=pop.n_bins, tail_precision=0.01,
+            n_bins=pop.n_bins, tail_precision=tail,
         )
         dr = bin_widths(rg)
         cache['key'], cache['rg'], cache['dr'] = key, rg, dr
@@ -1531,7 +1564,7 @@ class ModelingEngine:
         """
         return (
             pop.dist_type, tuple(sorted(pop.dist_params.items())), pop.n_bins,
-            pop.form_factor, tuple(sorted(pop.ff_params.items())),
+            _tail_precision(pop), pop.form_factor, tuple(sorted(pop.ff_params.items())),
             pop.contrast, pop.scale, pop.use_number_dist,
             getattr(pop, 'structure_factor', 'none'),
             tuple(sorted(getattr(pop, 'sf_params', {}).items())),
@@ -1605,6 +1638,7 @@ class ModelingEngine:
             'ff_params': sorted(pop.ff_params.items()),
             'contrast': pop.contrast,
             'n_bins': pop.n_bins,
+            'tail_precision': _tail_precision(pop),
         }
         return hashlib.md5(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
@@ -2001,6 +2035,8 @@ class ModelingEngine:
         :meth:`fit` to report. A model that fails at the *starting* parameters
         is a different matter — ``fit`` checks that up front and raises.
         """
+        if self._cancel_cb is not None and self._cancel_cb():
+            raise FitCancelled("Fit cancelled by user.")
         self._unpack_params(x, keys, config)
         try:
             I_model, _, _, _ = self.total_intensity_maybe_smeared(
@@ -2307,10 +2343,9 @@ class ModelingEngine:
             q:      Scattering vector [Å⁻¹].
             I:      Measured intensity [cm⁻¹].
             dI:     Measurement uncertainty (σ) [cm⁻¹].
-            cancel_cb: optional callable returning True to abort. Used by the
-                parallel global search (workers > 1) to poll for "Cancel Fit"
-                via the DE per-generation callback (the serial path cancels
-                through the GUI's per-evaluation _chi2 wrapper instead).
+            cancel_cb: optional callable returning True to abort with
+                :class:`FitCancelled`: polled on every residual evaluation,
+                and once per generation by the parallel global search.
             seed: seed for the global (differential evolution) search when
                 ``config.fit_method == 'global'``, so a global fit is
                 reproducible. None (default) leaves it unseeded. The local
@@ -2324,6 +2359,17 @@ class ModelingEngine:
                 starting parameters. Continuing would fit a model with that
                 population missing and report success for it.
         """
+        # cancel_cb is polled on every residual evaluation (FitCancelled), so
+        # a serial fit stops within one evaluation; the parallel global search
+        # also polls it once per generation.
+        self._cancel_cb = cancel_cb
+        try:
+            return self._fit_body(config, q, I, dI, cancel_cb, seed)
+        finally:
+            self._cancel_cb = None
+
+    def _fit_body(self, config, q, I, dI, cancel_cb=None, seed=None) -> "ModelingResult":
+        """The body of :meth:`fit`."""
         # Fresh fit — discard anything cached from a previous fit() call
         self._g_cache.clear()
         self._fit_g_cache.clear()
@@ -2413,9 +2459,9 @@ class ModelingEngine:
                 # Internal restart loop: re-seed the solver from its own result
                 # until χ² stops improving, so scripts (which cannot re-press
                 # Fit) get the fully-settled result on the first call. The
-                # Modeling GUI worker wraps self._residuals to raise on each
-                # evaluation for "Cancel Fit"; because every restart calls
-                # self._residuals, cancellation stays responsive across the loop.
+                # self._residuals polls cancel_cb (FitCancelled) on every
+                # evaluation; because every restart calls it, cancellation
+                # stays responsive across the loop.
                 #
                 # The restart threshold is RELATIVE (1e-4·χ²). A model that
                 # structurally cannot reach the data (e.g. a huge low-Q upturn
@@ -2461,6 +2507,8 @@ class ModelingEngine:
                             return least_squares(
                                 self._residuals, x_seed_, jac=self._jacobian,
                                 **ls_common)
+                        except FitCancelled:
+                            raise
                         except Exception:
                             # Analytic Jacobian failed; refit with finite
                             # differences from the same seed (same answer,

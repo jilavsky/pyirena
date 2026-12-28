@@ -116,7 +116,7 @@ POPULATION_TYPES = {
 #: accepts.  Changing one re-derives which parameters exist.
 POPULATION_OPTIONS = {
     "size_dist": ["dist_type", "form_factor", "structure_factor",
-                  "use_number_dist", "n_bins", "label"],
+                  "use_number_dist", "n_bins", "tail_precision", "label"],
     "unified_level": ["correlations", "label"],
     "guinier_porod": ["correlations", "label"],
     "diffraction_peak": ["peak_type", "label"],
@@ -706,7 +706,9 @@ def set_population_option(session_id: str, index: int,
     parameters with sensible defaults and drops any that no longer apply.
 
     Booleans accept true/false (or the strings "true"/"false"); ``n_bins``
-    takes an integer; ``label`` any text.
+    takes an integer; ``tail_precision`` (the fraction of the distribution
+    left out at each end of the radius grid, Igor's "R dist neglect tails")
+    a number in [1e-8, 0.2]; ``label`` any text.
     """
     s, pop, err = _require_population(session_id, index)
     if err:
@@ -739,6 +741,21 @@ def set_population_option(session_id: str, index: int,
                 suggestion="Pass an integer, e.g. 200.",
                 code="BAD_VALUE",
             )
+    elif option == "tail_precision":
+        from pyirena.core.modeling import TAIL_PRECISION_RANGE  # noqa: PLC0415
+        lo, hi = TAIL_PRECISION_RANGE
+        try:
+            tail = float(value)
+        except (TypeError, ValueError):
+            tail = float("nan")
+        if not lo <= tail <= hi:
+            return make_error(
+                f"tail_precision '{value}' is not a number in [{lo:g}, {hi:g}].",
+                suggestion="0.01 is Igor's default; for broad or number "
+                           "distributions use 0.0001 with n_bins 1000.",
+                code="BAD_VALUE",
+            )
+        pop.tail_precision = tail
     elif option == "dist_type":
         from pyirena.core.distributions import DIST_PARAM_NAMES  # noqa: PLC0415
         if value not in DIST_PARAM_NAMES:
@@ -1002,6 +1019,7 @@ def run_modeling_fit(session_id: str, fit_method: str = "local",
     s.model = result.config
     s.model.no_limits = previous_no_limits
     s.last_fit_result = result
+    s.last_fit_data = run.data
     s.last_uncertainty = None
 
     mc_block = None
@@ -1091,9 +1109,7 @@ def get_modeling_fit_image(
     if s.last_fit_result is None:
         return no_fit(session_id)
 
-    import matplotlib  # noqa: PLC0415
-    matplotlib.use("Agg", force=True)
-    import matplotlib.pyplot as plt  # noqa: PLC0415
+    from pyirena.api.control._images import new_figure  # noqa: PLC0415
 
     result = s.last_fit_result
     q = np.asarray(result.model_q, dtype=float)
@@ -1102,7 +1118,7 @@ def get_modeling_fit_image(
     I_obs = s.intensity[mask]
     err_obs = s.error[mask] if s.error is not None else None
 
-    fig, (ax1, ax2) = plt.subplots(
+    fig, (ax1, ax2) = new_figure(
         2, 1, figsize=(width / dpi, height / dpi), sharex=True,
         gridspec_kw={"height_ratios": [3, 1]},
     )

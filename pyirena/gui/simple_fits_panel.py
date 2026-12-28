@@ -25,6 +25,7 @@ from pyirena.core.simple_fits import (
     MODEL_REGISTRY,
     SimpleFitModel,
     _resolve_model_name,
+    upgrade_legacy_params,
 )
 from pyirena.gui._qt import (
     QCheckBox,
@@ -1209,6 +1210,7 @@ class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
         self._update_bg_prefit_visibility()
         self._update_invariant_ui()
         self.fit_result = None
+        self._last_quality_metrics = None
         self.chi2_label.setText('—')
         self.rchi2_label.setText('—')
         # Clear stale model curve and annotations from previous model
@@ -1409,18 +1411,30 @@ class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
         }
         self._refresh_slit_ui_from_data(slit_length, is_slit_smeared, filepath)
         self.fit_result = None
+        self._last_quality_metrics = None
         self.chi2_label.setText('—')
         self.rchi2_label.setText('—')
 
         if hasattr(self, 'data_loader'):
             self.data_loader.set_filename(label)
 
+        # The cursors keep their range on a new file, clamped to its data by
+        # the shared rule (q_range_ui.clamp_q_range); they used to stay where
+        # they were, outside the data when its range was narrower.
+        prev = self.graph_window.get_cursor_range()
         self.graph_window.plot_data(
             self.data['Q'],
             self.data['Intensity'],
             self.data['Error'],
             label=label,
         )
+        if prev and prev[0] is not None:
+            from pyirena.gui.q_range_ui import clamp_q_range, positive_q_range
+            rng = clamp_q_range(*prev, self.data['Q'],
+                                default=positive_q_range(self.data['Q'],
+                                                         self.data['Intensity'], inset=0.1))
+            if rng is not None:
+                self.graph_window.set_cursor_range(*rng)
         self.setWindowTitle(f'Simple Fits — {label}')
         self.status_label.setText(f"Loaded: {label} ({len(q)} points)")
         self._update_q_display()
@@ -1690,7 +1704,7 @@ class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
         if self._jobs.busy:          # a fit/MC job is already running
             return
         if self.data is None:
-            QMessageBox.warning(self, 'No data', 'Load data first.')
+            self._tell_user('No data', 'Load data first.')
             return
 
         # Push slit-smearing state onto the model before any path (the Invariant
@@ -1720,8 +1734,8 @@ class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
 
         q, I, dI = self._get_filtered_data()
         if q is None or len(q) < 2:
-            QMessageBox.warning(self, 'Too few points',
-                                'Not enough data points in the selected Q range.')
+            self._tell_user('Too few points',
+                            'Not enough data points in the selected Q range.')
             return
 
         # On a worker thread, and on a copy: _collect_model() returns the
@@ -1734,16 +1748,17 @@ class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
                              no_limits=no_limits)
 
         self._jobs.start(job, lambda result: self._finish_fit(result, q, I, dI),
-                         on_error=lambda m: QMessageBox.critical(
-                             self, 'Fit failed', f'Fit failed:\n{m}'),
+                         on_error=lambda m: self._tell_user(
+                             'Fit failed', f'Fit failed:\n{m}', 'critical'),
                          button=self.fit_btn, busy_text='Fitting…')
 
     def _finish_fit(self, result, q, I, dI):
         """Apply a finished background fit (GUI thread)."""
+        self._last_quality_metrics = None
         if not result['success']:
-            QMessageBox.critical(self, 'Fit failed',
-                                 f"Fit failed:\n{result.get('error', 'Unknown error')}")
-            self.status_label.setText('Fit FAILED.')
+            reason = result.get('error', 'Unknown error')
+            self._tell_user('Fit failed', f"Fit failed:\n{reason}", 'critical')
+            self.status_label.setText(f'Fit FAILED: {reason}')
             return
 
         self.fit_result = result
@@ -1765,11 +1780,15 @@ class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
         # Robust fit-quality suffix (uniform across all fit tools)
         from pyirena.gui.quality_display import compute_quality_display
         _q_suffix = ''
+        self._last_quality_metrics = None
         I_model = result.get('I_model')
         if I_model is not None:
             n_free = len(result.get('params', {}) or {})
-            _, _, _q_suffix, _ = compute_quality_display(
+            _, _, _q_suffix, _m = compute_quality_display(
                 q, I, I_model, dI, n_params=max(1, n_free))
+            # Kept for the report and for Store, as the other fit tools do;
+            # it used to be discarded, so the report never had it (review 37).
+            self._last_quality_metrics = _m
 
         # Update derived quantities if any
         derived = result.get('derived', {})
@@ -1792,6 +1811,7 @@ class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
 
     def _run_invariant(self):
         """Run the Invariant calculation over the cursor Q range and plot it."""
+        self._last_quality_metrics = None     # a calculation has no fit quality
         self._get_q_range()
         model = self._collect_model()
         model.invariant_porod_tail = self.porod_tail_check.isChecked()
@@ -1954,35 +1974,14 @@ class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
     def results_for_report(self):
         """Current fit in the dict shape :mod:`pyirena.core.reporting` takes.
 
-        ``SimpleFitModel.fit()`` returns ``chi2`` / ``reduced_chi2`` while the
-        saved-and-reloaded form uses ``chi_squared`` / ``reduced_chi_squared``;
-        the mapping lives here so the panel's text matches the report the Data
-        Selector writes from the file.
+        Built by :func:`pyirena.core.simple_fits.result_to_report_dict`, the
+        one definition the control API uses too.
         """
-        if self.fit_result is None:
-            return None
-        from datetime import datetime as _dt
+        from pyirena.core.simple_fits import result_to_report_dict
 
-        r = self.fit_result
-        q_fit = r.get('q')
-        q_min = float(np.min(q_fit)) if q_fit is not None and len(q_fit) else None
-        q_max = float(np.max(q_fit)) if q_fit is not None and len(q_fit) else None
-
-        return {
-            'model':               r.get('model'),
-            'chi_squared':         r.get('chi2'),
-            'reduced_chi_squared': r.get('reduced_chi2'),
-            'dof':                 r.get('dof'),
-            'q_min':               q_min,
-            'q_max':               q_max,
-            'use_complex_bg':      bool(getattr(self.model, 'use_complex_bg', False)),
-            'params':              r.get('params', {}),
-            'params_std':          r.get('params_std', {}),
-            'derived':             r.get('derived', {}),
-            'slit_length':         float(r.get('slit_length', 0.0) or 0.0),
-            'fit_quality':         getattr(self, '_last_quality_metrics', None),
-            'timestamp':           _dt.now().strftime('%Y-%m-%d %H:%M:%S'),
-        }
+        return result_to_report_dict(
+            self.fit_result, bool(getattr(self.model, 'use_complex_bg', False)),
+            fit_quality=getattr(self, '_last_quality_metrics', None))
 
     def _data_info_for_report(self):
         """Q/I/error arrays for the report's data-summary section."""
@@ -2004,9 +2003,9 @@ class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
         if self._store_blocked_by_edits():
             return False
         if not self.data.get('is_nxcansas') or not self.data.get('filepath'):
-            QMessageBox.warning(self, 'Text file',
-                                'Results can only be stored in HDF5 (NXcanSAS) files.\n'
-                                'The current data was loaded from a text file.')
+            self._tell_user('Text file',
+                            'Results can only be stored in HDF5 (NXcanSAS) files.\n'
+                            'The current data was loaded from a text file.')
             return False
 
         from pyirena.io.nxcansas_simple_fits import save_simple_fit_results
@@ -2026,11 +2025,12 @@ class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
                 intensity_data=I,
                 intensity_error=dI,
                 setup_state=setup_state,
+                fit_quality=getattr(self, '_last_quality_metrics', None),
             )
             self.status_label.setText(f'Results saved to {filepath.name}')
             return True
         except Exception as exc:
-            QMessageBox.critical(self, 'Save error', f'Could not save results:\n{exc}')
+            self._tell_user('Save error', f'Could not save results:\n{exc}', 'critical')
         return False
 
     # ── Plot update ───────────────────────────────────────────────────────────
@@ -2284,8 +2284,12 @@ class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
             state.get('invariant_porod_tail', False))
         self.model.bg_prefit = dict(state.get('bg_prefit') or {})
 
-        saved_params = state.get('params', {})
-        saved_limits = state.get('param_limits', {})
+        saved_params = dict(state.get('params', {}) or {})
+        saved_limits = dict(state.get('param_limits', {}) or {})
+        self._saved_param_fixed = dict(state.get('param_fixed', {}) or {})
+        # Pre-1.5.0 parameters (Teubner-Strey's Prefactor/A/C1/C2) → current.
+        upgrade_legacy_params(model_name, saved_params, saved_limits,
+                              self._saved_param_fixed)
         if saved_params:
             self.model.params.update(saved_params)
         if saved_limits:
@@ -2307,7 +2311,7 @@ class SimpleFitsPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
                 del self.model.limits[stale_key]
 
         # Restore "Fit?" (fixed) states — stored as {name: True if fixed}
-        self._saved_param_fixed = state.get('param_fixed', {})
+        # (self._saved_param_fixed was read, and upgraded, above.)
 
         # Update UI controls (signals blocked to avoid cascading rebuilds)
         self.model_combo.blockSignals(True)

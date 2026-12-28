@@ -821,8 +821,15 @@ class CarbonFitModel:
         porosity = float(np.clip(porosity, 0.0, 0.999))
 
         rho_sample = _cd.rho_sample(rho_struc, porosity)
-        sld_struc = _cd.xray_sld(mat.formula, rho_struc)
-        sld_sample = _cd.xray_sld(mat.formula, rho_sample)
+        try:
+            sld_struc = _cd.xray_sld(mat.formula, rho_struc)
+            sld_sample = _cd.xray_sld(mat.formula, rho_sample)
+        except ImportError:
+            # Manual contrasts need no contrast libraries; the SLDs are then
+            # only informational. In 'auto' mode the error stands (1.5.0).
+            if mat.contrast_mode != 'manual':
+                raise
+            sld_struc = sld_sample = float('nan')
 
         if mat.contrast_mode == 'manual':
             c_porod = float(mat.contrast_porod_manual)
@@ -1357,16 +1364,18 @@ class CarbonFitModel:
         the fit spans five decades in Q and ten or more in intensity, and
         absolute weighting would let the low-Q Porod region set every
         parameter while the diffraction peaks contributed nothing.
+
+        *error* is the σ :meth:`fit` prepared with the shared point/σ rule
+        (``fit_data.prepare_fit_arrays``), so it is either None or usable
+        everywhere; σ ≤ 0 is no longer patched here (it used to become |I|,
+        a 100 % uncertainty, or switch 'auto' to relative for the whole curve).
         """
         I = np.asarray(I, dtype=float)
         mode = self.weighting
         if mode == 'auto':
-            ok = (error is not None and np.all(np.isfinite(error))
-                  and np.all(np.asarray(error) > 0))
-            mode = 'sigma' if ok else 'relative'
+            mode = 'sigma' if error is not None else 'relative'
         if mode == 'sigma' and error is not None:
             sig = np.abs(np.asarray(error, dtype=float))
-            sig = np.where(np.isfinite(sig) & (sig > 0), sig, np.abs(I))
         else:
             sig = np.abs(I)
         floor = np.nanmax(np.abs(I)) * 1e-12 if np.any(np.isfinite(I)) else 1e-30
@@ -1393,7 +1402,9 @@ class CarbonFitModel:
         Args:
             q:        Scattering vector [Å⁻¹].
             I:        Measured intensity [cm⁻¹].
-            error:    1-σ uncertainties, optional.
+            error:    1-σ uncertainties, optional. Missing σ is estimated
+                from the data and σ ≤ 0 repaired to ``|I| × 0.05``
+                (``fit_data.prepare_fit_arrays``); I ≤ 0 points are kept.
             no_limits: Fit without the bounds the user set, using each
                 field's declared default instead — see :meth:`default_bounds`,
                 which also explains why the fractal-dimension safety clamp
@@ -1403,11 +1414,10 @@ class CarbonFitModel:
                 and restores the starting parameters — that is how the Stop
                 button works.
             mc_noise_sigma: σ (same length as *q*) that the Monte-Carlo pass
-                perturbs with when *error* holds no usable uncertainty — the
-                caller's explicit choice, I × the "Generated uncertainty
-                fraction" in the GUI, batch and API. With neither, the
-                Monte-Carlo pass is refused (no σ is assumed) and the
-                covariance uncertainties are kept.
+                perturbs with when the data hold no usable uncertainty. Since
+                1.5.0 σ is estimated for such data (shared point/σ rule), so
+                the measured-or-estimated σ always wins and this is kept only
+                so existing callers keep working.
             mc_seed: Seed of the Monte-Carlo perturbations; recorded in
                 ``result.mc``. None = nondeterministic.
 
@@ -1421,9 +1431,15 @@ class CarbonFitModel:
         """
         q = np.asarray(q, dtype=float)
         I = np.asarray(I, dtype=float)
-        mask = self.q_mask(q) & np.isfinite(I)
-        qf, If = q[mask], I[mask]
-        ef = np.asarray(error, dtype=float)[mask] if error is not None else None
+        # The shared point/σ rule (core/fit_data.py) within the model's Q
+        # range. The GUI, batch and API apply it first with the user's
+        # generated-uncertainty fraction, so for them this is a no-op; a
+        # direct call gets σ ≤ 0 repaired and missing σ estimated from the
+        # whole curve, as they do.
+        from pyirena.core.fit_data import prepare_fit_arrays
+        prep = prepare_fit_arrays(q, I, error, error_fraction=0.05,
+                                  base_mask=self.q_mask(q))
+        qf, If, ef = prep.q, prep.intensity, prep.error
 
         refs = self.fitted_refs()
         if not refs:
@@ -1505,11 +1521,17 @@ class CarbonFitModel:
                 mc_info = mcu.not_available(
                     "the main fit did not converge", int(self.n_mc_runs), 0, mc_seed)
             else:
-                noise = (np.asarray(mc_noise_sigma, dtype=float)[mask]
+                noise = (np.asarray(mc_noise_sigma, dtype=float)[prep.index]
                          if mc_noise_sigma is not None else None)
                 mc_info = self._monte_carlo(
                     qf, If, sigma, refs, sol.x, lo, hi,
                     measured=ef, noise_sigma=noise, seed=mc_seed)
+                if prep.uncertainty is not None and mc_info.get('sigma_source') == 'measured':
+                    # σ was estimated here, not measured (fit_runner relabels
+                    # the same way when it did the estimating).
+                    mc_info['sigma_source'] = (
+                        'estimated' if prep.uncertainty.get('source') == 'estimated'
+                        else 'generated')
             if mc_info.get('available'):
                 errors.update(mc_info.pop('uncertainties'))
             else:
@@ -1698,3 +1720,35 @@ class CarbonFitModel:
             I_porod=comps['porod'] + comps['background'],
             I_mp=comps['mp'], I_waxs=comps['waxs'], residuals=resid,
         )
+
+
+def result_to_report_dict(model: "CarbonFitModel",
+                          result: Optional["CarbonFitResult"]) -> Optional[dict]:
+    """A Carbon fit in the dict shape ``load_carbon_fit_results()`` returns.
+
+    The one definition of what a Carbon report holds (saved key names, not
+    the model's internal ones); ``core.reporting`` renders it for the panel,
+    the Data Selector and the control API alike.
+    """
+    if result is None:
+        return None
+    return {
+        "timestamp": result.timestamp,
+        "success": result.success,
+        "message": result.message,
+        "formula": model.material.formula,
+        "saxs_mode": model.saxs.mode,
+        "waxs_envelope": model.waxs.envelope,
+        "n_peaks": sum(1 for p in model.peaks if p.enabled),
+        "chi_squared": result.chi_squared,
+        "reduced_chi_squared": result.reduced_chi_squared,
+        "n_points": result.n_points,
+        "n_params": result.n_params,
+        "q_min": model.q_min or None,
+        "q_max": model.q_max or None,
+        "params": result.params,
+        "params_std": result.errors,
+        "derived": result.derived,
+        "fit_quality": result.quality,
+        "warnings": list(result.warnings),
+    }

@@ -292,7 +292,8 @@ class SizeDistResult(_BaseToolResult):
     chi_squared: Optional[float] = None
     reduced_chi_squared: Optional[float] = None
     volume_fraction: Optional[float] = None
-    rg: Optional[float] = None
+    rg: Optional[float] = None            # Guinier radius of gyration [Å] (1.5.0)
+    r_rms_volume: Optional[float] = None  # volume-weighted RMS radius [Å], Igor's "Rg"
     # Monte-Carlo σ of the scalars (None unless an uncertainty run was stored)
     rg_std: Optional[float] = None
     volume_fraction_std: Optional[float] = None

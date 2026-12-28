@@ -35,7 +35,7 @@ The Size Distribution window after a regularization fit of
 4. **Particle Shape**: particle type (sphere, spheroid with aspect ratio) and contrast (Δρ)².
 5. **Q Range (cursors)**: the inversion window set by the cursors, and the matching R max / R min.
 6. **Size Grid**: r min, r max, number of bins, logarithmic spacing.
-7. **Error Scaling**: error scale, or generated fractional errors.
+7. **Error Scaling**: error scale, and which uncertainty the fit uses (*Uncertainty*).
 8. **Fitting Method** and its parameters.
 9. **Graph Model**, **Fit Sizes** and **Fit Cmplx. Bckg. & Sizes**.
 10. **Results**: χ² (with its target), volume fraction Vf, Rg and peak r.
@@ -102,7 +102,7 @@ The steps use `validationData/sizes/sizes_sphere_flat_background.h5`: log-normal
 | **Particle type** | Form factor of the particles | sphere | **Aspect ratio** appears for spheroid (default 1.5) |
 | **Contrast (Δρ²)** | Scattering length density contrast in units of 10²⁰ cm⁻⁴. Scales the absolute amplitude of P(r): volume fraction = ∫P(r)dr / contrast. Getting this right is essential for a physically meaningful volume fraction. | 1.0 | |
 | **Error scale** | Multiplies all measurement errors before fitting. Values > 1 make the fit trust the data less (more regularisation); < 1 does the opposite. Use only if your error bars are known to be systematically under- or over-estimated. | 1.0 | Increase if MaxEnt cannot find a solution within the error bars |
-| **Fractional error** / **Fraction** | Ignore the file's uncertainties and use error = \|I\| × fraction | off / 0.03 | When on, **Error scale** is ignored |
+| **Uncertainty** / **Fraction** | *Data σ*: the data's uncertainties (estimated when there are none). *Estimated from data*: ignore them and estimate σ from the point-to-point scatter. *Fraction of I*: error = \|I\| × fraction | Data σ / 0.03 | With *Fraction of I*, **Error scale** is ignored. See [Data without uncertainties](../guides/uncertainty-estimate.md) |
 
 % CHECK(Jan): "volume fraction = ∫P(r)dr / contrast" (Contrast row) — validationData/README.md
 % normalises P_V(r) so that ∫P_V(r)dr is the volume fraction itself.
@@ -143,7 +143,7 @@ The steps use `validationData/sizes/sizes_sphere_flat_background.h5`: log-normal
 
 | Control | What it does |
 |---|---|
-| **χ², Vf, Rg, Peak r** | Fit result: χ² and its target, volume fraction, radius of gyration, peak radius |
+| **χ², Vf, Rg, Peak r** | Fit result: χ² and its target, volume fraction, radius of gyration, peak radius. See *Rg* below. |
 | **Results to graph** | Annotate the I(Q) plot with Rg, peak r, volume fraction and χ², near Q ≈ 2π/Rg |
 | **Store in File** | Save parameters and model curves into the source NXcanSAS file. Store writes the last fit only while the controls still hold the setup it was computed with; after any change (a typed value, *Revert*, cursors, model) it refuses and names what changed — fit again first. |
 | **Load Setup from File…** | Restore every Sizes control (shape, r-range, method, bounds, …) from a stored file |
@@ -158,6 +158,19 @@ pyirena-ai agent), the [Data Selector](data-selector.md) graphs and tabulates re
 files, and `pyirena_read_size_distribution(path)` returns them to an AI agent.
 
 (size-distribution-scripting)=
+
+**Rg.** Since 1.5.0 Rg is the Guinier radius of gyration of the fitted
+particles, for the chosen shape: each size's own Rg² (3/5·r² for a sphere)
+weighted by its forward scattering, ∝ P(r)·V(r). This is what a Guinier fit to
+the model curve extended to Q → 0 would give. It weights the largest
+particles strongly, so it is sensitive to weight left in the largest bins.
+Earlier versions, like Igor Irena, reported the volume-weighted RMS radius
+√(∫r²P dr / ∫P dr) as "Rg". That value is still computed and stored as
+`r_rms_volume` and shown in the Rg field's tooltip. For lognormal spheres with
+width σ the two differ by the factor √0.6·exp(3σ²): 0.93 at σ = 0.25, 1.64 at
+σ = 0.5. Files stored before 1.5.0 are converted when read: their `rg` becomes
+`r_rms_volume`, and `rg` is recomputed from the stored distribution.
+
 ## From Python or AIDA
 
 ::::{tab-set}
@@ -177,7 +190,8 @@ set_size_grid(sid, r_min=10, r_max=1000, n_bins=200, log_spacing=True)
 fit_flat_background(sid, q_min=0.2, q_max=0.35)        # the flat high-Q plateau
 set_fit_q_range(sid, q_min=0.0008, q_max=0.15)         # invert only above the background
 fit = run_sizes_fit(sid)
-print(fit["volume_fraction"], fit["rg"], fit["peak_r"])   # about 0.0060, 126, 114
+print(fit["volume_fraction"], fit["rg"], fit["peak_r"])   # about 0.0060, 152, 114
+print(fit["r_rms_volume"])     # about 126: the volume-weighted RMS radius, Igor's "Rg"
 save_sizes_fit(sid, output_path="sizes_flat_background_fit.h5")   # input file stays untouched
 ```
 

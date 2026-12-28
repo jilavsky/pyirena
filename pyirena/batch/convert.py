@@ -11,6 +11,7 @@ import traceback
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, List, Optional, Union
 
+from pyirena.batch._common import batch_failure
 from pyirena.logging_setup import ensure_console_output as _ensure_console
 
 if TYPE_CHECKING:
@@ -30,7 +31,7 @@ def igor_to_nexus(
     overwrite: bool = False,
     verbose: bool = False,
     error_fraction: Optional[float] = None,
-) -> Optional[Dict]:
+) -> Dict:
     """Import an Igor Pro packed experiment (.pxp **or** .h5xp) and export
     its reduced data as per-sample NeXus files.
 
@@ -57,12 +58,12 @@ def igor_to_nexus(
             does.
 
     Returns:
-        Dict with keys ``success`` (always True if the function returns),
-        ``output_folder``, ``n_written``, ``n_skipped``, ``n_errors``,
-        ``files`` (list of per-file dicts: ``source``, ``output``,
-        ``technique``, ``n_points``, ``status``, ``message``).
-        Returns ``None`` only if the input file cannot be located or its
-        extension is unrecognised.
+        Dict with keys ``success``, ``output_folder``, ``n_written``,
+        ``n_skipped``, ``n_errors``, ``files`` (list of per-file dicts:
+        ``source``, ``output``, ``technique``, ``n_points``, ``status``,
+        ``message``). When the input file cannot be located, its extension
+        is unrecognised or the conversion raises, ``{'success': False,
+        'message', 'stage', 'output_file': None}`` (``None`` before 1.5.0).
 
     Example::
 
@@ -79,7 +80,7 @@ def igor_to_nexus(
     src_path = Path(igor_file)
     if not src_path.is_file():
         log.error(f"[pyirena.batch.igor_to_nexus] File not found: {src_path}")
-        return None
+        return batch_failure(f"File not found: {src_path}", 'input')
 
     if error_fraction is None:
         from pyirena.state.state_manager import text_import_settings
@@ -97,15 +98,15 @@ def igor_to_nexus(
         # Unsupported extension — translate to None-return per the
         # batch-API convention (caller already prints the path).
         log.info(f"[pyirena.batch.igor_to_nexus] {exc}")
-        return None
+        return batch_failure(str(exc), 'input')
     except ImportError:
         # igor2 missing or too old (< 0.5.16): not a problem with this one
         # file, and the message says how to fix it, so let it reach the
         # caller instead of collapsing into a None "no data" result.
         raise
-    except Exception:
+    except Exception as exc:
         log.error(f"[pyirena.batch.igor_to_nexus] Error:\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Conversion failed: {exc}", 'load')
 
     files_list = [
         {
@@ -147,7 +148,7 @@ def pxp_to_nexus(
     techniques: Optional[List[str]] = None,
     overwrite: bool = False,
     verbose: bool = False,
-) -> Optional[Dict]:
+) -> Dict:
     """Backwards-compatible alias for :func:`igor_to_nexus`.
 
     .. deprecated:: 0.8.1

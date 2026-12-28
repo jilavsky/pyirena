@@ -4092,49 +4092,21 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
         }
 
     def results_for_report(self) -> dict:
-        """Current fit results in the dict shape :mod:`pyirena.core.reporting` takes.
+        """Current fit in the dict shape :mod:`pyirena.core.reporting` takes.
 
-        Same shape as ``load_unified_fit_results()`` returns, so the text a user
-        copies from the panel matches what the Data Selector reports from the
-        saved file.
+        Built by :func:`pyirena.core.unified.result_to_report_dict`, the one
+        definition the control API uses too, from the data on screen and the
+        panel's level dicts (which carry Sv and the invariant).
         """
-        from datetime import datetime as _dt
+        from pyirena.core.unified import result_to_report_dict
 
-        q = self.data['Q'] if self.data else None
-        intensity = self.data['Intensity'] if self.data else None
-        error = self.data.get('Error') if self.data else None
-
-        intensity_model = None
-        residuals = None
-        if q is not None and self.model is not None:
-            try:
-                intensity_model = self.model.calculate_intensity(q)
-                denom = error if error is not None else intensity
-                residuals = (intensity - intensity_model) / denom
-            except Exception:
-                log.debug("suppressed exception building report model", exc_info=True)
-
-        chi_squared = 0.0
-        if getattr(self, 'fit_result', None):
-            chi_squared = self.fit_result.get('chi_squared', 0.0)
-
-        return {
-            'Q': q,
-            'intensity_data': intensity,
-            'intensity_model': intensity_model,
-            'intensity_error': error,
-            'residuals': residuals,
-            'num_levels': self.num_levels_spin.value(),
-            'background': float(self.background_value.text() or 0),
-            'chi_squared': chi_squared,
-            'levels': self._collect_level_dicts(),
-            'slit_length': (
-                float(self.model.slit_length)
-                if self.model is not None and self.model.use_slit_smearing else 0.0
-            ),
-            'fit_quality': getattr(self, '_last_quality_metrics', None),
-            'timestamp': _dt.now().strftime('%Y-%m-%d %H:%M:%S'),
-        }
+        d = self.data or {}
+        return result_to_report_dict(
+            self.model, getattr(self, 'fit_result', None),
+            q=d.get('Q'), intensity=d.get('Intensity'), error=d.get('Error'),
+            levels=self._collect_level_dicts(),
+            background=float(self.background_value.text() or 0),
+            fit_quality=getattr(self, '_last_quality_metrics', None))
 
     def store_results_to_file(self):
         """Store Unified Fit results to NXcanSAS HDF5 file."""
@@ -4149,6 +4121,11 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
             return False
 
         if not hasattr(self, 'fit_result') or self.fit_result is None:
+            if self.series_run_active():
+                # Never ask during a Series run (the walker only stores after a
+                # successful fit, so this is a failure to report, not a choice).
+                self._tell_user("No Fit Results", "No fit result to store.")
+                return False
             # No fit results yet - ask user if they want to just save current state
             reply = QMessageBox.question(
                 self,

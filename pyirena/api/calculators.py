@@ -318,9 +318,13 @@ def calc_compound(
             "mu_linear": float(anom.mu_linear),
             "transmission": float(anom.transmission),
             "thickness_mm": float(thickness_mm),
+            # Energy-absorption coefficient (Elam + Klein–Nishina), for the
+            # dose; None outside the Elam tables (0.1–800 keV).
+            "mu_en": float(anom.mu_en) if np.isfinite(anom.mu_en) else None,
             "units": {
                 "xray_sld_anom": "10^10 cm^-2",
                 "mu_linear": "cm^-1",
+                "mu_en": "cm^-1",
                 "transmission": "dimensionless (0-1)",
             },
         }
@@ -438,6 +442,7 @@ def calc_contrast_energy_scan(
     thickness_mm: float = 1.0,
     vol_frac_1: float = 0.01,
     max_points: Optional[int] = None,
+    fluorescence_escape: bool = True,
 ) -> dict:
     """Scan anomalous X-ray contrast, absorption and transmission vs energy.
 
@@ -465,13 +470,17 @@ def calc_contrast_energy_scan(
         Decimation cap applied to the returned arrays (default:
         PYIRENA_MAX_ARRAY_POINTS, 500). The "best" summary is computed on
         the full-resolution scan before decimation.
+    fluorescence_escape : bool
+        Subtract fluorescence escaping the sample from the dose arrays.
 
     Returns
     -------
     dict
-        "energy" plus "xray_contrast_anom", "xray_sld_anom_1/2", "mu_1/2"
-        and "transmission_1/2/sample" as lists, a "best" summary, and
-        "units". On failure, a dict with an "error" key.
+        "energy" plus "xray_contrast_anom", "xray_sld_anom_1/2", "mu_1/2",
+        "transmission_1/2/sample", "mu_en_1/2", "absorbed_share_sample",
+        "dose_per_fluence" and "dose_per_fluence_upper" (Gy per ph/mm²; ×1e12
+        for Gy per 10^12 ph/mm²) as lists, a "best" summary, and "units". On
+        failure, a dict with an "error" key.
     """
     if float(e_end_keV) <= float(e_start_keV):
         return _error(
@@ -513,6 +522,7 @@ def calc_contrast_energy_scan(
             n_points=n_points,
             thickness_mm=float(thickness_mm),
             vol_frac_comp1=float(vol_frac_1),
+            fluorescence_escape=bool(fluorescence_escape),
         )
     except ImportError as exc:
         return _missing_dependency(exc)
@@ -561,7 +571,286 @@ def calc_contrast_energy_scan(
         "transmission_1": "dimensionless (0-1)",
         "transmission_2": "dimensionless (0-1)",
         "transmission_sample": "dimensionless (0-1)",
+        "mu_en_1": "cm^-1",
+        "mu_en_2": "cm^-1",
+        "absorbed_share_sample": "dimensionless (0-1)",
+        "dose_per_fluence": "Gy per ph/mm^2 (multiply by 1e12 for Gy per 10^12 ph/mm^2)",
+        "dose_per_fluence_upper": "Gy per ph/mm^2, Eq. 10 upper bound",
     }
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Radiation dose
+# ---------------------------------------------------------------------------
+
+_DOSE_UNITS = {
+    "energy_keV": "keV",
+    "flux_ph_s": "ph/s (ph/s/mm^2 when flux_is_per_mm2)",
+    "area_mm2": "mm^2",
+    "exposure_s": "s",
+    "thickness_mm": "mm",
+    "flux_density_ph_s_mm2": "ph/s/mm^2",
+    "mass_per_area_g_cm2": "g/cm^2",
+    "irradiated_mass_mg": "mg",
+    "attenuated_power_W": "W",
+    "absorbed_power_W": "W",
+    "dose_rate_Gy_s": "Gy/s",
+    "dose_Gy": "Gy",
+    "dose_rate_upper_Gy_s": "Gy/s",
+    "dose_upper_Gy": "Gy",
+    "energy_density_rate_J_cm3_s": "J/cm^3/s",
+    "energy_density_J_cm3": "J/cm^3 (divide by density in g/cm^3 to get kGy)",
+    "dose_limit_Gy": "Gy",
+    "time_to_limit_s": "s",
+    "transmission": "dimensionless (0-1)",
+    "fluorescence_escape_share": "fraction of the absorbed energy (0-1)",
+}
+
+
+def _positive_or_none(value, name: str):
+    """(float, None) for a positive finite number, (None, None) for None, else (None, error)."""
+    if value is None:
+        return None, None
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        v = float("nan")
+    if not np.isfinite(v) or v <= 0:
+        return None, _error(f"{name} must be a positive number, got {value!r}.",
+                            suggestion=f"Pass {name} as a positive number or leave it out.",
+                            code="BAD_VALUE")
+    return v, None
+
+
+def calc_radiation_dose(
+    energy_keV: float,
+    flux_ph_s: float,
+    thickness_mm: float,
+    beam_width_mm: Optional[float] = None,
+    beam_height_mm: Optional[float] = None,
+    beam_area_mm2: Optional[float] = None,
+    flux_is_per_mm2: bool = False,
+    exposure_s: float = 1.0,
+    dose_limit_Gy: Optional[float] = None,
+    formula: str = "",
+    density: Optional[float] = None,
+    mode: str = "atomic_ratio",
+    isotopes: Optional[dict] = None,
+    formula_2: str = "",
+    density_2: Optional[float] = None,
+    isotopes_2: Optional[dict] = None,
+    vol_frac_1: Optional[float] = None,
+    measured_transmission: Optional[float] = None,
+    fluorescence_escape: bool = True,
+) -> dict:
+    """Radiation dose an X-ray beam delivers to a sample.
+
+    Möller et al., IUCrJ 6, 794–803 (2019), Eq. 10, with (1 − T) corrected by
+    μ_en/μ_tot: elastic and Compton photons leave the sample, so the literal
+    Eq. 10 overstates the absorbed dose (about 1.6× for water at 21 keV). The
+    corrected dose is ``dose_Gy``; the literal Eq. 10 is ``dose_upper_Gy``, an
+    upper bound. ``energy_density_J_cm3`` needs no density and is reported in
+    every case: divided by ρ in g/cm³ it gives kGy. This is a physical dose,
+    not a damage prediction. Same engine as the Scattering Contrast panel.
+
+    What is reported depends on what is known about the sample:
+
+    - **Calculated transmission** (no ``measured_transmission``): ``formula``,
+      ``density`` and ``thickness_mm`` are required; optionally a second
+      compound (``formula_2``, ``density_2``) with ``vol_frac_1`` for a
+      solute in a solvent. Gives the dose.
+    - **Measured transmission**: ``measured_transmission`` and
+      ``thickness_mm`` are required.
+      With ``formula`` (density optional) → dose; the mass in the beam is
+      −ln T / (μ/ρ), which does not depend on packing (powders).
+      With ``density`` only → ``dose_upper_Gy`` only.
+      With neither → ``energy_density_J_cm3`` only. No density is assumed.
+
+    Args:
+        energy_keV: Photon energy [keV].
+        flux_ph_s: Flux on the sample [ph/s], or [ph/s/mm²] when
+            ``flux_is_per_mm2``. Required, no default: it must come from the
+            user or the beamline.
+        thickness_mm: Sample thickness (beam path length) [mm].
+        beam_width_mm, beam_height_mm: Illuminated size [mm]. For a Gaussian
+            beam use 1.065·FWHM for each; the dose is then the peak dose.
+        beam_area_mm2: Illuminated area [mm²], instead of width × height.
+        flux_is_per_mm2: The flux is a flux density; no beam size needed.
+        exposure_s: Exposure time [s].
+        dose_limit_Gy: Optional limit; adds ``time_to_limit_s``.
+        formula, density, mode, isotopes: Compound 1, as in calc_compound.
+        formula_2, density_2, isotopes_2: Optional compound 2 (solvent/matrix).
+        vol_frac_1: Volume fraction of compound 1; required with formula_2.
+        measured_transmission: Measured sample transmission (0, 1].
+        fluorescence_escape: Subtract the fluorescence that escapes through
+            the sample faces (default). Matters for heavy elements above an
+            absorption edge (e.g. ZrO2 at 21 keV); False counts it absorbed.
+
+    Returns:
+        The DoseResult fields (``dose_Gy``, ``dose_upper_Gy``,
+        ``energy_density_J_cm3``, …, ``method``, ``assumptions``,
+        ``warnings``) plus ``reported_as`` (``"dose"``, ``"upper_bound"`` or
+        ``"energy_per_volume"``), ``transmission_source``, ``sample`` and
+        ``units``. On failure, a dict with an "error" key and a ``code``:
+        DOSE_MISSING_BEAM, DOSE_MISSING_THICKNESS, DOSE_NO_MASS,
+        DOSE_MISSING_VOL_FRAC, DOSE_NOT_COMPUTED, ANOMALOUS_UNAVAILABLE,
+        BAD_FORMULA, BAD_MODE, BAD_VALUE, MISSING_DEPENDENCY.
+    """
+    # --- beam -------------------------------------------------------------
+    if flux_is_per_mm2:
+        area = None
+    else:
+        have_wh = beam_width_mm is not None and beam_height_mm is not None
+        if beam_area_mm2 is None and not have_wh:
+            return _error(
+                "The beam size is missing, so the flux per area is unknown.",
+                suggestion="Pass beam_width_mm and beam_height_mm, or beam_area_mm2, or "
+                           "give the flux per mm² with flux_is_per_mm2=true. Ask the "
+                           "user; do not guess the beam size.",
+                code="DOSE_MISSING_BEAM")
+        if beam_area_mm2 is not None and have_wh:
+            wh = float(beam_width_mm) * float(beam_height_mm)
+            if not np.isclose(wh, float(beam_area_mm2), rtol=1e-6):
+                return _error(
+                    f"beam_area_mm2={beam_area_mm2} disagrees with beam_width_mm × "
+                    f"beam_height_mm = {wh:g}.",
+                    suggestion="Pass either the area or the width and height.",
+                    code="DOSE_MISSING_BEAM")
+        area = float(beam_area_mm2) if beam_area_mm2 is not None else (
+            float(beam_width_mm) * float(beam_height_mm))
+
+    d_mm, err = _positive_or_none(thickness_mm, "thickness_mm")
+    if err:
+        return err
+    if d_mm is None:
+        return _error(
+            "The sample thickness is missing.",
+            suggestion="Pass thickness_mm (the path length of the beam in the sample).",
+            code="DOSE_MISSING_THICKNESS")
+    rho1, err = _positive_or_none(density, "density")
+    if err:
+        return err
+    rho2, err = _positive_or_none(density_2, "density_2")
+    if err:
+        return err
+
+    formula = (formula or "").strip()
+    formula_2 = (formula_2 or "").strip()
+    if formula.lower() == "vacuum":
+        formula = ""
+    if formula_2.lower() == "vacuum":
+        formula_2 = ""
+    two_phase = bool(formula_2)
+    if two_phase and not formula:
+        return _error("formula_2 was given without formula (compound 1).",
+                      suggestion="Put a single material in formula/density.",
+                      code="DOSE_NO_MASS")
+    if two_phase:
+        if vol_frac_1 is None:
+            return _error(
+                "vol_frac_1 is required when a second compound is given.",
+                suggestion="Pass the volume fraction of compound 1 in compound 2 "
+                           "(e.g. 0.01 for 1 vol% particles in a solvent).",
+                code="DOSE_MISSING_VOL_FRAC")
+        vf = float(vol_frac_1)
+        if not 0.0 <= vf <= 1.0:
+            return _error(f"vol_frac_1 must be between 0 and 1, got {vol_frac_1}.",
+                          code="BAD_VALUE")
+        if rho1 is None or rho2 is None:
+            return _error(
+                "A two-compound sample needs both densities to mix them by volume.",
+                suggestion="Pass density and density_2 in g/cm^3.",
+                code="DOSE_NO_MASS")
+    else:
+        vf = 1.0
+
+    if measured_transmission is None and (not formula or rho1 is None):
+        return _error(
+            "Without a measured transmission, the dose needs the sample formula and "
+            "density to calculate the transmission and the mass in the beam.",
+            suggestion="Pass formula and density (and thickness_mm), or pass "
+                       "measured_transmission with whatever is known of the sample.",
+            code="DOSE_NO_MASS")
+
+    beam = dict(flux_ph_s=flux_ph_s, area_mm2=area, exposure_s=exposure_s,
+                flux_is_per_mm2=bool(flux_is_per_mm2), dose_limit_Gy=dose_limit_Gy)
+    sample = {"formula": formula, "density": rho1, "mode": mode,
+              "thickness_mm": d_mm, "measured_transmission": measured_transmission}
+    if two_phase:
+        sample.update({"formula_2": formula_2, "density_2": rho2, "vol_frac_1": vf})
+
+    try:
+        from pyirena.core import radiation_dose as rd
+        from pyirena.core.scattering_contrast import (
+            VACUUM,
+            compute_absorbed_share,
+            compute_anomalous,
+            compute_sample_dose,
+        )
+        if formula and (rho1 is not None or two_phase):
+            comp1, err = _make_compound(formula, rho1, mode, "", isotopes)
+            if err:
+                return err
+            comp2 = VACUUM
+            if two_phase:
+                comp2, err = _make_compound(formula_2, rho2, mode, "", isotopes_2)
+                if err:
+                    return err
+            res = compute_sample_dose(
+                comp1, comp2, float(energy_keV), d_mm, vf,
+                measured_transmission=measured_transmission,
+                fluorescence_escape=bool(fluorescence_escape), **beam)
+        elif formula:
+            # Measured T with a formula but no density: the mass coefficients do
+            # not depend on density, so evaluate them at ρ = 1 g/cm³.
+            comp1, err = _make_compound(formula, 1.0, mode, "", isotopes)
+            if err:
+                return err
+            a = compute_anomalous(comp1, float(energy_keV), d_mm)
+            T = float(measured_transmission)
+            tau_in = -float(np.log(T)) if 0.0 < T < 1.0 else None
+            ratio, esc = compute_absorbed_share(
+                [(comp1, 1.0)], float(energy_keV), tau_in,
+                fluorescence_escape=bool(fluorescence_escape))
+            res = rd.dose_from_measurement(
+                energy_keV=float(energy_keV), transmission_measured=measured_transmission,
+                thickness_mm=d_mm, mu_tot_over_rho=a.mu_linear,
+                mu_en_over_mu_tot=ratio, fluorescence_escape_share=esc, **beam)
+            if ratio is not None:
+                res.assumptions.append(
+                    "μ_en/μ_tot from Elam photoabsorption + incoherent × Klein–Nishina "
+                    "energy-transfer fraction; μ_tot/ρ for the mass per area from "
+                    "Chantler tables.")
+        else:
+            res = rd.dose_from_measurement(
+                energy_keV=float(energy_keV), transmission_measured=measured_transmission,
+                thickness_mm=d_mm, density=rho1, **beam)
+    except ImportError as exc:
+        return _missing_dependency(exc)
+    except ValueError as exc:
+        return _error(str(exc),
+                      suggestion="Use an energy inside the X-ray tables (0.1–800 keV for "
+                                 "the energy absorption) and elements with Z = 1–92.",
+                      code="ANOMALOUS_UNAVAILABLE")
+
+    if not res.computed:
+        return {**_error(f"Dose not computed: {res.reason}",
+                         suggestion="Check the flux, beam size, exposure and transmission.",
+                         code="DOSE_NOT_COMPUTED"),
+                "sample": sample}
+
+    out = res.to_dict()
+    if out["dose_Gy"] is not None:
+        out["reported_as"] = "dose"
+    elif out["dose_upper_Gy"] is not None:
+        out["reported_as"] = "upper_bound"
+    else:
+        out["reported_as"] = "energy_per_volume"
+    out["transmission_source"] = ("measured" if res.method.startswith("measured")
+                                  else "calculated")
+    out["sample"] = sample
+    out["units"] = dict(_DOSE_UNITS)
     return out
 
 

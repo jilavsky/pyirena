@@ -23,7 +23,7 @@ channels:
 
 dependencies:
   # Python (cap below 3.14 — see note above)
-  - python>=3.10,<3.14
+  - python>=3.11,<3.14
 
   # Core scientific stack — conda gives faster, pre-built binaries than pip
   - numpy>=2.0

@@ -65,7 +65,7 @@ file under `entry/notes/` so the provenance is never lost.
 | Q ≤ 0 or non-finite Q | Point removed |
 | I ≤ 0 or non-finite I | Point removed (beamstop zeros) |
 | dI ≤ 0 or non-finite dI (on surviving points) | dI replaced by `I × error_fraction` |
-| No dI column at all | dI synthesized as `I × error_fraction` |
+| No dI column at all | dI **estimated from the data** (since 1.5.0; see [Data without uncertainties](uncertainty-estimate.md)) |
 
 **Why remove I ≤ 0?**  Instruments routinely leave zero-intensity points in
 reduced data for channels behind the beam-stop.  These are invisible on a
@@ -77,24 +77,23 @@ removes them before they can do damage.
 **Why Q ≤ 0?**  Occasional Q = 0 rows appear in some instrument outputs (the
 direct-beam channel).  They make log-Q axes undefined and must be excluded.
 
-The `error_fraction` default is **0.05** (5 % of intensity).  You can change
-it in *Data Selector → Configure → Text File Options → Generated uncertainty
-fraction*.
+**Files without an uncertainty column get σ estimated from the
+point-to-point scatter of the data** (since 1.5.0). How, and the warnings, are
+written as attributes on the `Idev` dataset (`uncertainty_source`,
+`uncertainty_note`, …) and in the conversion notes. See
+[Data without uncertainties](uncertainty-estimate.md).
 
-**This setting is your stated uncertainty for data that have none.** Every
-path that converts a text file uses it — the GUI tools, `pyirena.batch`, the
-API and plotting (up to 1.2.1 batch always generated 5 %, whatever the
-setting) — and the generated σ is then treated as a measured one: fits weight
-by it and Monte-Carlo uncertainties perturb with it, so those error bars scale
-with the fraction you chose. Modeling also uses it for an NXcanSAS file that
-has no uncertainty dataset (it used a fixed 5 % there), and so do Data
-Manipulation, averaging and Data Merge in the GUI, batch and the API; the
-fraction is then recorded in the output file's provenance group as
-`generated_uncertainty_fraction`.
+The `error_fraction` default is **0.05** (5 % of intensity), set in *Data
+Selector → Configure → Text File Options → Fallback uncertainty fraction*. It
+is used for single points whose dI is ≤ 0, for curves too short (< 20 points)
+or too noise-free to estimate from, and for correlated noise when you choose
+it. Every path uses the same setting: the GUI tools, `pyirena.batch`, the API
+and plotting. Until 1.5.0 it was the σ of every file without uncertainties.
 
 **When a converted file has to be re-converted.** Changing the *Q unit*
-setting, or a text file that is newer than its converted `.h5`, means the
-`.h5` must be converted again. Results you stored into it were computed on
+setting, a text file that is newer than its converted `.h5`, or a file
+converted before 1.5.0 with all its uncertainties generated as a fraction of
+I, means the `.h5` must be converted again. Results you stored into it were computed on
 the old data, so pyIrena never deletes them:
 
 - no stored results — the file is simply converted again;
@@ -108,7 +107,7 @@ the old data, so pyIrena never deletes them:
 The `.bak` extension keeps backups out of the file lists; rename one back to
 `.h5` to reopen it.
 
-**Changing the generated-uncertainty fraction does not rewrite files already
+**Changing the fallback uncertainty fraction does not rewrite files already
 converted.** The converted
 `.h5` is cached next to the text file and results are stored into it, so it
 is not regenerated behind your back. pyIrena records the fraction each file

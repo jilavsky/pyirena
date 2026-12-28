@@ -926,12 +926,17 @@ def _point_cloud_from_aggregate(
     identical, and their form-factor zeros align coherently → strong
     fringes in I(Q) above Q ≈ π/(2R).  A small polydispersity
     decoheres those fringes and reveals the smooth Porod envelope.
+
+    Every point is one equal scatterer, so the point density must be the
+    same in every sphere: sphere i gets points ∝ R_i³ (at least one), with
+    `n_points_per_sphere` the mean. Giving each sphere the same number of
+    points, as before 1.5.0, made a small sphere scatter as much as a large
+    one (year-end review 52, decided 26-12-2026).
     """
     rng = np.random.default_rng(seed)
     R_mean = 0.5 * float(primary_diameter)
     Z = positions.shape[0]
     n = int(n_points_per_sphere)
-    cloud = np.empty((Z * n, 3), dtype=np.float64)
 
     if polydispersity > 0:
         # One R per primary sphere, drawn from N(R_mean, polydispersity·R_mean).
@@ -939,13 +944,18 @@ def _point_cloud_from_aggregate(
         sigma = float(polydispersity) * R_mean
         R_per_sphere = rng.normal(R_mean, sigma, size=Z)
         np.clip(R_per_sphere, 0.1 * R_mean, 3.0 * R_mean, out=R_per_sphere)
+        vol = R_per_sphere ** 3
+        n_per_sphere = np.maximum(1, np.rint(n * Z * vol / vol.sum())).astype(np.int64)
     else:
         R_per_sphere = np.full(Z, R_mean)
+        n_per_sphere = np.full(Z, n, dtype=np.int64)
 
+    starts = np.concatenate(([0], np.cumsum(n_per_sphere)))
+    cloud = np.empty((int(starts[-1]), 3), dtype=np.float64)
     for i in range(Z):
         center = positions[i].astype(np.float64) * float(primary_diameter)
-        cloud[i * n:(i + 1) * n] = center + _uniform_points_in_sphere(
-            n, float(R_per_sphere[i]), rng,
+        cloud[starts[i]:starts[i + 1]] = center + _uniform_points_in_sphere(
+            int(n_per_sphere[i]), float(R_per_sphere[i]), rng,
         )
     return cloud
 

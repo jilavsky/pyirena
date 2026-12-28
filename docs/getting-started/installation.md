@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Python 3.10 – 3.13 (Python 3.14 is not yet recommended — many compiled-binding wheels are still flaky)
+- Python 3.11 – 3.13 (Python 3.14 is not yet recommended — many compiled-binding wheels are still flaky)
 - conda (Anaconda or Miniconda) **or** pip
 
 ## Recommended: Conda Environment (one command)
@@ -268,7 +268,7 @@ risk.)
 
 Python 3.14 was released October 2025. Several scientific Python wheels
 (including PySide6 on Windows) advertise cp314 support but in practice
-fail with DLL or symbol-resolution errors. Stick with Python 3.10 – 3.13
+fail with DLL or symbol-resolution errors. Stick with Python 3.11 – 3.13
 until your stack of choice has caught up. The `environment.yml` caps
 Python at `<3.14` for this reason.
 

@@ -247,8 +247,8 @@ The control API drives the same model as the window. Run from the repository roo
 
 ```python
 from pyirena.api.control import (
-    open_dataset, select_model, set_level_option, set_parameter_value,
-    free_parameter, run_fit, save_fit,
+    open_dataset, select_model, set_level_option, set_unified_parameter,
+    free_unified_parameter, run_fit, save_fit,
 )
 
 sid = open_dataset("validationData/unified/unified_two_level.h5")["session_id"]
@@ -256,8 +256,8 @@ select_model(sid, nlevels=2)
 set_level_option(sid, 2, "link_RGCO", True)    # RgCutoff of level 2 = Rg of level 1
 for name, value in {"G_1": 10, "Rg_1": 100, "B_1": 1e-7, "P_1": 4,
                     "G_2": 3000, "Rg_2": 1000, "B_2": 1e-6, "P_2": 3}.items():
-    set_parameter_value(sid, name, value)
-free_parameter(sid, "P_2")
+    set_unified_parameter(sid, name, value)
+free_unified_parameter(sid, "P_2")
 fit = run_fit(sid)
 print(fit["reduced_chi_squared"])               # about 1.07
 for p in fit["parameters_updated"]:
@@ -272,7 +272,7 @@ For many files with one setup, export the panel's setup with **Save params to JS
 Ask in plain language, for example *"Fit validationData/unified/unified_two_level.h5 with a
 two-level Unified model and link RgCO of level 2 to Rg of level 1."* The agent calls
 `pyirena_ctrl_open_dataset`, then `pyirena_call` with `detect_features`, `select_model`,
-`set_parameter_value`, `run_fit` and `save_fit`. The recommended call sequence is in the
+`set_unified_parameter`, `run_fit` and `save_fit`. The recommended call sequence is in the
 [AI tools reference](../reference/ai-tools-reference.md#control-tools-reference--unified-fit-dispatcher-category-unified).
 :::
 ::::

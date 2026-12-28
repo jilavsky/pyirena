@@ -251,6 +251,7 @@ def _empty_size_distribution() -> dict:
         'chi_squared':      None,
         'volume_fraction':  None,
         'rg':               None,
+        'r_rms_volume':     None,
         'n_iterations':     None,
         'q_power':          None,
         # Model / grid setup

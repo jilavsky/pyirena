@@ -1568,16 +1568,7 @@ class DataMergePanel(QWidget):
             )
             return
 
-        scale = self._scale_result.value()
-        q_shift = self._qshift_result.value()
-        background = self._bg_result.value()
-        config = self._build_config(
-            q_min, q_max,
-            1.0 if scale is None else scale,
-            0.0 if q_shift is None else q_shift,
-            0.0 if background is None else background,
-            fit_all=True,
-        )
+        config = self._build_config(q_min, q_max, *self._fixed_values(), fit_all=True)
 
         _dI1 = self._data1.get('Error')
         dI1 = _dI1 if _dI1 is not None else I1 * 0.05
@@ -1633,17 +1624,30 @@ class DataMergePanel(QWidget):
     #  Live preview — recompute without optimising                         #
     # ------------------------------------------------------------------ #
 
+    def _fixed_values(self) -> tuple:
+        """``(scale, q_shift, background)`` from the result fields (defaults 1, 0, 0)."""
+        scale = self._scale_result.value()
+        q_shift = self._qshift_result.value()
+        background = self._bg_result.value()
+        return (1.0 if scale is None else scale, 0.0 if q_shift is None else q_shift,
+                0.0 if background is None else background)
+
     def _build_config(self, q_min: float, q_max: float, scale: float,
                       q_shift: float, background: float,
-                      *, fit_all: bool) -> MergeConfig:
+                      *, fit_all: bool, data1: Optional[dict] = None,
+                      data2: Optional[dict] = None) -> MergeConfig:
         """Assemble a MergeConfig from the controls plus the three values.
 
         *fit_all* False forces every fit flag off, which is what the live
         preview wants: apply exactly these numbers and merge, do not optimise.
-        Both callers go through here so the two paths cannot drift — the kind
-        of divergence that makes a preview disagree with what Save writes.
+        Preview, Optimize, the batch run (with its own pair as *data1* /
+        *data2*, for the slit lengths) and *Save params* all go through here,
+        so the paths cannot drift — the kind of divergence that makes a
+        preview disagree with what Save writes.
         """
         qshift_map = {"None": 0, "DS1": 1, "DS2": 2}
+        d1 = self._data1 if data1 is None else data1
+        d2 = self._data2 if data2 is None else data2
         return MergeConfig(
             q_overlap_min=q_min,
             q_overlap_max=q_max,
@@ -1657,8 +1661,8 @@ class DataMergePanel(QWidget):
             fixed_background_value=background,
             method=self._method_combo.currentData() or 'interpolation',
             split_at_left_cursor=self._split_chk.isChecked(),
-            slit_length_ds1=float(self._data1.get('slit_length', 0.0) or 0.0),
-            slit_length_ds2=float(self._data2.get('slit_length', 0.0) or 0.0),
+            slit_length_ds1=float((d1 or {}).get('slit_length', 0.0) or 0.0),
+            slit_length_ds2=float((d2 or {}).get('slit_length', 0.0) or 0.0),
         )
 
     def _schedule_live_update(self) -> None:
@@ -1805,7 +1809,6 @@ class DataMergePanel(QWidget):
 
         from pyirena.io.nxcansas_data_merge import save_merged_data
 
-        qshift_map = {"None": 0, "DS1": 1, "DS2": 2}
         q_min, q_max = self._graph.get_overlap_range()
         if q_min is None or q_min >= q_max:
             QMessageBox.warning(self, "Q Range",
@@ -1816,18 +1819,7 @@ class DataMergePanel(QWidget):
         failures: list = []  # list of (f1, f2, reason) for the summary dialog
         total = len(pairs)
 
-        try:
-            fixed_scale = float(self._scale_result.text())
-        except ValueError:
-            fixed_scale = 1.0
-        try:
-            fixed_qshift = float(self._qshift_result.text())
-        except ValueError:
-            fixed_qshift = 0.0
-        try:
-            fixed_bg = float(self._bg_result.text())
-        except ValueError:
-            fixed_bg = 0.0
+        fixed_values = self._fixed_values()
 
         import numpy as _np
 
@@ -1888,21 +1880,8 @@ class DataMergePanel(QWidget):
                         f"is outside the data overlap region")
 
                 # ── Merge ─────────────────────────────────────────────────────
-                config = MergeConfig(
-                    q_overlap_min=q_min, q_overlap_max=q_max,
-                    fit_scale=self._fit_scale_chk.isChecked(),
-                    scale_dataset=self._scale_ds_combo.currentIndex() + 1,
-                    fixed_scale_value=fixed_scale,
-                    fit_qshift=self._fit_qshift_chk.isChecked(),
-                    fixed_qshift_value=fixed_qshift,
-                    qshift_dataset=qshift_map[self._qshift_combo.currentText()],
-                    fit_background=self._fit_bg_chk.isChecked(),
-                    fixed_background_value=fixed_bg,
-                    method=self._method_combo.currentData() or 'interpolation',
-                    split_at_left_cursor=self._split_chk.isChecked(),
-                    slit_length_ds1=float(d1.get('slit_length', 0.0) or 0.0),
-                    slit_length_ds2=float(d2.get('slit_length', 0.0) or 0.0),
-                )
+                config = self._build_config(q_min, q_max, *fixed_values,
+                                            fit_all=True, data1=d1, data2=d2)
                 result = self._engine.optimize(q1, I1, dI1, q2, I2, dI2, config)
                 if not result.success:
                     # Never save an unfitted merge as a success (review #34):
@@ -2144,7 +2123,12 @@ class DataMergePanel(QWidget):
         When *quiet* is True (batch context) errors are printed to stdout
         rather than shown as a modal dialog, so the batch loop is not blocked.
         """
-        from pyirena.io.hdf5 import readGenericNXcanSAS, readSimpleHDF5, readTextFile
+        from pyirena.io.hdf5 import (
+            complete_uncertainty,
+            readGenericNXcanSAS,
+            readSimpleHDF5,
+            readTextFile,
+        )
         from pyirena.io.text_import import clean_sas_arrays
         from pyirena.state.state_manager import text_import_settings
         fp = Path(filepath)
@@ -2166,7 +2150,7 @@ class DataMergePanel(QWidget):
                     data['dQ'] = dQ
                 data['is_nxcansas'] = False
             elif file_type == "HDF5 Generic":
-                data = readSimpleHDF5(str(fp.parent), fp.name)
+                data = complete_uncertainty(readSimpleHDF5(str(fp.parent), fp.name), fp.name)
                 data['is_nxcansas'] = False
             else:  # HDF5 Nexus
                 data = readGenericNXcanSAS(str(fp.parent), fp.name)
@@ -2399,19 +2383,18 @@ class DataMergePanel(QWidget):
         }
 
     def _current_config_dict(self) -> dict:
+        """The setup for *Save params* / batch: ``MergeConfig.to_dict()``.
+
+        Version 1.1 (26-12-2026) adds the fixed scale / Q shift / background
+        and the method, which batch replayed as 1.0 / 0 / 0 before.
+        """
         q_min, q_max = self._graph.get_overlap_range()
-        qshift_map = {"None": 0, "DS1": 1, "DS2": 2}
-        return {
-            "version": "1.0",
-            "q_overlap_min": q_min,
-            "q_overlap_max": q_max,
-            "fit_scale": self._fit_scale_chk.isChecked(),
-            "scale_dataset": self._scale_ds_combo.currentIndex() + 1,
-            "fit_qshift": self._fit_qshift_chk.isChecked(),
-            "qshift_dataset": qshift_map[self._qshift_combo.currentText()],
-            "fit_background": self._fit_bg_chk.isChecked(),
-            "split_at_left_cursor": self._split_chk.isChecked(),
-        }
+        cfg = self._build_config(q_min if q_min is not None else 0.0,
+                                 q_max if q_max is not None else 0.0,
+                                 *self._fixed_values(), fit_all=True, data1={}, data2={})
+        out = {"version": "1.1", **cfg.to_dict()}
+        out["q_overlap_min"], out["q_overlap_max"] = q_min, q_max
+        return out
 
     def _apply_config_dict(self, cfg: dict) -> None:
         qds_map = {0: "None", 1: "DS1", 2: "DS2"}
@@ -2423,6 +2406,16 @@ class DataMergePanel(QWidget):
         self._qshift_combo.setCurrentText(qds_map.get(qds, "None"))
         self._fit_bg_chk.setChecked(bool(cfg.get('fit_background', True)))
         self._split_chk.setChecked(bool(cfg.get('split_at_left_cursor', False)))
+        # Fixed values and method (version 1.1); older files leave the fields alone.
+        for key, field in (('fixed_scale_value', self._scale_result),
+                           ('fixed_qshift_value', self._qshift_result),
+                           ('fixed_background_value', self._bg_result)):
+            if cfg.get(key) is not None:
+                field.setText(f"{float(cfg[key]):.6g}")
+        if cfg.get('method') is not None:
+            idx = self._method_combo.findData(cfg['method'])
+            if idx >= 0:
+                self._method_combo.setCurrentIndex(idx)
 
         q_min = cfg.get('q_overlap_min')
         q_max = cfg.get('q_overlap_max')

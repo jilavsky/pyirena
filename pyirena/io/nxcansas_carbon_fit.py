@@ -350,3 +350,51 @@ def load_carbon_fit_model(filepath: Path):
         return None
     # The panel nests the model under 'model'; a headless save stores it flat.
     return CarbonFitModel.from_dict(state.get('model', state))
+
+
+# ---------------------------------------------------------------------------
+# Data Selector results table (io/results_table.py calls this)
+# ---------------------------------------------------------------------------
+
+def results_table(results: list) -> tuple:
+    """Carbon model columns of the Data Selector's results table (new in 1.5.0).
+
+    Fit scalars, then every fitted parameter with its σ and every derived
+    quantity; parameter and derived columns are the union of the names in
+    all files, in the order first seen.
+
+    Args:
+        results: :func:`load_carbon_fit_results` dicts, one per file (None
+            for a file without a Carbon result).
+
+    Returns:
+        ``(headers, rows)``; one row per entry of *results*, empty cells None.
+    """
+    params, derived = {}, {}
+    for r in results:
+        for name in (r or {}).get('params', {}) or {}:
+            params[name] = None
+        for name in (r or {}).get('derived', {}) or {}:
+            derived[name] = None
+    params, derived = list(params), list(derived)
+    fixed = [('CF_formula', 'formula'), ('CF_saxs_mode', 'saxs_mode'),
+             ('CF_waxs_envelope', 'waxs_envelope'), ('CF_n_peaks', 'n_peaks'),
+             ('CF_chi2', 'chi_squared'), ('CF_reduced_chi2', 'reduced_chi_squared'),
+             ('CF_n_points', 'n_points'), ('CF_q_min', 'q_min'), ('CF_q_max', 'q_max'),
+             ('CF_success', 'success')]
+    headers = [h for h, _ in fixed]
+    for name in params:
+        headers += [f'CF_{name}', f'CF_{name}_std']
+    headers += [f'CF_derived_{name}' for name in derived]
+    rows = []
+    for r in results:
+        if r is None:
+            rows.append([None] * len(headers))
+            continue
+        p, std, d = r.get('params') or {}, r.get('params_std') or {}, r.get('derived') or {}
+        row = [r.get(k) for _, k in fixed]
+        for name in params:
+            row += [p.get(name), std.get(name)]
+        row += [d.get(name) for name in derived]
+        rows.append(row)
+    return headers, rows

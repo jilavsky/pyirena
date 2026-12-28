@@ -26,7 +26,7 @@ from typing import Dict, Optional, Union
 
 import numpy as np
 
-from pyirena.batch._common import _load_config, _load_data, _result_file
+from pyirena.batch._common import _load_config, _load_data, _result_file, batch_failure
 from pyirena.logging_setup import ensure_console_output as _ensure_console
 
 log = logging.getLogger(__name__)
@@ -38,7 +38,7 @@ def fit_carbon_from_config(
     save_to_nexus: bool = True,
     with_uncertainty: bool = False,
     n_mc_runs: int = 10,
-) -> Optional[Dict]:
+) -> Dict:
     """Fit the Carbon model using the ``carbon_fit`` section of a config file.
 
     Args:
@@ -62,7 +62,7 @@ def fit_carbon_from_config(
     config_file = Path(config_file)
     config = _load_config(config_file)
     if config is None:
-        return {'success': False, 'message': f"Cannot load config: {config_file}"}
+        return batch_failure(f"Cannot load config: {config_file}", 'config')
 
     # The one envelope reader (AGENTS.md invariant 6).
     from pyirena.core.tool_config import ConfigError, unwrap_config
@@ -71,7 +71,7 @@ def fit_carbon_from_config(
     except ConfigError as exc:
         msg = f"'{config_file.name}': {exc}"
         log.info("[pyirena.batch.fit_carbon] %s", msg)
-        return {'success': False, 'message': msg}
+        return batch_failure(msg, 'config')
 
     # Build the setup from the whole wrapper, not the bare section: an
     # export_results() reply states the fitted Q range beside the model, and
@@ -82,7 +82,7 @@ def fit_carbon_from_config(
     except ConfigError as exc:
         msg = f"'{config_file.name}': {exc}"
         log.info("[pyirena.batch.fit_carbon] %s", msg)
-        return {'success': False, 'message': msg}
+        return batch_failure(msg, 'config')
 
     return fit_carbon_model(
         data_file=data_file,
@@ -138,8 +138,7 @@ def fit_carbon_model(
 
     loaded = _read_data(data_file, verbose=verbose)
     if loaded is None:
-        return {'success': False,
-                'message': f"Could not load data from {data_file.name}"}
+        return batch_failure(f"Could not load data from {data_file.name}", 'load')
     q, I, err, h5_path = loaded
 
     # The shared translator and the shared Carbon runner, as the API: the
@@ -163,7 +162,7 @@ def fit_carbon_model(
         result = run.result
     except Exception as exc:
         log.error("[pyirena.batch.fit_carbon] fit failed: %s", exc)
-        return {'success': False, 'message': f"Fit failed: {exc}"}
+        return batch_failure(f"Fit failed: {exc}", 'fit')
 
     saved_to = None
     if save_to_nexus and h5_path is not None and not result.success:

@@ -1,21 +1,17 @@
 """
-pyirena.gui._qt — single PySide6/PyQt6 import point for the whole ``pyirena.gui``
-package (PySide6 preferred, PyQt6 fallback).
+pyirena.gui._qt — the single PySide6 import point for the whole ``pyirena.gui``
+package.
 
-Every GUI module imports the Qt names it needs from here instead of repeating a
-``try: from PySide6 … except ImportError: from PyQt6 …`` block.  This removes
-~15 duplicated import blocks and the associated ruff F401 noise (the "unused"
-names in each fallback branch).
+Every GUI module imports the Qt names it needs from here. pyIrena uses PySide6
+only (house rule: PySide6 and PyQt6 collide in one environment). The PyQt6
+fallback was removed in 1.5.0; nothing in pyIrena was tested on it.
 
 Two import styles are supported:
 
 * flat names — ``from pyirena.gui._qt import QWidget, Qt, Signal``
 * submodules — ``from pyirena.gui._qt import QtWidgets, QtCore, QtGui``
 
-``Signal`` and ``Slot`` are normalised across bindings (``pyqtSignal`` /
-``pyqtSlot`` under PyQt6).
-
-When neither binding can be imported the failure is diagnosed by
+When PySide6 cannot be imported the failure is diagnosed by
 ``pyirena.diagnostics`` rather than reported as "not installed" — an
 installed-but-unloadable Qt raises ``ImportError`` too, and telling the user
 to reinstall it sends them in a circle.  Run ``pyirena-doctor`` for the full
@@ -29,23 +25,15 @@ try:
     from PySide6.QtCore import Signal, Slot
     QT_BINDING = "PySide6"
 except ImportError as _pyside_error:  # pragma: no cover - only without PySide6
-    try:
-        from PyQt6 import QtCore, QtGui, QtWidgets  # type: ignore[no-redef]
-        from PyQt6.QtCore import pyqtSignal as Signal  # type: ignore[no-redef]
-        from PyQt6.QtCore import pyqtSlot as Slot  # type: ignore[no-redef]
-        QT_BINDING = "PyQt6"
-    except ImportError as _pyqt_error:  # pragma: no cover
-        # Do NOT report this as "not installed": ImportError also covers an
-        # installed-but-unloadable binding (architecture mismatch, missing
-        # system libraries, shiboken6 version skew).  pyirena.diagnostics
-        # tells the two apart and names the interpreter that failed.
-        from pyirena.diagnostics import format_qt_import_failure
+    # Do NOT report this as "not installed": ImportError also covers an
+    # installed-but-unloadable binding (architecture mismatch, missing
+    # system libraries, shiboken6 version skew).  pyirena.diagnostics
+    # tells the two apart and names the interpreter that failed.
+    from pyirena.diagnostics import format_qt_import_failure
 
-        del _pyqt_error  # diagnosed below; PySide6 is the binding we report on
-        raise ImportError(
-            "pyIrena could not load a Qt binding.\n\n"
-            + format_qt_import_failure()
-        ) from _pyside_error
+    raise ImportError(
+        "pyIrena could not load PySide6.\n\n" + format_qt_import_failure()
+    ) from _pyside_error
 
 # pyqtgraph chooses its own binding, trying PyQt6 *before* PySide6, and only
 # falls back when the earlier one is not already imported.  On a machine that

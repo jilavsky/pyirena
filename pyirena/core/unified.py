@@ -564,37 +564,10 @@ class UnifiedFitModel:
         elif level.link_B:
             level.auto_calculate_B()
 
-        # Calculate Q* (characteristic Q)
-        k_factor = level.K
-        sqrt_6 = np.sqrt(6.0)
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            erf_term = erf(k_factor * q * level.Rg / sqrt_6)
-            # Avoid division by zero
-            erf_term = np.maximum(erf_term, 1e-10)
-            Q_star = q / (erf_term ** 3)
-
-        # Guinier term
-        guinier = level.G * np.exp(-q ** 2 * level.Rg ** 2 / 3.0)
-
-        # Power law term with cutoff
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            cutoff_exp = np.exp(-RgCO ** 2 * q ** 2 / 3.0)
-            # Avoid division by zero
-            Q_star_safe = np.maximum(Q_star, 1e-100)
-            power_law = (level.B / (Q_star_safe ** level.P)) * cutoff_exp
-
-        # Combine terms
-        intensity = guinier + power_law
-
-        # Apply correlation function if enabled
-        if level.correlations and level.PACK > 0:
-            sphere_amp = self.sphere_amplitude(q, level.ETA)
-            intensity = intensity / (1.0 + level.PACK * sphere_amp)
-
-        return intensity
+        # The level formula itself is the shared module-level function.
+        return unified_level_intensity(
+            q, level.G, level.Rg, level.B, level.P, RgCO,
+            level.ETA, level.PACK, level.correlations, K=level.K)
 
     def calculate_intensity(self, q: np.ndarray) -> np.ndarray:
         """
@@ -893,20 +866,10 @@ class UnifiedFitModel:
 
         K = level.K
         sqrt_6 = np.sqrt(6.0)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            u = K * q * level.Rg / sqrt_6
-            erf_raw = erf(u)
-            erf_term = np.maximum(erf_raw, 1e-10)
-            not_clamped = erf_raw > 1e-10        # derivative is 0 where clamped
-            Q_star = q / (erf_term ** 3)
-            Q_star_safe = np.maximum(Q_star, 1e-100)
-
-        guinier = level.G * np.exp(-q ** 2 * level.Rg ** 2 / 3.0)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            cutoff_exp = np.exp(-RgCO ** 2 * q ** 2 / 3.0)
-            power_law = (level.B / (Q_star_safe ** level.P)) * cutoff_exp
+        t = unified_level_terms(q, level.G, level.Rg, level.B, level.P, RgCO, K)
+        u, erf_term = t["u"], t["E"]
+        not_clamped = t["erf_raw"] > 1e-10        # derivative is 0 where clamped
+        guinier, power_law = t["guinier"], t["power_law"]
         bare = guinier + power_law
 
         # d(erf(u))/du = 2/√π · exp(-u²);  du/dRg = K q / √6
@@ -1481,6 +1444,59 @@ class UnifiedFitModel:
         return "\n".join(summary)
 
 
+def unified_K(P: float) -> float:
+    """The Q* constant K of a level: 1 for P > 3, else 1.06 (Beaucage; Irena)."""
+    return 1.0 if P > 3.0 else 1.06
+
+
+def unified_level_terms(q: np.ndarray, G: float, Rg: float, B: float, P: float,
+                        RgCO: float, K: float) -> Dict[str, np.ndarray]:
+    """The pieces of one Unified level, before the correlation factor.
+
+    The one implementation of the level formula (decided 26-12-2026), used by
+    :func:`unified_level_intensity`, the fit's analytic derivatives, the
+    invariant and Modeling's Unified-level population:
+
+        Q* = q / erf(K q Rg / √6)³
+        I  = G exp(−q² Rg² / 3) + B / Q*ᴾ · exp(−RgCO² q² / 3)
+
+    erf is clamped at 1e-10 and Q* at 1e-100 (q → 0). Inputs are used as
+    given; callers sanitise them (Modeling clamps Rg, ignores RgCO ≤ 0).
+
+    Returns:
+        dict with ``u`` (the erf argument), ``erf_raw``, ``E`` (clamped erf),
+        ``Q_star_safe``, ``guinier``, ``cutoff`` and ``power_law``.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        u = K * q * Rg / np.sqrt(6.0)
+        erf_raw = erf(u)
+        E = np.maximum(erf_raw, 1e-10)
+        Q_star_safe = np.maximum(q / (E ** 3), 1e-100)
+        guinier = G * np.exp(-q ** 2 * Rg ** 2 / 3.0)
+        cutoff = np.exp(-RgCO ** 2 * q ** 2 / 3.0)
+        power_law = (B / (Q_star_safe ** P)) * cutoff
+    return {"u": u, "erf_raw": erf_raw, "E": E, "Q_star_safe": Q_star_safe,
+            "guinier": guinier, "cutoff": cutoff, "power_law": power_law}
+
+
+def unified_level_intensity(q: np.ndarray, G: float, Rg: float, B: float, P: float,
+                            RgCO: float = 0.0, ETA: float = 0.0, PACK: float = 0.0,
+                            correlations: bool = False,
+                            K: Optional[float] = None) -> np.ndarray:
+    """Intensity of one Unified level [cm⁻¹] (Beaucage; Irena's Unified Fit).
+
+    :func:`unified_level_terms` plus the Born-Green correlation factor
+    ``1 / (1 + PACK · f(q, ETA))`` when *correlations* and PACK > 0.
+    *K* defaults to :func:`unified_K`. No smearing (applied to the total).
+    """
+    t = unified_level_terms(q, G, Rg, B, P, RgCO, unified_K(P) if K is None else K)
+    intensity = t["guinier"] + t["power_law"]
+    if correlations and PACK > 0:
+        intensity = intensity / (1.0 + PACK * sphere_amplitude(q, ETA))
+    return intensity
+
+
 def sphere_amplitude(q: np.ndarray, eta: float) -> np.ndarray:
     """Born-Green sphere amplitude  f(q,η) = 3[sin(qη) − qη·cos(qη)] / (qη)³.
 
@@ -1827,19 +1843,13 @@ def compute_invariant_sv(
         surf_q = np.linspace(0, maxQ, 2000)
 
         # Single-level unified intensity, Igor-style q -> 0 regularization
-        K = 1.0 if P > 3 else 1.06
+        # The shared level formula (unified_level_intensity), evaluated at
+        # q > 0; the correlation factor only with ETA > 0, as before.
         q_safe = np.where(np.abs(surf_q) < 1e-10, 1e-10, surf_q)
-        erf_cubed = erf(K * q_safe * Rg / np.sqrt(6)) ** 3
-        erf_cubed = np.where(np.abs(erf_cubed) < 1e-10, 1e-10, erf_cubed)
-        qstar = q_safe / erf_cubed
-        qstar = np.where(np.isfinite(qstar), qstar, 1e-10)
-        intensity = (G * np.exp(-surf_q ** 2 * Rg ** 2 / 3)
-                     + (B / qstar ** P) * np.exp(-RgCO ** 2 * surf_q ** 2 / 3))
+        intensity = unified_level_intensity(
+            q_safe, G, Rg, B, P, RgCO, ETA, PACK,
+            correlations=bool(correlated and ETA > 0), K=unified_K(P))
         intensity = np.where(np.isfinite(intensity), intensity, 0.0)
-        if correlated and PACK > 0 and ETA > 0:
-            qr = np.where(surf_q * ETA == 0, 1e-10, surf_q * ETA)
-            sphere_amp = 3 * (np.sin(qr) - qr * np.cos(qr)) / qr ** 3
-            intensity = intensity / (1 + PACK * sphere_amp)
         # Handle the Q=0 point (use the Q=dQ value)
         if intensity[0] == 0 or np.isnan(intensity[0]):
             intensity[0] = intensity[1]
@@ -1894,4 +1904,71 @@ def load_data_from_nxcansas(file_path: str,
         'Intensity': data['Intensity'],
         'Error': data['Error'],
         'dQ': data['dQ']
+    }
+
+
+# ---------------------------------------------------------------------------
+# Report dict (one definition for GUI, API and anything else)
+# ---------------------------------------------------------------------------
+
+def level_dicts_from_model(model) -> list:
+    """Per-level parameter dicts of *model*, in the saved-results shape."""
+    out = []
+    for lv in model.levels[: model.num_levels]:
+        out.append({
+            "G": lv.G, "Rg": lv.Rg, "B": lv.B, "P": lv.P,
+            "RgCutoff": getattr(lv, "RgCO", 0.0),
+            "correlated": bool(getattr(lv, "correlations", False)),
+            "ETA": getattr(lv, "ETA", 0.0),
+            "PACK": getattr(lv, "PACK", 0.0),
+        })
+    return out
+
+
+def result_to_report_dict(model, fit_result=None, *, q=None, intensity=None, error=None,
+                          levels=None, background=None, fit_quality=None) -> dict:
+    """A Unified Fit in the dict shape ``load_unified_fit_results()`` returns.
+
+    The one definition of what a Unified report holds; ``core.reporting``
+    renders it. The panel passes the data it shows and its own level dicts
+    (which carry Sv and the invariant from the display); the control API
+    passes the session's arrays and gets the levels from the model.
+
+    Args:
+        model: The :class:`UnifiedFitModel` the fit belongs to.
+        fit_result: The fit's result dict (for χ²), or None.
+        q, intensity, error: Data arrays for the model curve and residuals.
+        levels: Per-level dicts; :func:`level_dicts_from_model` when None.
+            ``num_levels`` is their count.
+        background: Flat background; the model's when None.
+        fit_quality: Robust fit-quality metrics, or None.
+    """
+    from datetime import datetime as _dt
+
+    intensity_model = residuals = None
+    if q is not None and model is not None:
+        try:
+            intensity_model = model.calculate_intensity(q)
+            denom = error if error is not None else intensity
+            residuals = (intensity - intensity_model) / denom
+        except Exception:
+            residuals = None
+    chi_squared = (fit_result or {}).get("chi_squared", 0.0) if fit_result else 0.0
+    levels = levels if levels is not None else level_dicts_from_model(model)
+    if background is None:
+        background = getattr(model, "background", 0.0)
+    return {
+        "Q": q,
+        "intensity_data": intensity,
+        "intensity_model": intensity_model,
+        "intensity_error": error,
+        "residuals": residuals,
+        "num_levels": len(levels),
+        "background": float(background or 0.0),
+        "chi_squared": chi_squared if chi_squared is not None else 0.0,
+        "levels": levels,
+        "slit_length": (float(model.slit_length)
+                        if getattr(model, "use_slit_smearing", False) else 0.0),
+        "fit_quality": fit_quality or None,
+        "timestamp": _dt.now().strftime("%Y-%m-%d %H:%M:%S"),
     }

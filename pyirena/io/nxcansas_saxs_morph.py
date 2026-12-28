@@ -339,3 +339,55 @@ def result_from_loaded_dict(d: dict) -> SaxsMorphResult:
         q_max_model_A=float(d.get('q_max_model_A') if d.get('q_max_model_A') is not None else float('nan')),
         morphology_metrics=d.get('morphology_metrics'),
     )
+
+
+# ---------------------------------------------------------------------------
+# Data Selector results table (io/results_table.py calls this)
+# ---------------------------------------------------------------------------
+
+_TABLE_HEADERS = [
+    'SM_chi2', 'SM_phi', 'SM_contrast', 'SM_rg_A', 'SM_S_per_V_inv_A',
+    'SM_voxel_size', 'SM_box_size_A', 'SM_pitch_A', 'SM_minority_phi', 'SM_n_clusters',
+    'SM_open_porosity_pct', 'SM_closed_porosity_pct',
+    'SM_perc_x', 'SM_perc_y', 'SM_perc_z', 'SM_euler',
+    'SM_pore_q25_A', 'SM_pore_median_A', 'SM_pore_q75_A',
+]
+
+
+def results_table(results: list) -> tuple:
+    """SAXS Morph columns of the Data Selector's results table.
+
+    Fit scalars, the Porod S/V and the topology of the minority phase (open
+    and closed porosity, percolation as yes/no, Euler number, pore sizes).
+
+    Args:
+        results: :func:`load_saxs_morph_results` dicts, one per file (None
+            for a file without a SAXS Morph result).
+
+    Returns:
+        ``(headers, rows)``; one row per entry of *results*, empty cells None.
+    """
+    def yes_no(v):
+        return None if v is None else ('yes' if bool(v) else 'no')
+
+    def pct(v):
+        return None if v is None else v * 100
+
+    rows = []
+    for r in results:
+        if r is None:
+            rows.append([None] * len(_TABLE_HEADERS))
+            continue
+        mm = r.get('morphology_metrics')
+        m = (lambda name: getattr(mm, name, None)) if mm else (lambda name: None)
+        rows.append([
+            r.get('chi_squared'), r.get('volume_fraction'), r.get('contrast'),
+            r.get('rg_A'), r.get('specific_surface_area_inv_A'),
+            r.get('voxel_size'), r.get('box_size_A'), r.get('voxel_pitch_A'),
+            m('minority_volume_fraction'), m('n_clusters'),
+            pct(m('open_porosity_fraction')), pct(m('closed_porosity_fraction')),
+            yes_no(m('percolating_x')), yes_no(m('percolating_y')), yes_no(m('percolating_z')),
+            m('euler_number'),
+            m('pore_size_q25_A'), m('pore_size_median_A'), m('pore_size_q75_A'),
+        ])
+    return list(_TABLE_HEADERS), rows

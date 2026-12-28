@@ -39,6 +39,7 @@ REPO = HERE.parent
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(HERE))
 
+from pyirena.core.form_factors import bin_widths  # noqa: E402
 from pyirena.io.hdf5 import readGenericNXcanSAS  # noqa: E402
 
 #: Multiplicative offset applied to every fit starting value.  0.60 means each
@@ -165,7 +166,8 @@ def fit_unified(meta):
     from pyirena.core.unified import UnifiedFitModel
 
     q, I, dI = load(meta)
-    n_levels = 2 if meta["name"] == "unified_two_level" else 1
+    two_level = meta["name"] in ("unified_two_level", "unified_slitsmeared_lowq")
+    n_levels = 2 if two_level else 1
     m = UnifiedFitModel(n_levels)
     m.background = truth_of(meta, "background") * START_OFFSET
     m.fit_background = True
@@ -175,13 +177,17 @@ def fit_unified(meta):
     else:
         specs = [("G_1", "Rg_1", "P_1", "B_1", None),
                  ("G_2", "Rg_2", "P_2", "B_2", "RgCO_2")]
+    # Power-law-only levels: G and Rg held at truth (G = 0, Rg = 1e10)
+    held_guinier = {"unified_slitsmeared_lowq": {"G_2"}}.get(meta["name"], set())
 
     for lv, (kG, kRg, kP, kB, kCO) in zip(m.levels, specs):
-        lv.G = truth_of(meta, kG) * START_OFFSET
-        lv.Rg = truth_of(meta, kRg) * START_OFFSET
+        held = kG in held_guinier
+        lv.G = truth_of(meta, kG) * (1.0 if held else START_OFFSET)
+        lv.Rg = truth_of(meta, kRg) * (1.0 if held else START_OFFSET)
         lv.P = truth_of(meta, kP) * 0.90
         lv.B = truth_of(meta, kB) * START_OFFSET
-        lv.fit_G = lv.fit_Rg = lv.fit_B = lv.fit_P = True
+        lv.fit_G = lv.fit_Rg = not held
+        lv.fit_B = lv.fit_P = True
         if kCO:
             lv.RgCO = truth_of(meta, kCO)
             lv.link_RGCO = True
@@ -194,21 +200,34 @@ def fit_unified(meta):
     res = m.fit(q, I, dI)
     settings = (f"{n_levels} level(s), fit G/Rg/B/P + flat background, "
                 f"TRF, start = {START_OFFSET:.2f}x truth"
+                + (", level 2: G and Rg held (power law only), RgCO linked to Rg_1"
+                   if held_guinier else "")
                 + (f", slit smearing dQl={meta['slit_length']:g}"
                    if meta.get("slit_length") else ""))
 
     tols = {"G": 3.0, "Rg": 2.0, "P": 2.0, "B": 25.0, "background": 15.0}
+    # Finding 14: B_2 of the steep low-Q power law is what the pre-fix slit
+    # grid got wrong (+27 %); its P_2 is well determined over 2.5 decades, so
+    # B_2 scatters < 2 % across noise draws and gets a tight tolerance.
+    tight_B = {"unified_slitsmeared_lowq": {"B_2": 5.0}}.get(meta["name"], {})
     for lv, (kG, kRg, kP, kB, _kCO) in zip(m.levels, specs):
-        row(meta["name"], meta["tool"], kG, "1/cm", truth_of(meta, kG), lv.G,
-            tols["G"], settings)
-        row(meta["name"], meta["tool"], kRg, "A", truth_of(meta, kRg), lv.Rg,
-            tols["Rg"], settings)
+        if kG not in held_guinier:
+            row(meta["name"], meta["tool"], kG, "1/cm", truth_of(meta, kG), lv.G,
+                tols["G"], settings)
+            row(meta["name"], meta["tool"], kRg, "A", truth_of(meta, kRg), lv.Rg,
+                tols["Rg"], settings)
         row(meta["name"], meta["tool"], kP, "-", truth_of(meta, kP), lv.P,
             tols["P"], settings)
-        row(meta["name"], meta["tool"], kB, "cm^-1 A^-P", truth_of(meta, kB),
-            lv.B, tols["B"], settings,
-            "B and P are strongly correlated (B carries units cm^-1 A^-P), so "
-            "B has a wide tolerance whenever P is a free parameter")
+        if kB in tight_B:
+            row(meta["name"], meta["tool"], kB, "cm^-1 A^-P", truth_of(meta, kB),
+                lv.B, tight_B[kB], settings,
+                "the quantity slit smearing at Q << SL gets wrong (review #14): "
+                "the pre-fix grid gave +27 %")
+        else:
+            row(meta["name"], meta["tool"], kB, "cm^-1 A^-P", truth_of(meta, kB),
+                lv.B, tols["B"], settings,
+                "B and P are strongly correlated (B carries units cm^-1 A^-P), so "
+                "B has a wide tolerance whenever P is a free parameter")
     row(meta["name"], meta["tool"], "background", "1/cm",
         truth_of(meta, "background"), m.background, tols["background"], settings)
     row(meta["name"], meta["tool"], "reduced chi^2", "-", 1.0,
@@ -231,6 +250,12 @@ SIMPLE_MAP = {
     "simple_sphere":        ("Sphere", ["Scale", "R"], {"complex_bg": ["BG_flat"]}),
     "simple_debye_chain":   ("Debye Polymer Chain", ["Scale", "Rg"], {}),
     "simple_debye_bueche":  ("Debye-Bueche", ["Prefactor", "Eta", "CorrLength"], {}),
+    # t_L and sigma_L held, as in Camara et al. (2021): the amorphous and
+    # crystalline pairs can be swapped without changing the curve.
+    "simple_hybrid_hermans": ("Hybrid Hermans",
+                              ["B", "AmorphThick", "AmorphSigma", "G2", "Rg2",
+                               "G3", "Rg3", "B3", "P3"],
+                              {"held": ["LamThick", "LamSigma"]}),
 }
 
 
@@ -253,16 +278,20 @@ def fit_simple(meta):
         m.params[k] = start
 
     fixed = None
+    if "held" in opts:
+        fixed = {k: truth_of(meta, k) for k in opts["held"]}
+        m.params.update(fixed)
     if "complex_bg" in opts:
         m.use_complex_bg = True
         for k in opts["complex_bg"]:
             m.params[k] = truth_of(meta, k) * START_OFFSET
         # Only the flat term of the complex background is present in the truth
-        fixed = {"BG_B": 0.0, "BG_P": 4.0}
+        fixed = {**(fixed or {}), "BG_B": 0.0, "BG_P": 4.0}
 
     res = m.fit(q, I, dI, fixed_params=fixed)
     settings = (f"model '{model_name}', all listed parameters free, "
                 f"start = {START_OFFSET:.2f}x truth"
+                + (f", {' and '.join(opts['held'])} held at truth" if "held" in opts else "")
                 + (", complex background (flat term only)" if "complex_bg" in opts else ""))
 
     if not res.get("success"):
@@ -385,7 +414,7 @@ def fit_sizes(meta):
         if any(p_["name"] == "R_mean_vol" for p_ in meta["derived"]):
             row(meta["name"], meta["tool"], "volume-weighted mean R", "A",
                 truth_of(meta, "R_mean_vol"), mean, 6.0, settings)
-        row(meta["name"], meta["tool"], "RMS radius (pyIrena 'Rg')", "A",
+        row(meta["name"], meta["tool"], "volume-weighted RMS radius (Irena 'Rg')", "A",
             truth_of(meta, "R_rms"), rms, 6.0, settings)
 
     row(meta["name"], meta["tool"], "reduced chi^2", "-", 1.0,
@@ -483,7 +512,8 @@ def _sd_pop(meta, mean_key, sd_key, scale_key, contrast_key, n_bins=200):
     p.dist_params_limits = {"min_size": (0.0, 1e6), "mean_size": (1.0, 1e6),
                             "sdeviation": (0.01, 3.0)}
     p.form_factor = "sphere"
-    p.contrast = truth_of(meta, contrast_key)
+    # contrast_key None: the form factor carries its own SLDs (core-shell)
+    p.contrast = truth_of(meta, contrast_key) if contrast_key else 1.0
     p.fit_contrast = False
     p.scale = truth_of(meta, scale_key) * START_OFFSET
     p.fit_scale = True
@@ -612,10 +642,36 @@ def _build_modeling(meta):
             ("s1", "-", "s1", lambda c: c.populations[0].s1, 5.0),
             ("P", "-", "P", lambda c: c.populations[0].P, 3.0),
         ]
+    elif name == "modeling_coreshellshell_number":
+        p1 = _sd_pop(meta, "pop1_mean_size", "pop1_sdeviation", "pop1_scale", None,
+                     n_bins=1000)
+        p1.tail_precision = 1e-4      # see the dataset's "radius grid" note
+        p1.form_factor = "css_sphere_by_core"
+        p1.ff_params = {k: truth_of(meta, k) for k in (
+            "sld_core", "sld_shell1", "sld_shell2", "sld_solvent", "t_shell1", "t_shell2")}
+        p1.ff_params_fit = {k: False for k in p1.ff_params}
+        p1.use_number_dist = True
+        cfg.populations = [p1]
+        checks = sd_checks(0, "pop1_mean_size", "pop1_sdeviation", "pop1_scale")
     else:
         raise KeyError(name)
 
     return cfg, checks
+
+
+#: Derived quantities scored per dataset, read from the fit result:
+#: (quantity, unit, truth key, getter(result), tolerance %).
+MODELING_DERIVED_CHECKS = {
+    # Finding 18: the number density was 8x too high for core-shell-shell.
+    "modeling_coreshellshell_number": [
+        ("number density", "1/cm^3", "number density",
+         lambda r: float(np.sum(r.number_dists[0] * bin_widths(r.radius_grids[0]))), 3.0),
+        ("number-mean core radius", "A", "number-mean core radius",
+         lambda r: float(r.derived[0]["num_mean_r"]), 3.0),
+        ("Rg (Guinier)", "A", "Rg (Guinier)",
+         lambda r: float(r.derived[0]["Rg"]), 2.0),
+    ],
+}
 
 
 def fit_modeling(meta):
@@ -639,9 +695,18 @@ def fit_modeling(meta):
                 f"size-distribution grid 200 bins, contrast held fixed at the "
                 f"value quoted above, start = {START_OFFSET:.2f}x truth")
 
+    if meta["name"] == "modeling_coreshellshell_number":
+        settings = ("population: size_dist, log-normal NUMBER distribution, "
+                    "core-shell-shell sphere (polydisperse core); SLDs and shell "
+                    "thicknesses held at the values quoted above (they set the "
+                    "contrast); radius grid 1000 bins, neglect tails 1e-4; local "
+                    f"(TRF) fit, start = {START_OFFSET:.2f}x truth")
     for label, unit, key, getter, tol in checks:
         row(meta["name"], meta["tool"], label, unit, truth_of(meta, key),
             float(getter(fitted)), tol, settings)
+    for label, unit, key, getter, tol in MODELING_DERIVED_CHECKS.get(meta["name"], []):
+        row(meta["name"], meta["tool"], label, unit, truth_of(meta, key),
+            getter(res), tol, settings)
     row(meta["name"], meta["tool"], "background", "1/cm",
         truth_of(meta, "background"), float(fitted.background), 30.0, settings,
         "a small flat background is a weakly determined nuisance parameter")
@@ -822,7 +887,7 @@ def write_csv(path):
             "irena_value", "irena_dev_pct", "pyirena_minus_irena_pct",
             "pyirena_settings", "comment"]
     with open(path, "w", newline="") as fh:
-        w = csv.writer(fh)
+        w = csv.writer(fh, lineterminator="\n")  # LF, as committed
         w.writerow(cols)
         for r in ROWS:
             ir_s, ir_dev = irena_for(r)
@@ -878,7 +943,7 @@ def provenance() -> str:
     import h5py
     import scipy
 
-    # A regex rather than tomllib, which needs Python 3.11 (house floor is 3.10).
+    # A regex keeps this independent of the TOML layout; tomllib would do too (floor 3.11).
     match = re.search(r'^version\s*=\s*"([^"]+)"', (REPO / "pyproject.toml").read_text(),
                       re.MULTILINE)
     version = match.group(1) if match else "unknown"

@@ -25,7 +25,7 @@ that fires mid-fit is worse than no quit key.
 Scope: every shortcut is a ``WindowShortcut``, so it fires only when its own
 window is the active one, and two open tool windows do not fight over ⌘W.
 
-Coverage is enforced by ``pyirena/tests/test_window_shortcuts.py``: a new
+Coverage is enforced by ``tests/test_window_shortcuts.py``: a new
 top-level window class must either call this or carry a written reason.
 """
 from __future__ import annotations

@@ -24,7 +24,9 @@ params_std/
 derived/
     Model-specific computed quantities:
     - Guinier Sheet: Thickness  [Å]
-    - Teubner-Strey: CorrLength [Å], RepeatDist [Å]
+    - Teubner-Strey: AmphiphilicityFactor, C1_norm [Å²], C2_norm [Å⁴]
+      (CorrLength and RepeatDist are fitted parameters since 1.5.0; older
+      files are converted on read, see _convert_legacy_teubner_strey)
     - Unified Born Green: Rad [Å], G1, Rg2 [Å]
     - Invariant: Invariant [cm⁻⁴], VolumeFraction, PhiOneMinusPhi,
       QmaxUsed [Å⁻¹], and (optional) PorodTail [cm⁻⁴], PorodKp [cm⁻¹Å⁻⁴]
@@ -333,7 +335,45 @@ def load_simple_fit_results(filepath: Path) -> dict:
         result['slit_length'] = float(grp.attrs.get('slit_length', 0.0))
         result['data_is_slit_smeared'] = bool(grp.attrs.get('data_is_slit_smeared', False))
 
+    _convert_legacy_teubner_strey(result)
     return result
+
+
+def _convert_legacy_teubner_strey(result: dict) -> None:
+    """Read a pre-1.5.0 Teubner-Strey result with today's parameters, in place.
+
+    Files written before 1.5.0 hold the coefficient form (params Prefactor,
+    A, C1, C2; derived CorrLength, RepeatDist). Today the fitted parameters
+    are I0, CorrLength and RepeatDist, so that old and new files tabulate
+    and report alike. The old uncertainties of A, C1 and C2 had no meaning
+    (one free direction) and are dropped; the original parameters are kept
+    under ``legacy_params``. Coefficients that describe no Teubner-Strey
+    structure (4·A·C2 ≤ C1²) are left as stored.
+    """
+    from pyirena.core.simple_fits import (
+        _resolve_model_name,
+        teubner_strey_derived,
+        teubner_strey_physical_from_coefficients,
+    )
+
+    if _resolve_model_name(str(result.get('model') or '')) != 'Teubner-Strey':
+        return
+    params = result.get('params') or {}
+    if 'CorrLength' in params or not {'A', 'C2'} <= params.keys():
+        return
+    new = teubner_strey_physical_from_coefficients(
+        params.get('Prefactor', 1.0), params['A'], params.get('C1', 0.0), params['C2'])
+    if new is None:
+        return
+    result['legacy_params'] = dict(params)
+    background = {k: v for k, v in params.items() if k.startswith('BG_')}
+    result['params'] = {**new, **background}
+    result['params_std'] = {k: v for k, v in (result.get('params_std') or {}).items()
+                            if k.startswith('BG_')}
+    derived = {k: v for k, v in (result.get('derived') or {}).items()
+               if k not in ('CorrLength', 'RepeatDist')}
+    derived.update(teubner_strey_derived(new['CorrLength'], new['RepeatDist']))
+    result['derived'] = derived
 
 
 def print_simple_fit_results(result: dict) -> None:
@@ -366,3 +406,47 @@ def print_simple_fit_results(result: dict) -> None:
             print(f'    {name:20s} = {val:.6g}')
     print(f"  Timestamp:        {result.get('timestamp', 'N/A')}")
     print('=' * 60)
+
+
+# ---------------------------------------------------------------------------
+# Data Selector results table (io/results_table.py calls this)
+# ---------------------------------------------------------------------------
+
+def results_table(results: list) -> tuple:
+    """Simple Fits columns of the Data Selector's results table.
+
+    Parameter and derived-quantity columns are the union of the names in all
+    files (models differ), in the order first seen.
+
+    Args:
+        results: :func:`load_simple_fit_results` dicts, one per file (None
+            for a file without a Simple Fits result).
+
+    Returns:
+        ``(headers, rows)``; one row per entry of *results*, empty cells None.
+    """
+    params, derived = {}, {}
+    for r in results:
+        for name in (r or {}).get('params', {}):
+            params[name] = None
+        for name in (r or {}).get('derived', {}):
+            derived[name] = None
+    params, derived = list(params), list(derived)
+    headers = ['SF_model', 'SF_chi2', 'SF_reduced_chi2', 'SF_dof',
+               'SF_q_min', 'SF_q_max', 'SF_use_complex_bg']
+    for name in params:
+        headers += [f'SF_{name}', f'SF_{name}_std']
+    headers += [f'SF_derived_{name}' for name in derived]
+    rows = []
+    for r in results:
+        if r is None:
+            rows.append([None] * len(headers))
+            continue
+        p, std, d = r.get('params', {}), r.get('params_std', {}), r.get('derived', {})
+        row = [r.get('model'), r.get('chi_squared'), r.get('reduced_chi_squared'),
+               r.get('dof'), r.get('q_min'), r.get('q_max'), r.get('use_complex_bg')]
+        for name in params:
+            row += [p.get(name), std.get(name)]
+        row += [d.get(name) for name in derived]
+        rows.append(row)
+    return headers, rows

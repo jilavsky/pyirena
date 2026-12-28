@@ -208,6 +208,7 @@ def export_results_csv(results: Dict[str, Any], filepath: Path) -> None:
           'comp2': dict of CompoundProperties fields
           'contrast': dict of ContrastResult fields
           'anomalous': dict of AnomalousResult fields per compound
+          'dose': DoseResult.to_dict() (radiation dose; rows omitted if absent)
     filepath : Path
     """
     filepath = Path(filepath)
@@ -264,9 +265,52 @@ def export_results_csv(results: Dict[str, Any], filepath: Path) -> None:
              _fmt4(ct.get('xray_contrast_anom')), ''),
         ]
 
+    # Radiation dose section (sample values; core/radiation_dose.py)
+    dose = results.get('dose') or {}
+    if dose:
+        rows += _dose_rows(dose, ct)
+
     with open(filepath, 'w', newline='', encoding='utf-8') as fh:
         writer = csv.writer(fh)
         writer.writerows(rows)
+
+
+def _dose_rows(dose: Dict[str, Any], ct: Dict[str, Any]) -> list:
+    """CSV rows for a DoseResult dict: sample value in the Compound 1 column."""
+    rows = [('', '', '', ''), ('--- Radiation dose ---', '', '', '')]
+    if not dose.get('computed'):
+        rows.append(('Dose not computed', '', dose.get('reason', ''), ''))
+        return rows
+    method = str(dose.get('method', ''))
+    rows += [
+        ('Method', '', method, ''),
+        ('Energy absorption mu_en', 'cm^-1', _fmt4(ct.get('mu_en_1')), _fmt4(ct.get('mu_en_2'))),
+        ('Photon energy', 'keV', _fmt(dose.get('energy_keV')), ''),
+        ('Flux on sample', 'ph/s/mm^2' if dose.get('flux_is_per_mm2') else 'ph/s',
+         _fmt(dose.get('flux_ph_s')), ''),
+        ('Illuminated area', 'mm^2', _fmt(dose.get('area_mm2')), ''),
+        ('Exposure time', 's', _fmt(dose.get('exposure_s')), ''),
+        ('Transmission used', '', _fmt(dose.get('transmission')),
+         'measured' if method.startswith('measured') else 'calculated'),
+        ('Attenuated fraction (1 - T)', '', _fmt4(dose.get('attenuated_fraction')), ''),
+        ('Absorbed share mu_en/mu_tot', '', _fmt4(dose.get('mu_en_over_mu_tot')), ''),
+        ('Absorbed fraction', '', _fmt4(dose.get('absorbed_fraction')), ''),
+        ('Fluorescence escape share', '', _fmt4(dose.get('fluorescence_escape_share')),
+         'not corrected' if dose.get('fluorescence_escape_share') is None else ''),
+        ('Irradiated mass', 'mg', _fmt4(dose.get('irradiated_mass_mg')), ''),
+        ('Dose rate', 'Gy/s', _fmt4(dose.get('dose_rate_Gy_s')), ''),
+        ('Dose for exposure', 'Gy', _fmt4(dose.get('dose_Gy')), ''),
+        ('Eq. 10 upper bound', 'Gy', _fmt4(dose.get('dose_upper_Gy')), ''),
+        ('Energy per volume', 'J/cm^3', _fmt4(dose.get('energy_density_J_cm3')),
+         'absorbed' if dose.get('energy_density_is_absorbed') else 'attenuated'),
+        ('Dose limit', 'Gy', _fmt(dose.get('dose_limit_Gy')), ''),
+        ('Time to dose limit', 's', _fmt4(dose.get('time_to_limit_s')),
+         dose.get('time_to_limit_basis', '')),
+        ('Entrance / mean dose', '', _fmt4(dose.get('entrance_to_mean_dose_ratio')), ''),
+    ]
+    rows += [('Warning', '', w, '') for w in dose.get('warnings', [])]
+    rows += [('Assumption', '', a, '') for a in dose.get('assumptions', [])]
+    return rows
 
 
 def _fmt(val) -> str:
@@ -346,6 +390,11 @@ def save_scan_to_hdf5(
             'transmission_1': '',
             'transmission_2': '',
             'transmission_sample': '',
+            'mu_en_1': 'cm^-1',
+            'mu_en_2': 'cm^-1',
+            'absorbed_share_sample': '',
+            'dose_per_fluence': 'Gy mm^2 (Gy per ph/mm^2)',
+            'dose_per_fluence_upper': 'Gy mm^2 (Gy per ph/mm^2)',
         }
 
         for key, arr in scan_data.items():
@@ -367,6 +416,8 @@ def export_scan_csv(
     keys_ordered = [
         'energy', 'xray_sld_anom_1', 'xray_sld_anom_2', 'xray_contrast_anom',
         'mu_1', 'mu_2', 'transmission_1', 'transmission_2', 'transmission_sample',
+        'mu_en_1', 'mu_en_2', 'absorbed_share_sample',
+        'dose_per_fluence', 'dose_per_fluence_upper',
     ]
     header = [
         'Energy [keV]',
@@ -378,6 +429,11 @@ def export_scan_csv(
         'Transmission comp1',
         'Transmission comp2',
         'Sample Transmission',
+        'Mu_en comp1 [cm^-1]',
+        'Mu_en comp2 [cm^-1]',
+        'Absorbed share mu_en/mu_tot (sample)',
+        'Dose per fluence [Gy per ph/mm^2]',
+        'Dose per fluence Eq.10 upper bound [Gy per ph/mm^2]',
     ]
 
     available = [k for k in keys_ordered if k in scan_data]

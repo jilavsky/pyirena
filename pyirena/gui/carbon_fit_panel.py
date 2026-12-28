@@ -1568,7 +1568,16 @@ class CarbonFitPanel(SeriesHostMixin, FitStampMixin, QWidget):
         # the Data Browser; the field has to name the file either way.
         self.data_loader.set_filename(label)
 
+        # The cursors keep their range on a new file, clamped to its data by
+        # the shared rule (q_range_ui.clamp_q_range); the default is the
+        # data's own edges, this tool's starting range.
+        prev = self.graph_window.get_cursor_range()
         self.graph_window.plot_data(q, I, dI, label=label)
+        if prev and prev[0] is not None:
+            from pyirena.gui.q_range_ui import clamp_q_range, positive_q_range
+            rng = clamp_q_range(*prev, q, default=positive_q_range(q, I))
+            if rng is not None:
+                self.graph_window.set_cursor_range(*rng)
         self.q_range_fields.refresh()
         self._set_zoom_to_peaks()
         self._set_status(f'Loaded {label} — {q.size} points, '
@@ -1696,7 +1705,7 @@ class CarbonFitPanel(SeriesHostMixin, FitStampMixin, QWidget):
         if self._jobs.busy:
             return
         if self.data is None:
-            QMessageBox.information(self, 'Carbon model', 'Load a data file first.')
+            self._tell_user('Carbon model', 'Load a data file first.', 'information')
             return
         self._sync_q_range_into_model()
         self.model.n_mc_runs = int(n_mc_runs)
@@ -1751,7 +1760,8 @@ class CarbonFitPanel(SeriesHostMixin, FitStampMixin, QWidget):
         self.stop_btn.setEnabled(False)
         self.revert_btn.setEnabled(self._param_backup is not None)
         self._set_status(f'Fit failed: {message}')
-        QMessageBox.warning(self, 'Carbon model', message)
+        if not self.series_run_active():          # the status line says it in a run
+            QMessageBox.warning(self, 'Carbon model', message)
 
     def _finish_fit(self, result) -> None:
         """Apply a finished background fit (GUI thread)."""
@@ -2104,8 +2114,8 @@ class CarbonFitPanel(SeriesHostMixin, FitStampMixin, QWidget):
             return False
         path = (self.data or {}).get('filepath', '')
         if not path:
-            QMessageBox.information(self, 'Carbon model',
-                                    'No HDF5 file is associated with this data.')
+            self._tell_user('Carbon model',
+                            'No HDF5 file is associated with this data.', 'information')
             return False
         if self._store_blocked_by_edits():
             return False
@@ -2127,7 +2137,7 @@ class CarbonFitPanel(SeriesHostMixin, FitStampMixin, QWidget):
                                     setup_state=self._collect_state())
         except Exception as exc:
             log.error('carbon_fit: save failed', exc_info=True)
-            QMessageBox.critical(self, 'Carbon model', f'Could not save:\n{exc}')
+            self._tell_user('Carbon model', f'Could not save:\n{exc}', 'critical')
             return False
         self._set_status(f'Stored in {Path(path).name}:entry/carbon_fit_results')
         return True
@@ -2249,33 +2259,13 @@ class CarbonFitPanel(SeriesHostMixin, FitStampMixin, QWidget):
     def results_for_report(self):
         """The fit in the dict shape ``load_carbon_fit_results()`` produces.
 
-        The saved key names, not the model's internal ones, so the panel's
-        report, the Data Selector's report and ``export_fit_report`` cannot
-        drift apart — :mod:`pyirena.core.reporting` renders all three.
+        Built by :func:`pyirena.core.carbon_fit.result_to_report_dict`, the one
+        definition the Data Selector's report and the control API share.
         """
-        if self.fit_result is None:
-            return None
-        result = self.fit_result
-        return {
-            'timestamp': result.timestamp,
-            'success': result.success,
-            'message': result.message,
-            'formula': self.model.material.formula,
-            'saxs_mode': self.model.saxs.mode,
-            'waxs_envelope': self.model.waxs.envelope,
-            'n_peaks': sum(1 for p in self.model.peaks if p.enabled),
-            'chi_squared': result.chi_squared,
-            'reduced_chi_squared': result.reduced_chi_squared,
-            'n_points': result.n_points,
-            'n_params': result.n_params,
-            'q_min': self.model.q_min or None,
-            'q_max': self.model.q_max or None,
-            'params': result.params,
-            'params_std': result.errors,
-            'derived': result.derived,
-            'fit_quality': result.quality,
-            'warnings': list(result.warnings),
-        }
+        from pyirena.core.carbon_fit import result_to_report_dict
+
+        return result_to_report_dict(self.model, self.fit_result)
+
 
 
 # ===========================================================================

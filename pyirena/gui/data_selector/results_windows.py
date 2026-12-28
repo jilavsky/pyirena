@@ -24,7 +24,7 @@ from pyirena.gui._qt import (
     QVBoxLayout,
     QWidget,
 )
-from pyirena.gui.data_loading import sibling_rebuild_prompt
+from pyirena.gui.data_loading import correlated_noise_prompt, sibling_rebuild_prompt
 from pyirena.gui.data_selector.plot_utils import (
     _add_jpeg_export,
     _gen_colors,
@@ -139,6 +139,7 @@ class GraphWindow(QWidget):
                         error_fraction=error_fraction,
                         q_unit=q_unit,
                         confirm_rebuild=sibling_rebuild_prompt(self),
+                        on_correlated_noise=correlated_noise_prompt(self),
                     )
                     data = readGenericNXcanSAS(str(h5_path.parent), h5_path.name)
                 else:

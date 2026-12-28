@@ -409,14 +409,35 @@ complex background option (set B = 0, flat = desired value).
 | Model | Formula / description |
 |-------|-----------------------|
 | **Debye-Bueche** | `I(Q) = Prefactor·Eta²·ξ³/(1+Q²ξ²)²` — two-phase random media |
-| **Teubner-Strey** | `I(Q) = Prefactor/(A + C1·Q² + C2·Q⁴)` — micro-emulsion / lamellar |
+| **Teubner-Strey** | `I(Q) = I0/(1 + C1·Q² + C2·Q⁴)` — microemulsions, bicontinuous and other two-phase structures with a correlation peak. Fitted parameters: **I0**, **CorrLength** ξ and **RepeatDist** d (see below) |
 | **Benedetti-Ciccariello** | Correlated two-phase model with interfacial layer; derives from SLD contrast |
-| **Hermans** | Paracrystalline lamellar model; complex exponentials for d1, d2, σ1, σ2 |
-| **Hybrid Hermans** | Hermans + one Guinier term + one Unified Fit level |
+| **Hermans** | Stacked lamellae with Gaussian-distributed amorphous and crystalline thicknesses: `I = (B/Q⁴)·Re[(1−H_L)(1−H_a)/(1−H_L·H_a)]`, `H = exp(i·t·Q − σ²Q²/2)` (Camara et al. 2021, eq. 1) |
+| **Hybrid Hermans** | Hermans term evaluated at Q2* (its Q⁻² law ends at the lamellar size Rg2), plus a Guinier term G2, Rg2 and a Unified level 3 (G3, Rg3, B3, P3) whose power law is cut off at Rg2 (Camara et al. 2021, eq. 3). Q2* = Q/erf(1.06·Q·Rg2/√6)³; Q3* uses 1.06 for P3 ≤ 3 and 1 for P3 > 3 |
 | **Unified Born Green** | Two-level Unified model with Born-Green structure factor S(Q); gives correlation length ξ and inter-particle distance |
 
-Teubner-Strey derives correlation length ξ = (A/C2)^¼/√2 and repeat distance d.
-These appear in the "Derived" section of the results.
+**Teubner-Strey parameters.** The fitted parameters are the three numbers the
+data determine: the intensity at Q = 0, **I0**, the correlation length **ξ**
+(CorrLength) and the repeat distance **d** (RepeatDist), each with its
+uncertainty. The coefficients follow from them (Teubner & Strey 1987):
+
+```
+1/ξ² = ½·√(A/C2) + C1/(4·C2)      k² = (2π/d)² = ½·√(A/C2) − C1/(4·C2)
+C2/A = 1/(1/ξ² + k²)²             C1/A = 2·(1/ξ² − k²)·C2/A
+```
+
+Igor Irena, and pyIrena before 1.5.0, fit Prefactor, A, C1 and C2 instead.
+Multiplying all four by one factor leaves I(Q) unchanged, so a fit could end
+anywhere along that line, with meaningless uncertainties on A, C1 and C2
+(ξ and d were the same everywhere on it). Any positive ξ and d also describe a
+valid Teubner-Strey structure, which the coefficients do only when
+4·A·C2 > C1².
+
+Derived (for comparison with Igor): the amphiphilicity factor
+f_a = C1/√(4·A·C2) = (1 − k²ξ²)/(1 + k²ξ²), between −1 (lamellar limit) and +1
+(disorder line), with a scattering peak only for f_a < 0; and
+C1_norm = C1/A [Å²], C2_norm = C2/A [Å⁴]. Results stored by older versions
+are read with today's parameters; saved panel state and JSON configs with
+Prefactor, A, C1 and C2 are converted when loaded.
 
 (simple-fits-linearization)=
 ### Linearization plots
@@ -489,9 +510,24 @@ full reference.
   Chain model).
 - Irena: Igor Pro `IR3_SimpleFits.ipf` and `IR3_SystemSpecificModels.ipf`; see
   {doc}`Irena Simple Fits <igor:Irena/SimpleFits>`.
+- M. Teubner, R. Strey, "Origin of the scattering peak in microemulsions",
+  *J. Chem. Phys.* **87** (1987) 3195–3200,
+  [doi:10.1063/1.453006](https://doi.org/10.1063/1.453006). The Teubner-Strey model.
+- K.-V. Schubert, R. Strey, S. R. Kline, E. W. Kaler, "Small angle neutron
+  scattering near Lifshitz lines: Transition from weakly structured mixtures to
+  microemulsions", *J. Chem. Phys.* **101** (1994) 5343–5355,
+  [doi:10.1063/1.467387](https://doi.org/10.1063/1.467387). The amphiphilicity factor.
+- M. Camara, K. Rishi, G. Beaucage, S. K. Sukumaran, "A scattering function for
+  correlated lamellae", *Polymer* **237** (2021) 124281,
+  [doi:10.1016/j.polymer.2021.124281](https://doi.org/10.1016/j.polymer.2021.124281).
+  Hermans (eq. 1), Hybrid Hermans (eq. 3) and Unified Born Green (eq. 8).
+- J. J. Hermans, *Recl. Trav. Chim. Pays-Bas* **63** (1944) 211–218,
+  [doi:10.1002/recl.19440631102](https://doi.org/10.1002/recl.19440631102);
+  R. Hosemann, *Z. Phys.* **127** (1950) 16–40,
+  [doi:10.1007/BF01338981](https://doi.org/10.1007/BF01338981). The Hermans function.
 
 % CHECK(Jan): the old page had no References section; the two entries above come from the
-% text. Add the papers for Teubner-Strey, Debye-Bueche, Benedetti-Ciccariello and Hermans.
+% text. Add the papers for Debye-Bueche and Benedetti-Ciccariello.
 
 (simple-fits-invariant)=
 ## Invariant (calculation — no fitting)

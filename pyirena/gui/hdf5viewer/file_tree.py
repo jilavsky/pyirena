@@ -9,6 +9,10 @@ Key design:
   identically-named files in different subfolders are unambiguous.
 - Multi-selection is enabled across the whole tree.
 - Sorting is driven by the same sort-key functions as the Data Selector.
+- Folders are listed off the GUI thread (``folder_scan.FolderScanJob``):
+  files appear as soon as the folder's listing is back, subfolders as their
+  recursive HDF5 check finishes. On an SSHFS drive the recursive check used
+  to freeze the window (decided 26-12-2026).
 """
 
 from __future__ import annotations
@@ -19,7 +23,6 @@ log = logging.getLogger(__name__)
 
 
 import os
-from pathlib import Path
 from typing import Callable
 
 from pyirena.core.file_sorting import SORT_LABELS, SORT_TOOLTIP, sort_names
@@ -44,14 +47,18 @@ from pyirena.gui._qt import (
 from pyirena.gui.file_drop import drop_hint, enable_file_drop, first_folder
 from pyirena.gui.file_filter import FILTER_PLACEHOLDER, FILTER_TOOLTIP, make_file_matcher
 
-# ── Extensions treated as HDF5 files ───────────────────────────────────────
-HDF5_EXTENSIONS = {".h5", ".hdf5", ".hdf", ".nxs", ".h5xp"}
+from .folder_scan import HDF5_EXTENSIONS, FolderScanJob, start_job  # noqa: F401
 
 # Sort modes come from the one shared implementation; see
 # pyirena.core.file_sorting (they used to be copied into every browser).
 
 # Qt user-data role used to store the absolute file path on file items
 _PATH_ROLE = Qt.ItemDataRole.UserRole
+# Folder nodes: absolute folder path, and whether its children were requested
+_FOLDER_ROLE = Qt.ItemDataRole.UserRole + 1
+_LOADED_ROLE = Qt.ItemDataRole.UserRole + 2
+# Marks the "Loading…" row shown while a folder is being listed
+_PLACEHOLDER_ROLE = Qt.ItemDataRole.UserRole + 3
 
 
 class FileTreeWidget(QWidget):
@@ -76,8 +83,18 @@ class FileTreeWidget(QWidget):
         self._sort_index: int = 6   # Order number ↑ (same default as data_selector)
         self._filter_text: str = ""
         self._building: bool = False  # guard against recursive expand signals
+        # Background scans (folder_scan): results carry the generation they
+        # were started in; a refresh bumps it so older results are dropped.
+        self._generation: int = 0
+        self._jobs: dict[str, FolderScanJob] = {}        # folder -> running job
+        self._folder_items: dict[str, QTreeWidgetItem] = {}
+        self._root_listed: bool = False
+        self._pending_drop: list[str] | None = None
 
         self._build_ui()
+        # The jobs outlive this widget (folder_scan keeps them); stop them
+        # when it goes away. The lambda holds the dict, not the widget.
+        self.destroyed.connect(lambda *_a, jobs=self._jobs: [j.cancel() for j in list(jobs.values())])
 
     # ── UI construction ────────────────────────────────────────────────────
 
@@ -174,6 +191,10 @@ class FileTreeWidget(QWidget):
         folder = first_folder(paths)
         if folder and folder != self._root_folder:
             self.set_folder(folder)
+        if not self._root_listed:
+            # The folder is still being listed; select when its files arrive.
+            self._pending_drop = list(paths)
+            return
 
         wanted = {os.path.basename(p) for p in paths
                   if os.path.dirname(p) == self._root_folder}
@@ -223,6 +244,27 @@ class FileTreeWidget(QWidget):
     def set_sort_index(self, idx: int) -> None:
         self._sort_combo.setCurrentIndex(idx)
 
+    def scanning(self) -> bool:
+        """True while a folder of the current tree is still being listed."""
+        return bool(self._jobs)
+
+    def wait_for_scan(self, timeout_s: float = 60.0) -> bool:
+        """Process events until every scan of the current tree has finished.
+
+        For tests and scripts; the GUI itself never waits. Returns False on
+        timeout.
+        """
+        import time
+
+        from pyirena.gui._qt import QApplication
+
+        deadline = time.monotonic() + timeout_s
+        while self._jobs and time.monotonic() < deadline:
+            QApplication.processEvents()
+            time.sleep(0.005)
+        QApplication.processEvents()
+        return not self._jobs
+
     def set_filter(self, text: str) -> None:
         self._filter_edit.setText(text)
 
@@ -237,109 +279,130 @@ class FileTreeWidget(QWidget):
         if folder:
             self.set_folder(folder)
 
-    # ── Tree building ──────────────────────────────────────────────────────
+    # ── Tree building (background scans, see folder_scan) ─────────────────
 
     def _refresh_tree(self) -> None:
         """Rebuild the tree from the current root folder."""
+        self._cancel_scans()
+        self._generation += 1
         self._building = True
         try:
             self._tree.clear()
-            if not self._root_folder:
-                return
-            self._populate_folder(
-                parent=self._tree.invisibleRootItem(),
-                folder=self._root_folder,
-            )
-            self._apply_filter()
-            self._update_count()
         finally:
             self._building = False
+        self._folder_items.clear()
+        self._root_listed = False
+        if self._root_folder:
+            self._scan(self._root_folder, None)
+        self._update_count()
 
-    def _populate_folder(
-        self,
-        parent: QTreeWidgetItem,
-        folder: str,
-    ) -> None:
-        """
-        Add file items and collapsed subfolder nodes to *parent*.
-        Subfolders are only included if they contain at least one HDF5 file
-        (recursively).
-        """
-        try:
-            entries = os.listdir(folder)
-        except PermissionError:
+    def _cancel_scans(self) -> None:
+        for job in list(self._jobs.values()):
+            job.cancel()
+        self._jobs.clear()
+
+    def _parent_for(self, folder: str) -> QTreeWidgetItem | None:
+        """The tree node a folder's children go under (root: invisible root)."""
+        if folder not in self._folder_items:
+            return None
+        item = self._folder_items[folder]
+        return self._tree.invisibleRootItem() if item is None else item
+
+    def _scan(self, folder: str, item: QTreeWidgetItem | None) -> None:
+        """List *folder* in the background; its children go under *item*."""
+        if item is not None:
+            placeholder = QTreeWidgetItem(item, ["Loading…"])
+            placeholder.setData(0, _PLACEHOLDER_ROLE, True)
+            placeholder.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            placeholder.setForeground(0, QBrush(QColor("#95a5a6")))
+        self._folder_items[folder] = item
+        job = FolderScanJob(folder, self._generation)
+        job.files_listed.connect(self._on_files_listed)
+        job.subdir_found.connect(self._on_subdir_found)
+        job.finished_scan.connect(self._on_scan_finished)
+        self._jobs[folder] = job
+        start_job(job)
+
+    def _remove_placeholder(self, parent: QTreeWidgetItem) -> None:
+        for i in reversed(range(parent.childCount())):
+            if parent.child(i).data(0, _PLACEHOLDER_ROLE):
+                parent.takeChild(i)
+
+    def _on_files_listed(self, generation: int, folder: str, files: list) -> None:
+        if generation != self._generation:
             return
-
-        # Separate files and subdirs
-        files = []
-        subdirs = []
-        for name in entries:
-            full = os.path.join(folder, name)
-            # Suffix before the stat: a folder of non-HDF5 files costs no
-            # file-system calls here (review section F).
-            if Path(name).suffix.lower() in HDF5_EXTENSIONS and os.path.isfile(full):
-                files.append(name)
-            elif not name.startswith(".") and os.path.isdir(full):
-                # Only include if it (recursively) contains HDF5 files
-                if self._dir_has_hdf5(full):
-                    subdirs.append(name)
-
-        # Sort files by current sort key
-        files = self._sort_names(files)
-
-        # Add subfolder nodes first (collapsed, at top)
-        for dirname in sorted(subdirs, key=str.lower):
-            dir_item = QTreeWidgetItem(parent, [dirname])
-            dir_item.setData(0, _PATH_ROLE, None)   # no file path
-            # Bold italic for folder nodes
-            font = QFont()
-            font.setBold(True)
-            font.setItalic(True)
-            dir_item.setFont(0, font)
-            dir_item.setForeground(0, QBrush(QColor("#2980b9")))
-            # Force the expand triangle even before children are loaded
-            dir_item.setChildIndicatorPolicy(
-                QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator
-            )
-            # Store the absolute path so we can populate on expand
-            dir_item.setData(0, Qt.ItemDataRole.UserRole + 1, os.path.join(folder, dirname))
-            dir_item.setData(0, Qt.ItemDataRole.UserRole + 2, False)  # not yet loaded
-
-        # Add file items
-        for name in files:
+        parent = self._parent_for(folder)
+        if parent is None:
+            return
+        self._remove_placeholder(parent)
+        for name in self._sort_names(list(files)):
             full_path = os.path.join(folder, name)
             file_item = QTreeWidgetItem(parent, [name])
             file_item.setData(0, _PATH_ROLE, full_path)
             file_item.setToolTip(0, full_path)
+        self._apply_filter()
+        self._update_count()
+        if folder == self._root_folder:
+            self._root_listed = True
+            if self._pending_drop is not None:
+                pending, self._pending_drop = self._pending_drop, None
+                self.open_dropped_paths(pending)
 
-    def _on_item_expanded(self, item: QTreeWidgetItem) -> None:
-        """Lazily populate a subfolder node when the user expands it."""
-        if self._building:
+    def _on_subdir_found(self, generation: int, folder: str, name: str) -> None:
+        """Add a folder node, keeping folder nodes first and alphabetical."""
+        if generation != self._generation:
             return
-        already_loaded = item.data(0, Qt.ItemDataRole.UserRole + 2)
-        if already_loaded:
+        parent = self._parent_for(folder)
+        if parent is None:
             return
-        folder = item.data(0, Qt.ItemDataRole.UserRole + 1)
-        if not folder:
-            return
-        # Mark as loaded before populating (prevent re-entry)
-        item.setData(0, Qt.ItemDataRole.UserRole + 2, True)
-        self._populate_folder(item, folder)
+        dir_item = QTreeWidgetItem([name])
+        dir_item.setData(0, _PATH_ROLE, None)   # no file path
+        font = QFont()
+        font.setBold(True)
+        font.setItalic(True)
+        dir_item.setFont(0, font)
+        dir_item.setForeground(0, QBrush(QColor("#2980b9")))
+        # Show the expand triangle before the children are loaded.
+        dir_item.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
+        dir_item.setData(0, _FOLDER_ROLE, os.path.join(folder, name))
+        dir_item.setData(0, _LOADED_ROLE, False)
+        index = 0
+        while index < parent.childCount():
+            child = parent.child(index)
+            if child.data(0, _FOLDER_ROLE) is None:          # files start here
+                break
+            if child.text(0).lower() > name.lower():
+                break
+            index += 1
+        parent.insertChild(index, dir_item)
         self._apply_filter()
         self._update_count()
 
-    def _dir_has_hdf5(self, path: str) -> bool:
-        """Return True if *path* or any descendant contains an HDF5 file."""
-        try:
-            for entry in os.scandir(path):
-                if entry.is_file() and Path(entry.name).suffix.lower() in HDF5_EXTENSIONS:
-                    return True
-                if entry.is_dir() and not entry.name.startswith("."):
-                    if self._dir_has_hdf5(entry.path):
-                        return True
-        except PermissionError:
-            log.debug("suppressed exception", exc_info=True)
-        return False
+    def _on_scan_finished(self, generation: int, folder: str, error: str) -> None:
+        if generation != self._generation:
+            return
+        self._jobs.pop(folder, None)
+        parent = self._parent_for(folder)
+        if parent is not None:
+            self._remove_placeholder(parent)
+        if error:
+            self._count_label.setToolTip(f"Could not list {folder}: {error}")
+        if folder == self._root_folder and not self._root_listed:
+            self._root_listed = True
+            self._pending_drop = None
+        self._update_count()
+
+    def _on_item_expanded(self, item: QTreeWidgetItem) -> None:
+        """Populate a subfolder node, in the background, when it is expanded."""
+        if self._building:
+            return
+        if item.data(0, _LOADED_ROLE):
+            return
+        folder = item.data(0, _FOLDER_ROLE)
+        if not folder:
+            return
+        item.setData(0, _LOADED_ROLE, True)     # before scanning: no re-entry
+        self._scan(folder, item)
 
     # ── Sort / filter ──────────────────────────────────────────────────────
 
@@ -347,8 +410,23 @@ class FileTreeWidget(QWidget):
         return sort_names(names, self._sort_index)
 
     def _on_sort_changed(self, idx: int) -> None:
+        # Re-order what is already listed instead of scanning again: on a
+        # network drive a rescan of the whole tree costs seconds.
         self._sort_index = idx
-        self._refresh_tree()
+        self._resort(self._tree.invisibleRootItem())
+        self._apply_filter()
+
+    def _resort(self, parent: QTreeWidgetItem) -> None:
+        """Re-order *parent*'s file rows by the sort mode (folder nodes stay first)."""
+        files = {}
+        for i in reversed(range(parent.childCount())):
+            child = parent.child(i)
+            if child.data(0, _PATH_ROLE):
+                files[child.text(0)] = parent.takeChild(i)
+            elif child.data(0, _LOADED_ROLE):
+                self._resort(child)
+        for name in self._sort_names(list(files)):
+            parent.addChild(files[name])
 
     def _on_filter_changed(self, text: str) -> None:
         self._filter_text = text.strip()
@@ -369,8 +447,8 @@ class FileTreeWidget(QWidget):
             child = parent.child(i)
             path = child.data(0, _PATH_ROLE)
             if path is None:
-                # Folder node
-                loaded = child.data(0, Qt.ItemDataRole.UserRole + 2)
+                # Folder node (or the "Loading…" row)
+                loaded = child.data(0, _LOADED_ROLE)
                 if not loaded:
                     # Not expanded yet — assume it has content, keep visible
                     child.setHidden(False)
@@ -392,7 +470,8 @@ class FileTreeWidget(QWidget):
 
     def _update_count(self) -> None:
         visible = self._count_visible(self._tree.invisibleRootItem())
-        self._count_label.setText(f"{visible} file(s)")
+        busy = "  — scanning folders…" if self._jobs else ""
+        self._count_label.setText(f"{visible} file(s){busy}")
 
     def _count_visible(self, parent: QTreeWidgetItem) -> int:
         count = 0

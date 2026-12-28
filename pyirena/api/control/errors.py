@@ -49,7 +49,7 @@ def bad_param(param_name: str, model_name: str) -> dict:
     return make_error(
         f"Parameter '{param_name}' not found in model '{model_name}'.",
         suggestion=(
-            "Call get_model_parameters() to see the list of valid parameter names."
+            "Call get_unified_parameters() to see the list of valid parameter names."
         ),
         code="BAD_PARAM",
     )

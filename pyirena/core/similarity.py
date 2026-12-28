@@ -29,6 +29,8 @@ from typing import NamedTuple, Optional
 
 import numpy as np
 
+from pyirena.core.interpolation import interp_loglog
+
 # ---------------------------------------------------------------------------
 #  Public result type
 # ---------------------------------------------------------------------------
@@ -106,16 +108,9 @@ def _cormap_p_value(n: int, c: int) -> float:
 
 
 def _interp_loglog(q_ref: np.ndarray, q_src: np.ndarray, I_src: np.ndarray) -> np.ndarray:
-    """Interpolate I_src(q_src) onto q_ref in log-log space."""
-    return np.exp(
-        np.interp(
-            np.log(q_ref),
-            np.log(q_src),
-            np.log(np.maximum(I_src, 1e-300)),
-            left=np.nan,
-            right=np.nan,
-        )
-    )
+    """I_src(q_src) at q_ref, log-log (core/interpolation.py; NaN, not a tiny
+    value, next to an I <= 0 point — CorMap skips NaN differences)."""
+    return interp_loglog(q_ref, q_src, I_src)
 
 
 def _compare_pair(

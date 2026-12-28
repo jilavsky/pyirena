@@ -41,6 +41,8 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 from scipy import optimize, signal
 
+from pyirena.core import peak_shapes as _ps
+
 log = logging.getLogger(__name__)
 
 # ===========================================================================
@@ -128,15 +130,16 @@ _LN2 = np.log(2.0)
 
 
 def gauss_peak(q: np.ndarray, A: float, Q0: float, FWHM: float) -> np.ndarray:
-    """Gaussian peak: height A at Q0, full-width-half-max = FWHM."""
-    sigma = FWHM / (2.0 * np.sqrt(2.0 * _LN2))
-    return A * np.exp(-0.5 * ((q - Q0) / sigma) ** 2)
+    """Gaussian peak: height A at Q0, full-width-half-max = FWHM.
+
+    Shapes come from :mod:`pyirena.core.peak_shapes` (shared with Modeling).
+    """
+    return A * _ps.gaussian(q - Q0, FWHM / _ps.FWHM_PER_SIGMA)
 
 
 def lorentz_peak(q: np.ndarray, A: float, Q0: float, FWHM: float) -> np.ndarray:
     """Lorentzian (Cauchy) peak: height A at Q0, FWHM = FWHM."""
-    gamma = FWHM / 2.0
-    return A * gamma ** 2 / ((q - Q0) ** 2 + gamma ** 2)
+    return A * _ps.lorentzian(q - Q0, FWHM / 2.0)
 
 
 def pseudo_voigt_peak(q: np.ndarray, A: float, Q0: float, FWHM: float,
@@ -268,28 +271,16 @@ PEAK_SHAPES_WITH_JAC: frozenset = frozenset({"Gauss", "Lorentz", "Pseudo-Voigt"}
 
 def _gauss_peak_derivs(q, A, Q0, FWHM):
     """Partial derivatives of :func:`gauss_peak` → dict keyed by param name."""
-    sigma = FWHM / (2.0 * np.sqrt(2.0 * _LN2))
-    peak = A * np.exp(-0.5 * ((q - Q0) / sigma) ** 2)
-    return {
-        "A": peak / A if A != 0 else np.exp(-0.5 * ((q - Q0) / sigma) ** 2),
-        "Q0": peak * (q - Q0) / sigma ** 2,
-        # sigma ∝ FWHM, so d/dFWHM = peak·(q-Q0)²/sigma² · (1/FWHM)
-        "FWHM": peak * ((q - Q0) ** 2 / sigma ** 2) / FWHM,
-    }
+    g, dg_c, dg_s = _ps.gaussian_derivs(q - Q0, FWHM / _ps.FWHM_PER_SIGMA)
+    # σ = FWHM / FWHM_PER_SIGMA, so ∂/∂FWHM = ∂/∂σ / FWHM_PER_SIGMA
+    return {"A": g, "Q0": A * dg_c, "FWHM": A * dg_s / _ps.FWHM_PER_SIGMA}
 
 
 def _lorentz_peak_derivs(q, A, Q0, FWHM):
     """Partial derivatives of :func:`lorentz_peak` → dict keyed by param name."""
-    gamma = FWHM / 2.0
-    denom = (q - Q0) ** 2 + gamma ** 2
-    peak = A * gamma ** 2 / denom
-    # d/dgamma = A·2γ·(q-Q0)²/denom²;  dgamma/dFWHM = 1/2
-    dgamma = A * 2.0 * gamma * (q - Q0) ** 2 / denom ** 2
-    return {
-        "A": peak / A if A != 0 else gamma ** 2 / denom,
-        "Q0": A * gamma ** 2 * (2.0 * (q - Q0)) / denom ** 2,
-        "FWHM": dgamma * 0.5,
-    }
+    lor, dl_c, dl_h = _ps.lorentzian_derivs(q - Q0, FWHM / 2.0)
+    # HWHM = FWHM / 2, so ∂/∂FWHM = ½ ∂/∂HWHM
+    return {"A": lor, "Q0": A * dl_c, "FWHM": A * dl_h * 0.5}
 
 
 def eval_peak_derivs(q: np.ndarray, shape: str, params: Dict) -> Dict[str, np.ndarray]:
@@ -1068,7 +1059,8 @@ def presearch_q0_per_peak(
 
 #: What ``chi2`` / ``reduced_chi2`` measure for each ``weight_mode``.
 _CHI2_WEIGHTING = {
-    "standard": "chi-squared: residuals divided by the measured uncertainty dI",
+    "standard": "chi-squared: residuals divided by the uncertainty dI "
+                "(measured, or estimated from the data)",
     "equal": "unweighted: sum of squared differences (I - model)^2, intensity^2 units",
     "relative": "relative: residuals divided by dI/I (or 1/I without dI)",
 }
@@ -1370,8 +1362,8 @@ class WAXSPeakFitModel:
             How to weight the least-squares residuals:
 
             * ``"standard"`` — standard ``1/σ²`` weighting (default).
-              Uses the measured uncertainties *dI* when available,
-              otherwise uniform weights.
+              Uses the uncertainties *dI*; when *dI* is None they are
+              estimated from the data.
             * ``"equal"``    — all points weighted equally (σ_eff = 1).
               Prevents background points with small σ from dominating.
             * ``"relative"`` — relative weighting ``σ_eff = dI / I``.
@@ -1388,25 +1380,34 @@ class WAXSPeakFitModel:
 
         ``chi2`` and ``reduced_chi2`` are the objective the fit minimised,
         so their meaning follows *weight_mode*: a true χ² only for
-        ``"standard"`` with measured uncertainties; a plain sum of squared
+        ``"standard"``; a plain sum of squared
         differences (intensity² units) for ``"equal"``; for ``"relative"``,
         residuals divided by ``dI/I``.  The same fit gives very different
         numbers in the three modes — compare them only between fits with the
         same mode.  ``chi2_weighting`` states which one it is.  The
-        ``residuals`` array is always (I − model)/dI (or I − model without
-        dI), whatever the mode, so it is comparable across modes.
+        ``residuals`` array is always (I − model)/dI, whatever the mode, so
+        it is comparable across modes.
+
+        Points follow the shared rule of
+        :func:`pyirena.core.fit_data.prepare_fit_arrays` (σ ≤ 0 repaired to
+        ``|I| × 0.05``, missing σ estimated, I ≤ 0 kept, unsorted or
+        duplicated Q sorted and merged). The GUI, batch and API apply it
+        first with the user's generated-uncertainty fraction, so for them
+        this is a no-op; σ ≤ 0 points used to be dropped on a direct call.
         """
         self.set_state(bg_params, peaks)
         q  = np.asarray(q, float)
         I  = np.asarray(I, float)
-        dI = np.asarray(dI, float) if dI is not None else None
 
-        # Filter to finite, positive-q data
-        mask = np.isfinite(q) & np.isfinite(I) & (q > 0)
-        if dI is not None:
-            mask &= np.isfinite(dI) & (dI > 0)
-        q_, I_ = q[mask], I[mask]
-        dI_    = dI[mask] if dI is not None else None
+        # The shared point/σ rule. q_/I_/dI_ are the fitted points (in Q
+        # order); mask selects them in the caller's arrays, and dI_full is
+        # the matching per-point σ there, for the full-length residuals.
+        from pyirena.core.fit_data import prepare_fit_arrays, residual_sigma
+        prep = prepare_fit_arrays(q, I, dI, error_fraction=0.05)
+        q_, I_, dI_ = prep.q, prep.intensity, prep.error
+        mask = prep.mask.copy()
+        dI_full = residual_sigma(I, dI, 0.05, q)
+        dI_full[~mask] = np.nan
 
         if len(q_) < 3:
             return {"success": False, "message": "Too few valid data points."}
@@ -1426,14 +1427,14 @@ class WAXSPeakFitModel:
             sigma_ = np.ones_like(I_)
             absolute_sigma_for_cov = False
         elif weight_mode == "relative":
-            if dI_ is not None and np.all(I_ > 0):
+            if np.all(I_ > 0):
                 sigma_ = dI_ / np.clip(I_, 1e-30, None)
             else:
                 sigma_ = 1.0 / np.clip(I_, 1e-30, None)
             absolute_sigma_for_cov = False
         else:  # "standard"
-            sigma_ = dI_ if dI_ is not None else np.ones_like(I_)
-            absolute_sigma_for_cov = dI_ is not None
+            sigma_ = dI_
+            absolute_sigma_for_cov = True
 
         # ── Adaptive background pre-computation ──────────────────────────
         adaptive_bg_fit = None   # subset for curve_fit
@@ -1442,7 +1443,7 @@ class WAXSPeakFitModel:
             adaptive_bg_full_arr = _adaptive_background_on_finite(
                 q, I, self.bg_shape, bg_params
             )
-            adaptive_bg_fit  = adaptive_bg_full_arr[mask]
+            adaptive_bg_fit  = adaptive_bg_full_arr[prep.index]
             adaptive_bg_full = adaptive_bg_full_arr
 
         p0, lb, ub, free_tags, fixed_vals = self._pack()
@@ -1453,13 +1454,13 @@ class WAXSPeakFitModel:
             resid   = (I_ - I_model) / sigma_
             chi2    = float(np.sum(resid ** 2))
             out = self._package_result(
-                q, I, dI, mask, free_tags, fixed_vals, p0,
+                q, I, dI_full, mask, free_tags, fixed_vals, p0,
                 np.zeros((0, 0)), chi2, len(q_), True,
                 "All parameters fixed — no fitting performed.",
                 adaptive_bg_full=adaptive_bg_full,
             )
             out["weight_mode"] = weight_mode
-            out["chi2_weighting"] = _chi2_weighting(weight_mode, dI_ is not None)
+            out["chi2_weighting"] = _chi2_weighting(weight_mode, True)
             return out
 
         if self.bg_shape in BG_ADAPTIVE:
@@ -1467,9 +1468,9 @@ class WAXSPeakFitModel:
             # neighbours) cannot be fitted.
             ok_bg = np.isfinite(adaptive_bg_fit)
             if not np.all(ok_bg):
-                mask[np.flatnonzero(mask)[~ok_bg]] = False
+                mask &= ~np.isin(q, q_[~ok_bg])
                 q_, I_, sigma_ = q_[ok_bg], I_[ok_bg], sigma_[ok_bg]
-                dI_ = dI_[ok_bg] if dI_ is not None else None
+                dI_ = dI_[ok_bg]
                 adaptive_bg_fit = adaptive_bg_fit[ok_bg]
         if len(q_) <= len(p0):
             return {"success": False,
@@ -1544,12 +1545,12 @@ class WAXSPeakFitModel:
         dof     = max(1, len(q_) - len(popt))
 
         out = self._package_result(
-            q, I, dI, mask, free_tags, fixed_vals, popt, pcov,
+            q, I, dI_full, mask, free_tags, fixed_vals, popt, pcov,
             chi2, dof, success, message,
             adaptive_bg_full=adaptive_bg_full,
         )
         out["weight_mode"] = weight_mode
-        out["chi2_weighting"] = _chi2_weighting(weight_mode, dI_ is not None)
+        out["chi2_weighting"] = _chi2_weighting(weight_mode, True)
         return out
 
     def _package_result(
@@ -1654,3 +1655,36 @@ class WAXSPeakFitModel:
             "I_bg":          I_bg,
             "residuals":     resids,
         }
+
+
+def result_to_report_dict(peaks: list, fit_result: Optional[dict] = None, *,
+                          peaks_std: Optional[list] = None, bg_shape: str = "",
+                          q_range: tuple = (None, None),
+                          fit_quality: Optional[dict] = None) -> Optional[dict]:
+    """A WAXS peak fit in the dict shape ``load_waxs_peakfit_results()`` returns.
+
+    The one definition of what a WAXS report holds; ``core.reporting``
+    renders it. *peaks* is passed in rather than taken from the result: the
+    panel reports the peak rows on screen (also after a hand edit), the API
+    the model's peaks. ``fit()`` says ``chi2`` / ``reduced_chi2``, the saved
+    form ``chi_squared`` / ``reduced_chi_squared``.
+    """
+    if not peaks:
+        return None
+    from datetime import datetime as _dt
+
+    cached = fit_result or {}
+    q_min, q_max = q_range
+    return {
+        "n_peaks":             len(peaks),
+        "bg_shape":            bg_shape,
+        "chi_squared":         cached.get("chi2"),
+        "reduced_chi_squared": cached.get("reduced_chi2"),
+        "dof":                 cached.get("dof"),
+        "q_min":               q_min,
+        "q_max":               q_max,
+        "peaks":               peaks,
+        "peaks_std":           peaks_std if peaks_std is not None else cached.get("peaks_std"),
+        "fit_quality":         fit_quality,
+        "timestamp":           _dt.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }

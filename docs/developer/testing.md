@@ -339,7 +339,7 @@ temporary settings folder and never writes into the data folders.
 - Every shot, automated or not, has a row in `planning/docs-screenshots/SHOTLIST.md`. Shots that
   need judgment stay as invisible `% SCREENSHOT <id>: …` comments in the page until someone
   takes them by hand.
-- `pytest pyirena/tests/test_doc_screenshots.py` checks that the pages, the shot list, the
+- `pytest tests/test_doc_screenshots.py` checks that the pages, the shot list, the
   images and the script agree. The script itself is not part of the test suite.
 - Fonts come from the operating system: regenerate a page's shots on one machine, and review the
   images (`git diff --stat docs/tools/img`) before committing.

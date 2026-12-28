@@ -46,15 +46,14 @@ __all__ = [
     "main",
 ]
 
-# Python versions this project actually supports.  pyproject.toml allows 3.9+;
+# Python versions this project actually supports: pyproject.toml requires 3.11+;
 # the GUI stack (PySide6 wheels) is only reliable through 3.13.
-PYTHON_MIN = (3, 9)
+PYTHON_MIN = (3, 11)
 PYTHON_GUI_MAX_TESTED = (3, 13)
 
 # module name -> (extra that provides it, what it is for)
 OPTIONAL_DEPENDENCIES: Dict[str, Tuple[str, str]] = {
-    "PySide6": ("gui", "Qt bindings (preferred)"),
-    "PyQt6": ("gui", "Qt bindings (fallback)"),
+    "PySide6": ("gui", "Qt bindings"),
     "pyqtgraph": ("gui", "interactive plots"),
     "matplotlib": ("plotting", "static/headless plots"),
     "xraydb": ("contrast", "X-ray scattering contrast (anomalous)"),
@@ -244,8 +243,22 @@ def probe_qt_binding(name: str) -> DependencyStatus:
 
 
 def probe_qt() -> List[DependencyStatus]:
-    """Probe both supported Qt bindings, PySide6 first."""
-    return [probe_qt_binding("PySide6"), probe_qt_binding("PyQt6")]
+    """Probe the Qt binding pyIrena uses: PySide6 only since 1.5.0.
+
+    A PyQt6 that is also installed is not a fallback; :func:`_report` only
+    warns about it, because pyqtgraph prefers it (see :func:`_pyqt6_present`).
+    """
+    return [probe_qt_binding("PySide6")]
+
+
+def _pyqt6_present() -> bool:
+    """True when a PyQt6 package is installed next to PySide6.
+
+    pyIrena never imports it, but pyqtgraph tries PyQt6 before PySide6, so a
+    stale or half-installed one breaks plotting unless PYQTGRAPH_QT_LIB is
+    pinned (``pyirena.gui._qt`` pins it).
+    """
+    return _find_spec("PyQt6") is not None
 
 
 def _pin_pyqtgraph_binding(qt: Sequence[DependencyStatus]) -> None:
@@ -451,11 +464,11 @@ def format_gui_import_failure(exc: BaseException) -> str:
 
     # Already diagnosed by pyirena.gui._qt — pass it through unchanged rather
     # than wrapping a second header around a complete message.
-    if "Qt binding" in str(exc):
+    if "could not load PySide6" in str(exc):
         return str(exc)
 
-    if root in ("PySide6", "PyQt6"):
-        return "pyIrena could not load a Qt binding.\n\n" + format_qt_import_failure()
+    if root == "PySide6":
+        return "pyIrena could not load PySide6.\n\n" + format_qt_import_failure()
 
     if root in OPTIONAL_DEPENDENCIES:
         extra, purpose = OPTIONAL_DEPENDENCIES[root]
@@ -570,7 +583,7 @@ def _report() -> List[str]:
         out.append("")
         out.extend("  " + line for line in format_qt_import_failure(qt).splitlines())
 
-    if all(_find_spec(s.name) is not None for s in qt):
+    if _find_spec("PySide6") is not None and _pyqt6_present():
         out.append(
             "  WARNING: both PySide6 and PyQt6 are installed. pyIrena uses "
             "PySide6; pyqtgraph prefers PyQt6 and will pick the broken one "

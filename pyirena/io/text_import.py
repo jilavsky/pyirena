@@ -15,8 +15,15 @@ Cleaning rules (silent, logged, recorded in the HDF5)
 - Points with I ≤ 0 or non-finite I are removed (beamstop zeros behind
   the beam-stop that the instrument should have stripped but often didn't;
   they are invisible on a log-intensity plot yet corrupt numerical fits).
-- Surviving points with E ≤ 0 or non-finite E have their uncertainty
-  replaced by  E = I × error_fraction  (default 5 %).
+- A file without an uncertainty column gets uncertainties **estimated from
+  the data** (point-to-point scatter, :mod:`pyirena.core.uncertainty_estimate`;
+  until 1.5.0 they were I × error_fraction). How they were obtained is written
+  as attributes on the ``Idev`` dataset (``uncertainty_source``,
+  ``uncertainty_note``, …) and in the conversion notes. Fewer than 20 points,
+  or correlated noise when the user chooses so, fall back to
+  E = I × error_fraction, recorded the same way.
+- Surviving points with E ≤ 0 or non-finite E in a file that has an
+  uncertainty column get  E = I × error_fraction  (default 5 %).
 - dQ is truncated in parallel when present.
 - Rows are put in increasing Q (by ``readTextFile``); rows at the same Q are
   kept and counted — the fits merge them with the shared point rule.
@@ -80,6 +87,11 @@ _Q_UNIT_ATTR = 'pyirena_q_unit'
 #: "Generated uncertainty fraction" can be noticed on a cached sibling.
 _ERROR_FRACTION_ATTR = 'pyirena_error_fraction'
 _N_SYNTHESIZED_ATTR = 'pyirena_n_errors_synthesized'
+#: Where the uncertainties came from: "file" (the text file's column),
+#: "estimated" (from the data) or "fraction" (I × error_fraction). Absent in
+#: files converted before 1.5.0. The same value, with the details, is on the
+#: Idev dataset (``uncertainty_source``, ``uncertainty_note``, …).
+_UNCERTAINTY_SOURCE_ATTR = 'pyirena_uncertainty_source'
 
 
 class ConversionCancelled(RuntimeError):
@@ -109,6 +121,9 @@ class SiblingRebuild:
                        f"Q-unit setting is now {self.new_q_unit}"),
             "source_newer": "the text file has changed since it was converted",
             "forced": "a re-conversion was requested",
+            "uncertainty": ("it was converted before pyIrena 1.5.0 with uncertainties "
+                            "generated as a fraction of I; they are now estimated "
+                            "from the data"),
         }.get(self.reason, self.reason)
         return (f"'{self.sibling.name}' needs to be re-converted: {why}. It holds "
                 f"stored results ({', '.join(self.stored_results)}), computed on "
@@ -117,27 +132,68 @@ class SiblingRebuild:
 
 # ── Public API ────────────────────────────────────────────────────────────────
 
+def resolve_correlated_noise(estimate, intensity, policy: str = "estimate",
+                             on_correlated_noise=None, name: str = ""):
+    """Apply the correlated-noise decision to an uncertainty estimate.
+
+    When *estimate* is flagged ``correlated`` (σ probably too small, see
+    :mod:`pyirena.core.uncertainty_estimate`), *on_correlated_noise* — the
+    GUI's question — is called with ``(estimate, name)`` and returns
+    ``"estimate"`` or ``"fraction"``. Without a callback *policy* decides:
+    the Data Selector setting, where ``"ask"`` counts as ``"estimate"``
+    because nobody can be asked. Never blocks; the choice is recorded in the
+    returned estimate.
+
+    Args:
+        estimate: :class:`~pyirena.core.uncertainty_estimate.UncertaintyEstimate`.
+        intensity: The intensities it was made from (for the fraction).
+        policy: ``"ask"``, ``"estimate"`` or ``"fraction"``.
+        on_correlated_noise: Optional callback, see above.
+        name: Data set name for messages.
+    """
+    if not estimate.correlated or estimate.source != "estimated":
+        return estimate
+    choice = on_correlated_noise(estimate, name) if on_correlated_noise else policy
+    if choice == "fraction":
+        return estimate.as_fraction(
+            intensity, f"correlated noise detected; uncertainties set to |I| x "
+                       f"{estimate.fallback_fraction:g} by choice")
+    logger.warning("%s%s", f"{name}: " if name else "", estimate.warnings[0])
+    return estimate
+
+
 def clean_sas_arrays(
     Q: np.ndarray,
     I: np.ndarray,
     E: Optional[np.ndarray],
     dQ: Optional[np.ndarray] = None,
     error_fraction: float = 0.05,
+    correlated_noise: str = "estimate",
+    on_correlated_noise=None,
+    name: str = "",
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Optional[np.ndarray], dict]:
-    """Remove bad points from SAS arrays and synthesize missing uncertainties.
+    """Remove bad points from SAS arrays and supply missing uncertainties.
 
     Parameters
     ----------
     Q : array-like   Q vector [Å⁻¹]
     I : array-like   Intensity [cm⁻¹]
-    E : array-like or None   Uncertainty [cm⁻¹]; None → all synthesized
+    E : array-like or None   Uncertainty [cm⁻¹]; None → estimated from the data
+        (:func:`pyirena.core.uncertainty_estimate.estimate_uncertainty`)
     dQ : array-like or None  Q resolution; truncated in parallel with Q/I/E
-    error_fraction : float   Fraction of I used to synthesize missing E
+    error_fraction : float   Fraction of I for individual points whose E is
+        ≤ 0 or non-finite, and the fallback when E is None and the curve is
+        too short to estimate from (or correlated noise and the user chose it)
+    correlated_noise, on_correlated_noise, name :
+        The correlated-noise decision, see :func:`resolve_correlated_noise`.
 
     Returns
     -------
     Q_clean, I_clean, E_clean, dQ_clean : cleaned arrays (E always present)
-    report : dict with counts removed/synthesized, for logging and provenance
+    report : dict with counts removed/synthesized, for logging and provenance;
+        ``report['uncertainty']`` is the
+        :class:`~pyirena.core.uncertainty_estimate.UncertaintyEstimate` when
+        E was None, else None.
     """
     Q = np.asarray(Q, dtype=float)
     I = np.asarray(I, dtype=float)
@@ -157,15 +213,21 @@ def clean_sas_arrays(
     dQ_c = dQ_in[keep] if dQ_in is not None and len(dQ_in) == len(Q) else None
 
     # ── Uncertainties ─────────────────────────────────────────────────────
+    estimate = None
     if E_in is not None and len(E_in) == len(Q):
         E_c = E_in[keep]
+        # Individual bad (≤0 or non-finite) uncertainties: fraction of I.
+        bad_e = ~np.isfinite(E_c) | (E_c <= 0)
+        n_e_synthesized = int(np.sum(bad_e))
+        E_c[bad_e] = I_c[bad_e] * error_fraction
     else:
-        E_c = np.zeros(len(Q_c), dtype=float)
-
-    # Replace bad (≤0 or non-finite) uncertainties with fractional estimate
-    bad_e = ~np.isfinite(E_c) | (E_c <= 0)
-    n_e_synthesized = int(np.sum(bad_e))
-    E_c[bad_e] = I_c[bad_e] * error_fraction
+        # No uncertainties at all: estimate them from the data (1.5.0).
+        from pyirena.core.uncertainty_estimate import estimate_uncertainty
+        estimate = resolve_correlated_noise(
+            estimate_uncertainty(Q_c, I_c, fallback_fraction=error_fraction),
+            I_c, correlated_noise, on_correlated_noise, name)
+        E_c = np.array(estimate.sigma, dtype=float)
+        n_e_synthesized = len(E_c)
 
     report = {
         'n_original':      n_original,
@@ -174,14 +236,15 @@ def clean_sas_arrays(
         'n_i_removed':     n_i_removed,
         'n_e_synthesized': n_e_synthesized,
         'error_fraction':  error_fraction,
+        'uncertainty':     estimate,
     }
 
     if n_q_removed or n_i_removed or n_e_synthesized:
         logger.info(
-            "clean_sas_arrays: %d/%d points kept; "
-            "removed %d Q≤0, %d I≤0; synthesized %d uncertainties (×%.4f)",
+            "clean_sas_arrays: %d/%d points kept; removed %d Q≤0, %d I≤0; %s",
             len(Q_c), n_original, n_q_removed, n_i_removed,
-            n_e_synthesized, error_fraction,
+            estimate.note() if estimate is not None else
+            f"synthesized {n_e_synthesized} uncertainties (×{error_fraction:.4f})",
         )
 
     return Q_c, I_c, E_c, dQ_c, report
@@ -204,6 +267,8 @@ def ensure_nxcansas_sibling(
     q_unit: str = '1/A',
     force: bool = False,
     confirm_rebuild=None,
+    correlated_noise: str = "estimate",
+    on_correlated_noise=None,
 ) -> Path:
     """Return an up-to-date NXcanSAS HDF5 sibling for a text SAS file.
 
@@ -214,7 +279,9 @@ def ensure_nxcansas_sibling(
     ----------
     text_path : Path   Path to the source ``.dat`` / ``.txt`` / ``.csv`` file.
     error_fraction : float
-        Fraction of I used to synthesize missing uncertainties (default 0.05).
+        Fraction of I for individual points with an unusable uncertainty, and
+        the fallback when uncertainties cannot be estimated (default 0.05).
+        A file with no uncertainty column gets them estimated from the data.
     q_unit : str
         Unit of the Q (and dQ) column in the source file — one of
         ``pyirena.io.hdf5.Q_UNIT_TO_ANGSTROM``'s keys (default ``'1/A'``,
@@ -232,7 +299,17 @@ def ensure_nxcansas_sibling(
         :class:`ConversionCancelled`). The GUI passes a dialog; without one —
         batch, API, plotting — the answer is ``"recreate"``, with a warning
         logged. A file with no stored results is rebuilt without asking.
-        Nothing is ever deleted (issue #38).
+        Nothing is ever deleted (issue #38). A file converted before 1.5.0
+        whose uncertainties were all generated as a fraction of I counts as
+        out of date (``reason="uncertainty"``).
+    correlated_noise : str
+        What to do when the estimated uncertainties look correlated between
+        neighbouring points (probably too small): ``"estimate"`` (use them,
+        with a warning), ``"fraction"`` (I × *error_fraction*), or ``"ask"``
+        (call *on_correlated_noise*; without one, as ``"estimate"``). Batch,
+        api and plotting pass the Data Selector setting.
+    on_correlated_noise : callable, optional
+        ``f(estimate, name) -> "estimate" | "fraction"``; the GUI's question.
 
     Returns
     -------
@@ -253,13 +330,17 @@ def ensure_nxcansas_sibling(
     out_path = _resolve_output_path(text_path)
 
     # ── Cache check ───────────────────────────────────────────────────────
-    if not force and _is_valid_sibling(out_path, text_path, q_unit):
+    if (not force and _is_valid_sibling(out_path, text_path, q_unit)
+            and not _has_fraction_generated_errors(out_path)):
         logger.debug("ensure_nxcansas_sibling: reusing cached '%s'", out_path.name)
         _warn_if_error_fraction_changed(out_path, error_fraction)
         return out_path
 
     # ── An existing converted file is about to be rewritten ──────────────
     rebuild = _pending_rebuild(out_path, text_path, q_unit, force)
+    if (rebuild is not None and rebuild.reason == "source_newer"
+            and _is_valid_sibling(out_path, text_path, q_unit)):
+        rebuild.reason = "uncertainty"      # only the uncertainties are out of date
     keep_backup = False
     if rebuild is not None and rebuild.stored_results:
         decision = confirm_rebuild(rebuild) if confirm_rebuild is not None else "recreate"
@@ -272,22 +353,37 @@ def ensure_nxcansas_sibling(
 
     # ── Read raw text ─────────────────────────────────────────────────────
     raw = readTextFile(str(text_path.parent), text_path.name,
-                       error_fraction=error_fraction, q_unit=q_unit)
+                       error_fraction=error_fraction, q_unit=q_unit,
+                       estimate_missing=False)
     if raw is None:
         raise RuntimeError(f"Could not read text file: '{text_path}'")
 
     Q_raw = np.asarray(raw['Q'],         dtype=float)
     I_raw = np.asarray(raw['Intensity'], dtype=float)
-    # A generated error column is handed on as "absent", so the cleaner makes
-    # the same E = I × error_fraction and also counts it (the provenance note
-    # used to say 0 synthesized for every two-column file).
+    # A file without an error column is handed on as "absent", so the
+    # cleaner estimates the uncertainties from the cleaned points and records
+    # how (readTextFile was told not to estimate them itself).
     E_raw = None if raw.get('error_generated') else raw.get('Error')
     dQ_raw = raw.get('dQ')
 
     # ── Clean ─────────────────────────────────────────────────────────────
     Q, I, E, dQ, report = clean_sas_arrays(
-        Q_raw, I_raw, E_raw, dQ_raw, error_fraction=error_fraction
+        Q_raw, I_raw, E_raw, dQ_raw, error_fraction=error_fraction,
+        correlated_noise=correlated_noise, on_correlated_noise=on_correlated_noise,
+        name=text_path.name,
     )
+    estimate = report.get('uncertainty')
+    if estimate is not None:
+        error_attrs = estimate.attrs()
+        uncertainty_line = estimate.note()
+        uncertainty_source = estimate.source
+    else:
+        n_rep = report['n_e_synthesized']
+        uncertainty_line = (f"Uncertainties from the third column of {text_path.name}"
+                            + (f"; {n_rep} unusable value(s) set to I*{error_fraction:.4f}"
+                               if n_rep else ""))
+        error_attrs = {"uncertainty_source": "file", "uncertainty_note": uncertainty_line}
+        uncertainty_source = "file"
 
     if len(Q) == 0:
         raise RuntimeError(
@@ -305,7 +401,7 @@ def ensure_nxcansas_sibling(
         f"Kept: {report['n_kept']}",
         f"Removed (Q<=0 or non-finite Q): {report['n_q_removed']}",
         f"Removed (I<=0 or non-finite I): {report['n_i_removed']}",
-        f"Uncertainties synthesized (E=I*{error_fraction:.4f}): {report['n_e_synthesized']}",
+        uncertainty_line,
     ]
     # How the text was read (finding 43 of the 2026 review): skipped lines,
     # reordering and repeated Q are recorded, never done silently.
@@ -341,6 +437,7 @@ def ensure_nxcansas_sibling(
             dq=dQ,
             sample_name=text_path.stem,
             metadata=metadata,
+            error_attrs=error_attrs,
         )
         # Provenance markers: the ownership check identifies our files by
         # the source name, and a later q_unit change invalidates the cache.
@@ -350,6 +447,7 @@ def ensure_nxcansas_sibling(
             f.attrs[_Q_UNIT_ATTR] = q_unit
             f.attrs[_ERROR_FRACTION_ATTR] = float(error_fraction)
             f.attrs[_N_SYNTHESIZED_ATTR] = int(report['n_e_synthesized'])
+            f.attrs[_UNCERTAINTY_SOURCE_ATTR] = uncertainty_source
 
         # The name may have been taken by someone else meanwhile; never
         # replace a file this source does not own.
@@ -483,6 +581,34 @@ def _backup_sibling(sibling: Path, old_q_unit: str) -> Path:
     return backup
 
 
+def _has_fraction_generated_errors(sibling: Path) -> bool:
+    """True for a pre-1.5.0 conversion whose whole σ column was I × fraction.
+
+    Such a file is out of date: two-column text now gets uncertainties
+    estimated from the data. Files with a recorded uncertainty source, and
+    files whose text had an uncertainty column (only individual points
+    repaired), are not.
+    """
+    try:
+        from pyirena.io.h5open import open_h5
+        with open_h5(sibling, 'r') as f:
+            if _UNCERTAINTY_SOURCE_ATTR in f.attrs:
+                return False
+            n_synth = int(f.attrs.get(_N_SYNTHESIZED_ATTR, 0))
+            if n_synth == 0:
+                return False
+            n_points = 0
+
+            def _visit(name, obj):
+                nonlocal n_points
+                if name.endswith('sasdata/Q') and hasattr(obj, 'shape') and not n_points:
+                    n_points = int(obj.shape[0]) if obj.shape else 0
+            f.visititems(_visit)
+    except Exception:
+        return False
+    return n_points > 0 and n_synth >= n_points
+
+
 def _warn_if_error_fraction_changed(sibling: Path, error_fraction: float) -> None:
     """Log when a cached sibling's generated uncertainties used another fraction.
 
@@ -495,9 +621,12 @@ def _warn_if_error_fraction_changed(sibling: Path, error_fraction: float) -> Non
         with open_h5(sibling, 'r') as f:
             used = f.attrs.get(_ERROR_FRACTION_ATTR)
             n_synth = int(f.attrs.get(_N_SYNTHESIZED_ATTR, 0))
+            source = f.attrs.get(_UNCERTAINTY_SOURCE_ATTR, "")
     except Exception:
         return
-    if used is None or n_synth == 0:
+    if isinstance(source, bytes):
+        source = source.decode('utf-8', errors='replace')
+    if used is None or n_synth == 0 or source == "estimated":
         return
     if abs(float(used) - float(error_fraction)) > 1e-12:
         logger.warning(

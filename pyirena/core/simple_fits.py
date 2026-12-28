@@ -18,10 +18,12 @@ From SimpleFits:
 
 From SystemSpecificModels:
   * Debye-Bueche         — Prefactor·Eta²·ξ³/(1+Q²ξ²)²
-  * Teubner-Strey        — Prefactor/(A+C1·Q²+C2·Q⁴)
+  * Teubner-Strey        — I0/(1+C1·Q²+C2·Q⁴), fitted as I0, CorrLength ξ,
+                           RepeatDist d
   * Benedetti-Ciccariello — coated-interface Porod law
   * Hermans               — lamellar structure (complex exponential form)
-  * Hybrid Hermans        — Hermans + two Unified-level contributions
+  * Hybrid Hermans        — Hermans at Q2* + Unified levels 2 and 3
+                            (Camara et al. 2021, eq. 3)
   * Unified Born Green    — two-level Unified with structure factor
 
 Calculation (no least-squares) methods:
@@ -49,6 +51,8 @@ import numpy as np
 from numpy.polynomial.legendre import leggauss
 from scipy.optimize import curve_fit
 from scipy.special import erf
+
+from pyirena.core.unified import unified_K
 
 log = logging.getLogger(__name__)
 
@@ -180,10 +184,105 @@ def _debye_bueche(q: np.ndarray, Prefactor: float, Eta: float,
 
 def teubner_strey(q: np.ndarray, Prefactor: float, A: float,
                     C1: float, C2: float) -> np.ndarray:
-    """I(Q) = Prefactor/(A + C1·Q² + C2·Q⁴)"""
+    """Teubner-Strey in coefficient form, I(Q) = Prefactor/(A + C1·Q² + C2·Q⁴).
+
+    The form Igor Irena fits. Only three combinations of the four numbers
+    are determined by data; the Simple Fits model fits the physical ones
+    instead (:func:`teubner_strey_physical`). Kept for the Carbon model.
+    """
     denom = A + C1 * q**2 + C2 * q**4
     with np.errstate(divide='ignore', invalid='ignore'):
         return np.where(denom != 0.0, Prefactor / denom, 0.0)
+
+
+# ---------------------------------------------------------------------------
+# Teubner-Strey in physical parameters (decided 26-12-2026)
+#
+# Teubner & Strey, J. Chem. Phys. 87 (1987) 3195, doi:10.1063/1.453006:
+#     I(Q) = Prefactor / (A + C1·Q² + C2·Q⁴)
+#     1/ξ² = ½·√(A/C2) + C1/(4·C2)        (correlation length ξ)
+#     k²   = ½·√(A/C2) − C1/(4·C2),  d = 2π/k   (repeat distance d)
+# Multiplying Prefactor, A, C1 and C2 by one factor leaves I(Q) unchanged, so
+# a fit of the four coefficients has a free direction (Igor Irena's form).
+# Only I(0) = Prefactor/A, ξ and d are determined.  Solving the two lines
+# above with A = 1 (u = 1/ξ², v = k²):
+#     C2 = 1/(u + v)²,   C1 = 2·(u − v)·C2
+# so I(Q) = I0 / (1 + C1·Q² + C2·Q⁴).  Any ξ > 0, d > 0 gives a physically
+# valid curve: the amphiphilicity factor f_a = C1/√(4·A·C2) = (u − v)/(u + v)
+# stays inside (−1, 1) (Schubert et al., J. Chem. Phys. 101 (1994) 5343,
+# doi:10.1063/1.467387),
+# where the coefficient form could wander outside it.
+# ---------------------------------------------------------------------------
+
+def teubner_strey_coefficients(CorrLength: float,
+                               RepeatDist: float) -> tuple[float, float]:
+    """(C1, C2) of the Teubner-Strey denominator normalised to A = 1.
+
+    Args:
+        CorrLength: correlation length ξ [Å].
+        RepeatDist: repeat distance d [Å].
+
+    Returns:
+        ``(C1, C2)`` in Å² and Å⁴, for I = I0/(1 + C1·Q² + C2·Q⁴).
+    """
+    u = 1.0 / float(CorrLength) ** 2
+    v = (2.0 * np.pi / float(RepeatDist)) ** 2
+    C2 = 1.0 / (u + v) ** 2
+    return 2.0 * (u - v) * C2, C2
+
+
+def teubner_strey_physical_from_coefficients(
+        Prefactor: float, A: float, C1: float, C2: float) -> Optional[dict]:
+    """I0, CorrLength and RepeatDist of a coefficient-form Teubner-Strey curve.
+
+    Returns ``None`` when the coefficients describe no Teubner-Strey
+    structure (A ≤ 0, C2 ≤ 0, or 4·A·C2 ≤ C1², i.e. |f_a| ≥ 1), where ξ or d
+    would be imaginary.
+    """
+    Prefactor, A, C1, C2 = (float(x) for x in (Prefactor, A, C1, C2))
+    if not (A > 0.0 and C2 > 0.0 and 4.0 * A * C2 > C1 * C1):
+        return None
+    root = 0.5 * np.sqrt(A / C2)
+    u = root + C1 / (4.0 * C2)
+    v = root - C1 / (4.0 * C2)
+    return {'I0': Prefactor / A,
+            'CorrLength': float(1.0 / np.sqrt(u)),
+            'RepeatDist': float(2.0 * np.pi / np.sqrt(v))}
+
+
+def teubner_strey_derived(CorrLength: float, RepeatDist: float) -> dict:
+    """Derived Teubner-Strey quantities, for comparison with the coefficient form.
+
+    Returns ``AmphiphilicityFactor`` f_a = C1/√(4·A·C2) = (1 − k²ξ²)/(1 + k²ξ²),
+    k = 2π/d, always inside (−1, 1): −1 is the lamellar limit, I(Q) has a
+    peak only for f_a < 0 (k·ξ > 1), and +1 is the disorder line; and the
+    coefficients ``C1_norm`` = C1/A [Å²] and ``C2_norm`` = C2/A [Å⁴].
+    """
+    xi, d = abs(float(CorrLength)), abs(float(RepeatDist))
+    if not (xi > 0.0 and d > 0.0):
+        return {}
+    C1, C2 = teubner_strey_coefficients(xi, d)
+    return {'AmphiphilicityFactor': float(C1 / (2.0 * np.sqrt(C2))),
+            'C1_norm': float(C1), 'C2_norm': float(C2)}
+
+
+def teubner_strey_physical(q: np.ndarray, I0: float, CorrLength: float,
+                           RepeatDist: float) -> np.ndarray:
+    """Teubner-Strey, I(Q) = I0/(1 + C1·Q² + C2·Q⁴), from I0, ξ and d.
+
+    Args:
+        q:          Q [Å⁻¹].
+        I0:         intensity at Q = 0 [cm⁻¹].
+        CorrLength: correlation length ξ [Å].
+        RepeatDist: repeat distance (domain period) d [Å].
+
+    Reference:
+        M. Teubner, R. Strey, "Origin of the scattering peak in
+        microemulsions", J. Chem. Phys. 87 (1987) 3195,
+        https://doi.org/10.1063/1.453006.
+    """
+    C1, C2 = teubner_strey_coefficients(abs(CorrLength), abs(RepeatDist))
+    return I0 / (1.0 + C1 * q**2 + C2 * q**4)
 
 
 
@@ -222,9 +321,18 @@ def _hermans_core(q: np.ndarray, B: float, d1: float, sigma1: float,
     """Hermans lamellar model (complex-plane form).
 
     I(Q) = B/(2π)⁴·s⁴ · Re[(1−H1)(1−H2)/(1−H1·H2)]
-    where s = Q/(2π), H1 and H2 are complex exponentials.
+    where s = Q/(2π) and H_k = exp(2πi·d_k·s − 2π²σ_k²s²).  In Q this is
+    eq. (1) of the reference, I = (B/Q⁴)·Re[(1−H_L)(1−H_a)/(1−H_L·H_a)] with
+    H = exp(i·t·Q − σ²Q²/2); written in s as in Irena's ``IR3S_Hermans``.
 
-    Reference: https://doi.org/10.1016/j.polymer.2021.124281
+    References:
+        J. J. Hermans, Recl. Trav. Chim. Pays-Bas 63 (1944) 211–218,
+        https://doi.org/10.1002/recl.19440631102.
+        R. Hosemann, Z. Phys. 127 (1950) 16–40,
+        https://doi.org/10.1007/BF01338981.
+        M. Camara, K. Rishi, G. Beaucage, S. K. Sukumaran, "A scattering
+        function for correlated lamellae", Polymer 237 (2021) 124281,
+        https://doi.org/10.1016/j.polymer.2021.124281, eq. (1).
     """
     s = q / (2.0 * np.pi)
     H1 = np.exp(2j * np.pi * d1 * s - 2.0 * np.pi**2 * sigma1**2 * s**2)
@@ -244,9 +352,13 @@ def _hermans(q: np.ndarray, B: float, AmorphThick: float, AmorphSigma: float,
     return _hermans_core(q, B, AmorphThick, AmorphSigma, LamThick, LamSigma)
 
 
-def _qstar(q: np.ndarray, Rg: float) -> np.ndarray:
-    """Unified Q* = Q / erf(Q·|Rg|/√6)³ (Beaucage cut-off function)."""
-    arg = q * abs(Rg) / np.sqrt(6.0)
+def _qstar(q: np.ndarray, Rg: float, K: float = 1.0) -> np.ndarray:
+    """Unified Q* = Q / erf(K·Q·|Rg|/√6)³ (Beaucage cut-off function).
+
+    K is the Unified constant: 1.06 for a mass-fractal level (P ≤ 3), 1 for
+    surface scattering (P > 3); see :func:`pyirena.core.unified.unified_K`.
+    """
+    arg = K * q * abs(Rg) / np.sqrt(6.0)
     erf_val = erf(arg)
     with np.errstate(divide='ignore', invalid='ignore'):
         qs = np.where(erf_val > 1e-30, q / erf_val**3, q)
@@ -258,17 +370,42 @@ def _hybrid_hermans(q: np.ndarray,
                     LamThick: float, LamSigma: float,
                     G2: float, Rg2: float,
                     G3: float, Rg3: float, B3: float, P3: float) -> np.ndarray:
-    """Hybrid Hermans model.
+    """Hybrid Hermans/Unified Function (HHF), eq. (3) of Camara et al. (2021).
 
-    Combines the Hermans lamellar model with two additional Unified levels:
-      I = I_Hermans + G2·exp(−Q²Rg2²/3) + G3·exp(−Q²Rg3²/3) + B3·Qstar2⁻P3
-    where Qstar2 uses Rg2 as the cut-off length.
+    Three structural levels: lamellar thickness (1), lamellar lateral size (2)
+    and a meso-structure such as fibrils or stacks of lamellae (3)::
+
+        I = G3·exp(−Q²Rg3²/3) + B3·(Q3*)^(−P3)·exp(−Q²Rg2²/3)
+          + G2·exp(−Q²Rg2²/3) + I_Hermans(Q2*)
+
+        Q2* = Q / erf(1.06·Q·Rg2/√6)³
+        Q3* = Q / erf(K·Q·Rg3/√6)³,  K = 1.06 for P3 ≤ 3, 1 for P3 > 3
+
+    The Hermans term is evaluated at Q2*, not Q: that ends its Q⁻² power law
+    at the lamellar size Rg2, below which the level-2 Guinier term takes over.
+    K for level 3 follows the Unified rule of the paper's eq. (2) and (9);
+    eq. (3) prints 1.06, which is the P3 ≤ 3 case. Level 2 always cuts off the
+    level-3 power law, as in eq. (3) (Irena's ``IR3S_HybridHermans`` with its
+    cut-off switch on).
+
+    Reference:
+        M. Camara, K. Rishi, G. Beaucage, S. K. Sukumaran, "A scattering
+        function for correlated lamellae", Polymer 237 (2021) 124281,
+        https://doi.org/10.1016/j.polymer.2021.124281, eq. (3).
     """
-    I_herm = _hermans_core(q, B, AmorphThick, AmorphSigma, LamThick, LamSigma)
-    qs2 = _qstar(q, Rg2)
-    level2 = G2 * np.exp(-q**2 * Rg2**2 / 3.0)
-    level3 = (G3 * np.exp(-q**2 * Rg3**2 / 3.0)
-              + B3 * np.exp(-q**2 * Rg2**2 / 3.0) * qs2**(-abs(P3)))
+    qs2 = _qstar(q, Rg2, 1.06)
+    qs3 = _qstar(q, Rg3, unified_K(abs(P3)))
+    with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
+        # Q → 0 sends Q* → ∞, where the Hermans term and the level-3 power
+        # law both vanish; q = 0 itself would give Q* = 0, so pin it there.
+        I_herm = np.where(
+            q > 0,
+            _hermans_core(qs2, B, AmorphThick, AmorphSigma, LamThick, LamSigma),
+            0.0)
+        cut2 = np.exp(-q**2 * Rg2**2 / 3.0)
+        power3 = np.where(q > 0, B3 * qs3**(-abs(P3)) * cut2, 0.0)
+    level2 = G2 * cut2
+    level3 = G3 * np.exp(-q**2 * Rg3**2 / 3.0) + power3
     return I_herm + level2 + level3
 
 
@@ -579,16 +716,24 @@ def _d_debye_bueche(q, Prefactor, Eta, CorrLength):
     return np.stack([d_Pref, d_Eta, d_xi], axis=1)
 
 
-def _d_teubner_strey(q, Prefactor, A, C1, C2):
-    denom = A + C1 * q**2 + C2 * q**4
-    with np.errstate(divide='ignore', invalid='ignore'):
-        nz = denom != 0.0
-        d_Pref = np.where(nz, 1.0 / denom, 0.0)
-        base = np.where(nz, -Prefactor / denom**2, 0.0)
-        d_A = base
-        d_C1 = base * q**2
-        d_C2 = base * q**4
-    return np.stack([d_Pref, d_A, d_C1, d_C2], axis=1)
+def _d_teubner_strey_physical(q, I0, CorrLength, RepeatDist):
+    # u = 1/ξ², v = (2π/d)², S = u + v;  C2 = S⁻²,  C1 = 2(u − v)S⁻²
+    xi, d = abs(CorrLength), abs(RepeatDist)
+    u = 1.0 / xi**2
+    v = (2.0 * np.pi / d) ** 2
+    S = u + v
+    C2 = S**-2
+    C1 = 2.0 * (u - v) * C2
+    denom = 1.0 + C1 * q**2 + C2 * q**4
+    base = -I0 / denom**2
+    dC2_du = dC2_dv = -2.0 * S**-3
+    dC1_du = 2.0 * S**-2 - 4.0 * (u - v) * S**-3
+    dC1_dv = -2.0 * S**-2 - 4.0 * (u - v) * S**-3
+    du_dxi = -2.0 / xi**3
+    dv_dd = -2.0 * v / d
+    d_xi = base * (dC1_du * q**2 + dC2_du * q**4) * du_dxi
+    d_d = base * (dC1_dv * q**2 + dC2_dv * q**4) * dv_dd
+    return np.stack([1.0 / denom, d_xi, d_d], axis=1)
 
 
 # ===========================================================================
@@ -702,14 +847,16 @@ MODEL_REGISTRY: dict[str, dict] = {
         'complex_bg': True,
     },
     'Teubner-Strey': {
+        # Fitted in the quantities the data determine (decided 26-12-2026);
+        # see teubner_strey_physical.  Before 1.5.0: Prefactor, A, C1, C2,
+        # converted on read by upgrade_legacy_params.
         'params': [
-            ('Prefactor', 1.0,    1e-30, None),
-            ('A',         0.1,    1e-30, None),
-            ('C1',        -30.0,  None,  None),
-            ('C2',        5000.0, 1e-30, None),
+            ('I0',         10.0,  1e-30, None),
+            ('CorrLength', 37.0,  0.1,   100_000.0),
+            ('RepeatDist', 100.0, 0.1,   100_000.0),
         ],
-        'formula': teubner_strey,
-        'jacobian': _d_teubner_strey,
+        'formula': teubner_strey_physical,
+        'jacobian': _d_teubner_strey_physical,
         'linearization': None,
         'complex_bg': True,
     },
@@ -744,8 +891,8 @@ MODEL_REGISTRY: dict[str, dict] = {
             ('AmorphSigma', 23.0,  0.0,   10_000.0),
             ('LamThick',   146.0,  0.1,   10_000.0),
             ('LamSigma',    65.0,  0.0,   10_000.0),
-            ('G2',           1.0,  1e-30, None),
-            ('Rg2',         50.0,  0.1,   10_000.0),
+            ('G2',          20.0,  1e-30, None),    # G2, Rg2: Irena's defaults,
+            ('Rg2',        120.0,  0.1,   10_000.0),  # Camara et al. Table 2
             ('G3',           0.1,  1e-30, None),
             ('Rg3',        200.0,  0.1,   100_000.0),
             ('B3',          1e-4,  1e-30, None),
@@ -802,6 +949,44 @@ _LEGACY_MODEL_ALIASES: dict[str, str] = {
 def _resolve_model_name(name: str) -> str:
     """Map a legacy (misspelled) model name to its current registry key."""
     return _LEGACY_MODEL_ALIASES.get(name, name)
+
+
+#: Parameters a model had before 1.5.0, by model.  Teubner-Strey was fitted
+#: as Prefactor, A, C1, C2 (the coefficient form, one free direction).
+LEGACY_PARAMS: dict[str, tuple[str, ...]] = {
+    'Teubner-Strey': ('Prefactor', 'A', 'C1', 'C2'),
+}
+
+
+def upgrade_legacy_params(model: str, params: dict,
+                          *extra: Optional[dict]) -> bool:
+    """Convert a model's pre-1.5.0 parameters to the current ones, in place.
+
+    Teubner-Strey's Prefactor, A, C1, C2 become I0, CorrLength, RepeatDist
+    (:func:`teubner_strey_physical_from_coefficients`); coefficients that
+    describe no Teubner-Strey structure fall back to the registry defaults.
+    The old keys are removed from *params* and from every dict in *extra*
+    (limits, fixed flags, …), whose entries for them have no meaning now.
+
+    Returns:
+        True when something was converted.
+    """
+    model = _resolve_model_name(model)
+    old = LEGACY_PARAMS.get(model)
+    if not old or not any(k in params for k in old):
+        return False
+    if model == 'Teubner-Strey' and 'CorrLength' not in params:
+        defaults = {name: d for name, d, *_ in MODEL_REGISTRY[model]['params']}
+        values = [params.get(k, d) for k, d in zip(old, (1.0, 0.1, -30.0, 5000.0),
+                                                     strict=True)]
+        new = teubner_strey_physical_from_coefficients(*values)
+        params.update(new if new is not None else defaults)
+    for k in old:
+        params.pop(k, None)
+        for d in extra:
+            if d is not None:
+                d.pop(k, None)
+    return True
 
 
 # ===========================================================================
@@ -1146,8 +1331,8 @@ class SimpleFitModel:
         intensity : array
             Measured intensity.
         error : array or None
-            Measurement uncertainty.  If None, relative weights
-            ``|intensity| × 0.05`` are used.  Points with σ ≤ 0 or non-finite
+            Measurement uncertainty.  If None, σ is estimated from the data
+            (as on every other path).  Points with σ ≤ 0 or non-finite
             σ get ``|I| × 0.05`` (the shared rule of
             :func:`pyirena.core.fit_data.prepare_fit_arrays`, which the GUI,
             batch and API apply first with the user's generated-uncertainty
@@ -1172,35 +1357,27 @@ class SimpleFitModel:
 
         q = np.asarray(q, dtype=float)
         I = np.asarray(intensity, dtype=float)
-        # Track whether sigma is a true measurement uncertainty so we can
-        # tell curve_fit how to compute the covariance matrix.  Synthesised
-        # 5%-of-intensity weights are NOT true 1-σ errors; treating them as
-        # such would yield meaningless parameter uncertainties (pcov absolute).
-        # When no real error is supplied, absolute_sigma=False makes scipy
-        # rescale pcov by reduced χ² so parameter stds reflect the actual
-        # residual scatter (the textbook "unknown σ scale" behaviour).
-        # σ ≤ 0 used to be floored at 1e-30 here, giving that one point ~1e60
-        # weight (a Guinier Rg moved from 59.4 to 14.8 Å with success
-        # reported). Use the shared point/σ rule instead.
-        from pyirena.core.fit_data import _usable_sigma, prepare_fit_arrays
-        if error is None:
-            error_in = np.abs(I) * 0.05
-            absolute_sigma_for_cov = False
-        else:
-            error_in = np.asarray(error, dtype=float)
-            absolute_sigma_for_cov = True
-        prep = prepare_fit_arrays(q, I, error_in, error_fraction=0.05)
+        # The shared point/σ rule (core/fit_data.py). The GUI, batch and API
+        # have already applied it with the user's generated-uncertainty
+        # fraction, so for them this is a no-op; a direct call gets the same
+        # treatment (σ ≤ 0 repaired, missing σ estimated). σ ≤ 0 used to be
+        # floored at 1e-30 here, giving that one point ~1e60 weight (a Guinier
+        # Rg moved from 59.4 to 14.8 Å with success reported); missing σ used
+        # to mean |I| × 5 % relative weights.
+        from pyirena.core.fit_data import prepare_fit_arrays, residual_sigma
+        prep = prepare_fit_arrays(q, I, error, error_fraction=0.05)
         qf, If, dIf = prep.q, prep.intensity, prep.error
+        # σ always exists after prepare_fit_arrays and is taken as a 1-σ
+        # uncertainty, exactly as the runner-path fits have done since 1.5.0.
+        absolute_sigma_for_cov = True
 
         if len(qf) < 2:
             return self._failure('Not enough valid data points (need ≥ 2).')
 
         # Per-point σ aligned with the caller's arrays, for the full-range
         # residuals (NaN where a point was dropped).
-        dI = np.full(q.shape, np.nan)
-        e_kept = error_in[prep.mask]
-        dI[prep.mask] = np.where(_usable_sigma(e_kept),
-                                 e_kept, np.abs(I[prep.mask]) * 0.05)
+        dI = residual_sigma(I, error, 0.05, q)
+        dI[~prep.mask] = np.nan
 
         fixed = dict(fixed_params) if fixed_params else {}
         specs = self._active_param_specs()
@@ -1584,17 +1761,10 @@ class SimpleFitModel:
             Rg = fitted.get('Rg', 0.0)
             derived['Thickness'] = Rg * 2.0 * np.sqrt(3.0)
         elif self.model == 'Teubner-Strey':
-            A = fitted.get('A', 1e-4)
-            C1 = fitted.get('C1', 0.0)
-            C2 = fitted.get('C2', 1e-8)
-            try:
-                xi_arg = 0.5 * np.sqrt(abs(A / C2)) + C1 / (4.0 * C2)
-                derived['CorrLength'] = 1.0 / np.sqrt(abs(xi_arg)) if xi_arg != 0 else float('nan')
-                d_arg = 0.5 * np.sqrt(abs(A / C2)) - C1 / (4.0 * C2)
-                derived['RepeatDist'] = (2.0 * np.pi / np.sqrt(abs(d_arg))
-                                         if d_arg > 0 else float('nan'))
-            except Exception:
-                log.debug("Could not derive CorrLength/RepeatDist", exc_info=True)
+            # ξ and d are fitted; for comparison with the coefficient form
+            # (Igor Irena) report C1/A, C2/A and the amphiphilicity factor.
+            derived.update(teubner_strey_derived(fitted.get('CorrLength', 37.0),
+                                                 fitted.get('RepeatDist', 100.0)))
         elif self.model == 'Unified Born Green':
             Rg1 = fitted.get('Rg1', 50.0)
             B1 = fitted.get('B1', 1e-3)
@@ -1809,6 +1979,7 @@ class SimpleFitModel:
         obj.params = dict(d.get('params', {}))
         raw_lims = d.get('limits', {})
         obj.limits = {k: tuple(v) for k, v in raw_lims.items()}
+        upgrade_legacy_params(obj.model, obj.params, obj.limits)
         obj.use_complex_bg = bool(d.get('use_complex_bg', False))
         obj.n_mc_runs = int(d.get('n_mc_runs', 50))
         obj.invariant_porod_tail = bool(d.get('invariant_porod_tail', False))
@@ -1830,3 +2001,35 @@ class SimpleFitModel:
                 obj.params.setdefault(name, default)
                 obj.limits.setdefault(name, (lo, hi))
         return obj
+
+
+def result_to_report_dict(result: Optional[dict], use_complex_bg: bool = False,
+                          fit_quality: Optional[dict] = None) -> Optional[dict]:
+    """A Simple Fits result in the dict shape ``load_simple_fit_results()`` returns.
+
+    The one definition of what a Simple Fits report holds; ``core.reporting``
+    renders it. ``SimpleFitModel.fit()`` says ``chi2`` / ``reduced_chi2``,
+    the saved form ``chi_squared`` / ``reduced_chi_squared``; the mapping is
+    here and nowhere else.
+    """
+    if result is None:
+        return None
+    from datetime import datetime as _dt
+
+    q_fit = result.get("q")
+    has_q = q_fit is not None and len(q_fit)
+    return {
+        "model":               result.get("model"),
+        "chi_squared":         result.get("chi2"),
+        "reduced_chi_squared": result.get("reduced_chi2"),
+        "dof":                 result.get("dof"),
+        "q_min":               float(np.min(q_fit)) if has_q else None,
+        "q_max":               float(np.max(q_fit)) if has_q else None,
+        "use_complex_bg":      bool(use_complex_bg),
+        "params":              result.get("params", {}),
+        "params_std":          result.get("params_std", {}),
+        "derived":             result.get("derived", {}),
+        "slit_length":         float(result.get("slit_length", 0.0) or 0.0),
+        "fit_quality":         fit_quality,
+        "timestamp":           _dt.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }

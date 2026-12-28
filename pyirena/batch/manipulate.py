@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-from pyirena.batch._common import _error_or_generated, _load_data
+from pyirena.batch._common import _error_or_generated, _load_data, batch_failure
 
 # ===========================================================================
 # Data Manipulation (headless)
@@ -31,7 +31,7 @@ def manipulate_data(
     buffer_file=None,
     output_folder=None,
     verbose: bool = True,
-) -> Optional[Dict]:
+) -> Dict:
     """Apply a data manipulation operation to a SAS dataset.
 
     Parameters
@@ -51,7 +51,7 @@ def manipulate_data(
 
     Returns
     -------
-    dict or None
+    dict
         Result dict with keys: success, operation, output_file, message.
     """
     _ensure_console()
@@ -68,7 +68,7 @@ def manipulate_data(
     data_file = Path(data_file)
     data = _load_data(data_file)
     if data is None:
-        return None
+        return batch_failure(f"Could not load the data file {str(data_file)!r}.", 'load')
 
     q, I = data['Q'], data['Intensity']
     dI, generated = _error_or_generated(data)
@@ -86,10 +86,10 @@ def manipulate_data(
         elif operation == 'subtract':
             if buffer_file is None:
                 log.info("[pyirena.batch] buffer_file required for subtract")
-                return None
+                return batch_failure("buffer_file is required for subtract.", 'input')
             buf = _load_data(Path(buffer_file))
             if buf is None:
-                return None
+                return batch_failure(f"Could not load the buffer file {str(buffer_file)!r}.", 'load')
             buf_err, buf_generated = _error_or_generated(buf)
             generated = generated or buf_generated
             result = engine.subtract(
@@ -105,10 +105,10 @@ def manipulate_data(
         elif operation == 'divide':
             if buffer_file is None:
                 log.info("[pyirena.batch] buffer_file (denominator) required for divide")
-                return None
+                return batch_failure("buffer_file (the denominator) is required for divide.", 'input')
             den = _load_data(Path(buffer_file))
             if den is None:
-                return None
+                return batch_failure(f"Could not load the denominator file {str(buffer_file)!r}.", 'load')
             den_err, den_generated = _error_or_generated(den)
             generated = generated or den_generated
             result = engine.divide(
@@ -123,10 +123,10 @@ def manipulate_data(
             )
         else:
             log.info(f"[pyirena.batch] Unknown operation: {operation}")
-            return None
-    except Exception:
+            return batch_failure(f"Unknown operation {operation!r}.", 'input')
+    except Exception as exc:
         log.error(f"[pyirena.batch.manipulate_data] Error:\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"{operation} failed: {exc}", 'fit')
 
     # Save
     if output_folder is None:
@@ -134,8 +134,8 @@ def manipulate_data(
     output_folder = Path(output_folder)
 
     if generated is not None:
-        # Record that (part of) the uncertainty was generated, not measured.
-        result.metadata['generated_uncertainty_fraction'] = generated
+        # Record that (part of) the uncertainty was not measured.
+        result.metadata.update(generated)
     try:
         out_path = save_manipulated_data(
             output_folder=output_folder,
@@ -151,9 +151,9 @@ def manipulate_data(
                 result.metadata.get('slit_length',
                                     data.get('slit_length', 0.0)) or 0.0),
         )
-    except Exception:
+    except Exception as exc:
         log.error(f"[pyirena.batch.manipulate_data] Save error:\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Could not save the result: {exc}", 'save')
 
     msg = f"{operation} complete: {len(result.q)} points → {out_path.name}"
     if verbose:
@@ -176,7 +176,7 @@ def average_data(
     similarity_method: str = 'cormap',
     similarity_reference: str = 'first',
     similarity_normalize_scale: bool = True,
-) -> Optional[Dict]:
+) -> Dict:
     """Average multiple SAS datasets.
 
     Parameters
@@ -205,7 +205,7 @@ def average_data(
 
     Returns
     -------
-    dict or None
+    dict
         On success includes ``'rejected'``: list of ``(filename, p_value)``
         pairs for frames that were discarded by the similarity filter.
     """
@@ -215,10 +215,10 @@ def average_data(
 
     files = [Path(f) for f in data_files]
     if not files:
-        return None
+        return batch_failure("No data files given.", 'input')
 
     datasets = []
-    generated = None    # generated-uncertainty fraction, if any input lacked σ
+    generated = None    # provenance record, if any input lacked measured σ
     loaded_files = []   # Path objects parallel to datasets
     loaded_data = []    # raw dicts parallel to datasets
     for fp in files:
@@ -236,7 +236,7 @@ def average_data(
 
     if len(datasets) < 2:
         log.info("[pyirena.batch] Need at least 2 datasets to average")
-        return None
+        return batch_failure("Need at least 2 datasets to average.", 'input')
 
     # --- Optional similarity filter ---
     rejected_pairs: list[tuple[str, float]] = []
@@ -263,7 +263,7 @@ def average_data(
         loaded_data = [loaded_data[i] for i in accepted_idx]
         if len(datasets) < 2:
             log.info("[pyirena.batch] Too few datasets remain after similarity filtering.")
-            return None
+            return batch_failure("Too few datasets remain after similarity filtering.", 'fit')
 
     # Every frame must share the reference's slit geometry; otherwise the
     # output would inherit whichever came first.
@@ -273,16 +273,15 @@ def average_data(
         result = DataManipulation.average(datasets, reference_index=0, slit=slit)
     except ValueError as exc:
         log.error(f"[pyirena.batch.average_data] {exc}")
-        return {'success': False, 'operation': 'avg', 'output_file': None,
-                'message': str(exc), 'n_datasets': len(datasets),
-                'rejected': rejected_pairs}
+        return batch_failure(str(exc), 'input', operation='avg',
+                             n_datasets=len(datasets), rejected=rejected_pairs)
 
     if output_folder is None:
         output_folder = str(loaded_files[0].parent) + '_manip'
     output_folder = Path(output_folder)
 
     if generated is not None:
-        result.metadata['generated_uncertainty_fraction'] = generated
+        result.metadata.update(generated)
     try:
         out_path = save_manipulated_data(
             output_folder=output_folder,
@@ -297,9 +296,9 @@ def average_data(
             # later desmearing or smeared fitting is wrong.
             slit_length=float(result.metadata.get('slit_length', 0.0)),
         )
-    except Exception:
+    except Exception as exc:
         log.error(f"[pyirena.batch.average_data] Save error:\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Could not save the average: {exc}", 'save')
 
     msg = f"Average of {len(datasets)} datasets → {out_path.name}"
     if verbose:

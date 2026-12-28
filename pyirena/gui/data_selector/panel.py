@@ -48,6 +48,7 @@ from pyirena.gui._qt import (
     QVBoxLayout,
     QWidget,
 )
+from pyirena.gui.data_loading import correlated_noise_prompt, sibling_rebuild_prompt
 from pyirena.gui.data_loading import (
     load_data_file as _load_data_file_fn,
 )
@@ -57,7 +58,6 @@ from pyirena.gui.data_loading import (
 from pyirena.gui.data_loading import (
     read_nxcansas_with_picker as _read_nxcansas_with_picker_fn,
 )
-from pyirena.gui.data_loading import sibling_rebuild_prompt
 from pyirena.gui.data_selector.config_dialogs import ConfigManagerDialog, DataSelectorConfigDialog
 from pyirena.gui.data_selector.igor_import import _IgorImportDialog
 from pyirena.gui.data_selector.plot_utils import _gen_colors, _legend_indices
@@ -84,34 +84,10 @@ from pyirena.gui.theme import apply_theme, set_button_role
 from pyirena.gui.unified_fit import UnifiedFitPanel
 from pyirena.gui.window_state import install_window_state, reset_window_if_shift
 from pyirena.io.hdf5 import readGenericNXcanSAS
-from pyirena.io.nxcansas_modeling import POPULATION_RESULT_PARAMS as _POP_PARAMS
 from pyirena.io.nxcansas_unified import load_unified_fit_results
 from pyirena.io.text_import import ensure_nxcansas_sibling
 from pyirena.state import StateManager
 from pyirena.version_check import is_newer, should_check_now
-
-#: Column prefixes for the population types whose parameter names recur.
-_POP_COL_PREFIX = {'guinier_porod': 'gp_', 'mass_fractal': 'mf_', 'surface_fractal': 'sf2_'}
-_PREFIXED_POP_TYPES = ('guinier_porod', 'mass_fractal', 'surface_fractal')
-
-
-def _enabled_pops(mod: dict) -> list:
-    """Populations stored in a Modeling result (only active ones are saved)."""
-    return [p for p in (mod or {}).get('populations', []) if p.get('enabled', True)]
-
-
-def _mod_pop_index(pop: dict, position: int) -> int:
-    """The population's own 1-based index (``population_index``).
-
-    Files store only active populations, each with its true index; a fit with
-    populations 1 and 3 must put population 3 under the P3 columns. Falls back
-    to the 1-based position for a file that lacks the attribute.
-    """
-    try:
-        idx = int(pop.get('population_index') or 0)
-    except (TypeError, ValueError):
-        idx = 0
-    return idx if idx > 0 else position + 1
 
 
 class DataSelectorPanel(QWidget):
@@ -1375,7 +1351,8 @@ class DataSelectorPanel(QWidget):
                     if ext.lower() in ['.txt', '.dat', '.csv']:
                         h5_path = ensure_nxcansas_sibling(
                             Path(file_path), error_fraction=error_fraction, q_unit=q_unit,
-                            confirm_rebuild=sibling_rebuild_prompt(self))
+                            confirm_rebuild=sibling_rebuild_prompt(self),
+                            on_correlated_noise=correlated_noise_prompt(self, self.state_manager))
                         raw = readGenericNXcanSAS(str(h5_path.parent), h5_path.name)
                     else:
                         raw = readGenericNXcanSAS(dir_path, filename)
@@ -1480,32 +1457,32 @@ class DataSelectorPanel(QWidget):
 
     # ─────────────────────────────────────────────────────────────────────────
     def tabulate_results(self):
-        """
-        Collect fit results from selected HDF5 files and display them in a
-        spreadsheet-like table.  The active checkboxes control which result
-        sets are included:
-          • 'Unified Fit' checkbox → Unified Fit scalars + per-level parameters
-          • 'Size Dist.'  checkbox → Size Distribution scalars
+        """Tabulate the stored results of the selected files, one row each.
 
-        The table can be saved as a CSV file from within the result window.
+        The checked result types choose the column groups; each tool defines
+        its own columns (``results_table`` beside its loader, listed in
+        :mod:`pyirena.io.results_table`). The table can be saved as CSV from
+        the result window.
         """
         selected_items = self.visible_selection()
         if not selected_items:
             QMessageBox.warning(self, "No Selection", "Please select files to tabulate.")
             return
 
-        show_unified      = self.unified_fit_result_checkbox.isChecked()
-        show_sizes        = self.size_dist_checkbox.isChecked()
-        show_simple_fits  = self.simple_fits_checkbox.isChecked()
-        show_waxs_peakfit = self.waxs_peakfit_checkbox.isChecked()
-        show_modeling     = self.modeling_checkbox.isChecked()
-        show_saxs_morph   = self.saxs_morph_checkbox.isChecked()
-
-        if not any([show_unified, show_sizes, show_simple_fits,
-                    show_waxs_peakfit, show_modeling, show_saxs_morph]):
+        boxes = {
+            "unified_fit": self.unified_fit_result_checkbox,
+            "sizes": self.size_dist_checkbox,
+            "simple_fits": self.simple_fits_checkbox,
+            "waxs_peakfit": self.waxs_peakfit_checkbox,
+            "modeling": self.modeling_checkbox,
+            "saxs_morph": self.saxs_morph_checkbox,
+            "carbon_fit": self.carbon_fit_checkbox,
+        }
+        tools = [key for key, box in boxes.items() if box.isChecked()]
+        if not tools:
             self.status_label.setText(
                 "Nothing to tabulate — check 'Unified Fit', 'Size Dist.', 'Simple Fits', "
-                "'WAXS Peaks', 'Modeling' or '3D saxsMorph' checkbox"
+                "'WAXS Peaks', 'Carbon model', 'Modeling' or '3D saxsMorph'"
             )
             return
 
@@ -1515,447 +1492,12 @@ class DataSelectorPanel(QWidget):
             for i in range(self.file_list.count())
             if self.file_list.item(i).text() in selected_set
         ]
+        from pyirena.io.results_table import tabulate
+        headers, rows = tabulate(file_paths, tools)
 
-        from pyirena.io.nxcansas_sizes import load_sizes_results
-        from pyirena.io.nxcansas_unified import load_unified_fit_results
-
-        # ── First pass: load all data, determine max unified-fit levels ──────
-        loaded = []   # list of (fname, uf, sz, sf, wp, mod, sm)
-        max_levels   = 0
-        max_wp_peaks = 0
-        max_mod_pops = 0
-        # Collect all SF param names seen across files (order preserved via dict)
-        sf_param_names_seen: dict = {}
-        sf_derived_names_seen: dict = {}
-
-        for fp in file_paths:
-            _, ext = os.path.splitext(fp)
-            is_hdf = ext.lower() in ('.h5', '.hdf5', '.hdf')
-            fname  = os.path.basename(fp)
-
-            uf  = None
-            sz  = None
-            sf  = None
-            wp  = None
-            mod = None
-            sm  = None
-
-            if is_hdf:
-                if show_unified:
-                    try:
-                        uf = load_unified_fit_results(Path(fp))
-                        max_levels = max(max_levels, len(uf.get('levels', [])))
-                    except Exception:
-                        log.debug("suppressed exception", exc_info=True)
-                if show_sizes:
-                    try:
-                        sz = load_sizes_results(Path(fp))
-                    except Exception:
-                        log.debug("suppressed exception", exc_info=True)
-                if show_simple_fits:
-                    try:
-                        from pyirena.io.nxcansas_simple_fits import load_simple_fit_results
-                        sf = load_simple_fit_results(Path(fp))
-                        for pname in sf.get('params', {}):
-                            sf_param_names_seen[pname] = None
-                        for dname in sf.get('derived', {}):
-                            sf_derived_names_seen[dname] = None
-                    except Exception:
-                        log.debug("suppressed exception", exc_info=True)
-                if show_waxs_peakfit:
-                    try:
-                        from pyirena.io.nxcansas_waxs_peakfit import load_waxs_peakfit_results
-                        wp = load_waxs_peakfit_results(Path(fp))
-                        max_wp_peaks = max(max_wp_peaks, int(wp.get('n_peaks', 0)))
-                    except Exception:
-                        log.debug("suppressed exception", exc_info=True)
-                if show_modeling:
-                    try:
-                        from pyirena.io.nxcansas_modeling import load_modeling_results
-                        mod = load_modeling_results(Path(fp))
-                        # Column groups are numbered by the population's own
-                        # index (as the Data Explorer selects them), so the
-                        # width is the highest index present, not the count.
-                        _idx = [_mod_pop_index(p, j) for j, p in
-                                enumerate(_enabled_pops(mod))]
-                        max_mod_pops = max([max_mod_pops, *_idx])
-                    except Exception:
-                        log.debug("suppressed exception", exc_info=True)
-                if show_saxs_morph:
-                    try:
-                        from pyirena.io.nxcansas_saxs_morph import load_saxs_morph_results
-                        sm = load_saxs_morph_results(Path(fp))
-                    except Exception:
-                        log.debug("suppressed exception", exc_info=True)
-
-            loaded.append((fname, uf, sz, sf, wp, mod, sm))
-
-        # ── Build column headers ──────────────────────────────────────────────
-        headers = ['filename']
-
-        if show_unified:
-            headers += ['UF_chi2', 'UF_background', 'UF_background_err', 'UF_num_levels']
-            _uf_level_params = ['G', 'G_err', 'Rg', 'Rg_err',
-                                 'B', 'B_err', 'P', 'P_err',
-                                 'RgCutoff', 'ETA', 'ETA_err',
-                                 'PACK', 'PACK_err', 'correlated',
-                                 'Sv', 'Invariant']
-            for lvl in range(1, max_levels + 1):
-                for p in _uf_level_params:
-                    headers.append(f'L{lvl}_{p}')
-
-        if show_sizes:
-            headers += [
-                'SD_method', 'SD_shape', 'SD_chi2', 'SD_volume_fraction',
-                'SD_volume_fraction_std', 'SD_rg', 'SD_rg_std', 'SD_peak_r_std',
-                'SD_n_iterations', 'SD_q_power',
-                'SD_contrast', 'SD_aspect_ratio',
-                'SD_background', 'SD_error_scale',
-                'SD_power_law_B', 'SD_power_law_P',
-                'SD_r_min', 'SD_r_max', 'SD_n_bins', 'SD_log_spacing',
-                'SD_cursor_q_min', 'SD_cursor_q_max',
-            ]
-
-        _sf_param_names   = list(sf_param_names_seen.keys())
-        _sf_derived_names = list(sf_derived_names_seen.keys())
-        if show_simple_fits:
-            headers += ['SF_model', 'SF_chi2', 'SF_reduced_chi2', 'SF_dof',
-                        'SF_q_min', 'SF_q_max', 'SF_use_complex_bg']
-            for pname in _sf_param_names:
-                headers.append(f'SF_{pname}')
-                headers.append(f'SF_{pname}_std')
-            for dname in _sf_derived_names:
-                headers.append(f'SF_derived_{dname}')
-
-        if show_waxs_peakfit:
-            headers += ['WP_n_peaks', 'WP_bg_shape', 'WP_chi2', 'WP_reduced_chi2',
-                        'WP_dof', 'WP_q_min', 'WP_q_max']
-            for pk in range(1, max_wp_peaks + 1):
-                headers += [
-                    f'WP_peak{pk}_shape',
-                    f'WP_peak{pk}_Q0', f'WP_peak{pk}_Q0_std',
-                    f'WP_peak{pk}_A',  f'WP_peak{pk}_A_std',
-                    f'WP_peak{pk}_FWHM', f'WP_peak{pk}_FWHM_std',
-                    f'WP_peak{pk}_eta', f'WP_peak{pk}_eta_std',
-                    f'WP_peak{pk}_area', f'WP_peak{pk}_area_std',
-                ]
-
-        # Distribution / form-factor / structure-factor parameter sets vary by
-        # model (sphere vs core-shell vs core-shell-shell vs hard-sphere SF, …),
-        # so collect the union of keys actually present across all loaded
-        # modeling results and emit a column for each. This keeps the export
-        # complete as new form/structure factors are added, instead of relying
-        # on a hand-maintained column list that silently drops new parameters.
-        _mod_dist_keys, _mod_ff_keys, _mod_sf_keys = [], [], []
-        if show_modeling:
-            _dk, _fk, _sk = set(), set(), set()
-            for _t in loaded:
-                _mod_res = _t[5]
-                if not _mod_res:
-                    continue
-                for _p in _mod_res.get('populations', []):
-                    if not _p.get('enabled', True):
-                        continue
-                    if _p.get('pop_type', 'size_dist') != 'size_dist':
-                        continue
-                    _dk.update((_p.get('dist_params') or {}).keys())
-                    _fk.update((_p.get('ff_params') or {}).keys())
-                    _sk.update((_p.get('sf_params') or {}).keys())
-            _mod_dist_keys = sorted(_dk)
-            _mod_ff_keys = sorted(_fk)
-            _mod_sf_keys = sorted(_sk)
-
-        _mod_pop_cols = (
-            ['type', 'label',
-             # size_dist
-             'dist_type', 'scale', 'contrast', 'form_factor']
-            + [f'dist_{k}' for k in _mod_dist_keys]
-            + [f'ff_{k}' for k in _mod_ff_keys]
-            + ['structure_factor']
-            + [f'sf_{k}' for k in _mod_sf_keys]
-            + ['vol_fraction', 'mean_r', 'r_total_mean']
-            # unified_level (bare names, as before)
-            + list(_POP_PARAMS['unified_level'])
-            # diffraction_peak
-            + ['peak_type'] + list(_POP_PARAMS['diffraction_peak'])
-            # guinier_porod / mass_fractal / surface_fractal, prefixed
-            # because several names (G, P, RgCO, Ksi, Contrast) recur.
-            + [f'{_POP_COL_PREFIX[t]}{n}' for t in _PREFIXED_POP_TYPES
-               for n in _POP_PARAMS[t]]
-        )
-        if show_modeling:
-            headers += ['MOD_chi2', 'MOD_background', 'MOD_q_min', 'MOD_q_max', 'MOD_n_pops']
-            for k in range(1, max_mod_pops + 1):
-                for col in _mod_pop_cols:
-                    headers.append(f'MOD_P{k}_{col}')
-
-        if show_saxs_morph:
-            # Fit-related scalars + Porod-derived S/V + topology metrics
-            # of the minority phase (open/closed porosity, percolation,
-            # Euler number, pore-size percentiles).
-            headers += [
-                'SM_chi2', 'SM_phi', 'SM_contrast',
-                'SM_rg_A', 'SM_S_per_V_inv_A',
-                'SM_voxel_size', 'SM_box_size_A', 'SM_pitch_A',
-                'SM_minority_phi',
-                'SM_n_clusters',
-                'SM_open_porosity_pct', 'SM_closed_porosity_pct',
-                'SM_perc_x', 'SM_perc_y', 'SM_perc_z',
-                'SM_euler',
-                'SM_pore_q25_A', 'SM_pore_median_A', 'SM_pore_q75_A',
-            ]
-
-        # ── Build rows ────────────────────────────────────────────────────────
-        def _fmt(v):
-            """Format a value for CSV/table: round floats to 6 sig-figs."""
-            if v is None:
-                return None
-            if isinstance(v, float):
-                import math
-                if math.isnan(v) or math.isinf(v):
-                    return None
-                return float(f'{v:.6g}')
-            return v
-
-        _wp_n_fixed_cols = 7  # WP_n_peaks … WP_q_max
-        _wp_peak_cols    = 11  # shape, Q0, Q0_std, A, A_std, FWHM, FWHM_std,
-                               # eta, eta_std, area, area_std
-
-        rows = []
-        for fname, uf, sz, sf, wp, mod, sm in loaded:
-            row = [fname]
-
-            if show_unified:
-                if uf is not None:
-                    row += [
-                        _fmt(uf.get('chi_squared')),
-                        _fmt(uf.get('background')),
-                        _fmt(uf.get('background_err')),
-                        uf.get('num_levels'),
-                    ]
-                    levels = uf.get('levels', [])
-                    for lvl_idx in range(max_levels):
-                        lv = levels[lvl_idx] if lvl_idx < len(levels) else {}
-                        row += [
-                            _fmt(lv.get('G')),
-                            _fmt(lv.get('G_err')),
-                            _fmt(lv.get('Rg')),
-                            _fmt(lv.get('Rg_err')),
-                            _fmt(lv.get('B')),
-                            _fmt(lv.get('B_err')),
-                            _fmt(lv.get('P')),
-                            _fmt(lv.get('P_err')),
-                            _fmt(lv.get('RgCutoff')),
-                            _fmt(lv.get('ETA')),
-                            _fmt(lv.get('ETA_err')),
-                            _fmt(lv.get('PACK')),
-                            _fmt(lv.get('PACK_err')),
-                            lv.get('correlated'),
-                            _fmt(lv.get('Sv')),
-                            _fmt(lv.get('Invariant')),
-                        ]
-                else:
-                    row += [None] * (4 + max_levels * 16)
-
-            if show_sizes:
-                if sz is not None:
-                    row += [
-                        sz.get('method'),
-                        sz.get('shape'),
-                        _fmt(sz.get('chi_squared')),
-                        _fmt(sz.get('volume_fraction')),
-                        _fmt(sz.get('volume_fraction_std')),
-                        _fmt(sz.get('rg')),
-                        _fmt(sz.get('rg_std')),
-                        _fmt(sz.get('peak_r_std')),
-                        sz.get('n_iterations'),
-                        _fmt(sz.get('q_power')),
-                        _fmt(sz.get('contrast')),
-                        _fmt(sz.get('aspect_ratio')),
-                        _fmt(sz.get('background')),
-                        _fmt(sz.get('error_scale')),
-                        _fmt(sz.get('power_law_B')),
-                        _fmt(sz.get('power_law_P')),
-                        _fmt(sz.get('r_min')),
-                        _fmt(sz.get('r_max')),
-                        sz.get('n_bins'),
-                        sz.get('log_spacing'),
-                        _fmt(sz.get('cursor_q_min')),
-                        _fmt(sz.get('cursor_q_max')),
-                    ]
-                else:
-                    row += [None] * 22
-
-            if show_simple_fits:
-                if sf is not None:
-                    sf_params_d  = sf.get('params', {})
-                    sf_std_d     = sf.get('params_std', {})
-                    sf_derived_d = sf.get('derived', {})
-                    row += [
-                        sf.get('model'),
-                        _fmt(sf.get('chi_squared')),
-                        _fmt(sf.get('reduced_chi_squared')),
-                        sf.get('dof'),
-                        _fmt(sf.get('q_min')),
-                        _fmt(sf.get('q_max')),
-                        sf.get('use_complex_bg'),
-                    ]
-                    for pname in _sf_param_names:
-                        row.append(_fmt(sf_params_d.get(pname)))
-                        row.append(_fmt(sf_std_d.get(pname)))
-                    for dname in _sf_derived_names:
-                        row.append(_fmt(sf_derived_d.get(dname)))
-                else:
-                    n_sf_cols = 7 + 2 * len(_sf_param_names) + len(_sf_derived_names)
-                    row += [None] * n_sf_cols
-
-            if show_waxs_peakfit:
-                if wp is not None:
-                    row += [
-                        int(wp.get('n_peaks', 0)),
-                        wp.get('bg_shape'),
-                        _fmt(wp.get('chi_squared')),
-                        _fmt(wp.get('reduced_chi_squared')),
-                        int(wp.get('dof', 0)),
-                        _fmt(wp.get('q_min')),
-                        _fmt(wp.get('q_max')),
-                    ]
-                    peaks_list = wp.get('peaks', [])
-                    peaks_std  = wp.get('peaks_std', [])
-                    for pk_idx in range(max_wp_peaks):
-                        if pk_idx < len(peaks_list):
-                            pk   = peaks_list[pk_idx]
-                            pstd = peaks_std[pk_idx] if pk_idx < len(peaks_std) else {}
-                            # Area: prefer stored scalar; recompute for older files
-                            area_v = pk.get('area')
-                            area_s = pk.get('area_std')
-                            if area_v is None:
-                                from pyirena.core.waxs_peakfit import (
-                                    peak_area,
-                                    peak_area_std,
-                                )
-                                area_v = peak_area(pk.get('shape', 'Gauss'), pk)
-                                area_s = peak_area_std(pk.get('shape', 'Gauss'),
-                                                       pk, pstd)
-                            row += [
-                                pk.get('shape'),
-                                _fmt(pk.get('Q0',   {}).get('value')),
-                                _fmt(pstd.get('Q0')),
-                                _fmt(pk.get('A',    {}).get('value')),
-                                _fmt(pstd.get('A')),
-                                _fmt(pk.get('FWHM', {}).get('value')),
-                                _fmt(pstd.get('FWHM')),
-                                _fmt(pk.get('eta',  {}).get('value') if 'eta' in pk else None),
-                                _fmt(pstd.get('eta')),
-                                _fmt(area_v),
-                                _fmt(area_s),
-                            ]
-                        else:
-                            row += [None] * _wp_peak_cols
-                else:
-                    row += [None] * (_wp_n_fixed_cols + max_wp_peaks * _wp_peak_cols)
-
-            if show_modeling:
-                if mod is not None:
-                    pops = _enabled_pops(mod)
-                    by_index = {_mod_pop_index(p, j): p for j, p in enumerate(pops)}
-                    row += [
-                        _fmt(mod.get('chi_squared')),
-                        _fmt(mod.get('background')),
-                        _fmt(mod.get('q_min')),
-                        _fmt(mod.get('q_max')),
-                        len(pops),
-                    ]
-                    for k in range(1, max_mod_pops + 1):
-                        if k in by_index:
-                            pop = by_index[k]
-                            pt      = pop.get('pop_type', 'size_dist')
-                            derived = pop.get('derived', {})
-                            # All params are flat keys on pop dict
-                            _ffp = pop.get('ff_params', {}) or {}
-                            _sfp = pop.get('sf_params', {}) or {}
-                            _dp = pop.get('dist_params', {}) or {}
-                            row += [
-                                pt,
-                                pop.get('label', ''),
-                                # size_dist
-                                pop.get('dist_type'),
-                                _fmt(pop.get('scale')),
-                                _fmt(pop.get('contrast')),
-                                pop.get('form_factor'),
-                            ]
-                            row += [_fmt(_dp.get(k)) for k in _mod_dist_keys]
-                            row += [_fmt(_ffp.get(k)) for k in _mod_ff_keys]
-                            row += [pop.get('structure_factor')]
-                            row += [_fmt(_sfp.get(k)) for k in _mod_sf_keys]
-                            row += [
-                                _fmt(derived.get('volume_fraction')),
-                                _fmt(derived.get('vol_mean_r')),
-                                _fmt(derived.get('r_total_mean')),
-                            ]
-                            # unified_level: bare names, only for that type
-                            row += [_fmt(pop.get(n)) if pt == 'unified_level' else None
-                                    for n in _POP_PARAMS['unified_level']]
-                            row += [pop.get('peak_type')]
-                            row += [_fmt(pop.get(n)) for n in _POP_PARAMS['diffraction_peak']]
-                            for t in _PREFIXED_POP_TYPES:
-                                row += [_fmt(pop.get(n)) if pt == t else None
-                                        for n in _POP_PARAMS[t]]
-                        else:
-                            row += [None] * len(_mod_pop_cols)
-                else:
-                    row += [None] * (5 + max_mod_pops * len(_mod_pop_cols))
-
-            if show_saxs_morph:
-                if sm is not None:
-                    mm = sm.get('morphology_metrics')
-                    # Convert booleans to "yes"/"no" strings for CSV-friendly output;
-                    # falsy values (None when no metrics) → empty.
-                    def _yn(v):
-                        if v is None:
-                            return None
-                        return 'yes' if bool(v) else 'no'
-                    row += [
-                        _fmt(sm.get('chi_squared')),
-                        _fmt(sm.get('volume_fraction')),
-                        _fmt(sm.get('contrast')),
-                        _fmt(sm.get('rg_A')),
-                        # Specific surface area was added in the recent
-                        # Porod-extension feature; pull from the file's
-                        # morphology metrics group if not present in legacy
-                        # results.
-                        _fmt(sm.get('specific_surface_area_inv_A')),
-                        sm.get('voxel_size'),
-                        _fmt(sm.get('box_size_A')),
-                        _fmt(sm.get('voxel_pitch_A')),
-                        _fmt(getattr(mm, 'minority_volume_fraction', None)) if mm else None,
-                        getattr(mm, 'n_clusters', None) if mm else None,
-                        _fmt(getattr(mm, 'open_porosity_fraction', None) * 100
-                              if (mm and mm.open_porosity_fraction is not None) else None),
-                        _fmt(getattr(mm, 'closed_porosity_fraction', None) * 100
-                              if (mm and mm.closed_porosity_fraction is not None) else None),
-                        _yn(getattr(mm, 'percolating_x', None) if mm else None),
-                        _yn(getattr(mm, 'percolating_y', None) if mm else None),
-                        _yn(getattr(mm, 'percolating_z', None) if mm else None),
-                        getattr(mm, 'euler_number', None) if mm else None,
-                        _fmt(getattr(mm, 'pore_size_q25_A', None) if mm else None),
-                        _fmt(getattr(mm, 'pore_size_median_A', None) if mm else None,),
-                        _fmt(getattr(mm, 'pore_size_q75_A', None) if mm else None),
-                    ]
-                else:
-                    row += [None] * 19
-
-            rows.append(row)
-
-        # ── Display ───────────────────────────────────────────────────────────
-        default_path = os.path.join(
-            self.current_folder or '',
-            'pyIrena_TableOfResults.csv',
-        )
-
+        default_path = os.path.join(self.current_folder or '', 'pyIrena_TableOfResults.csv')
         if self.tabulate_results_window is None:
             self.tabulate_results_window = TabulateResultsWindow()
-
         self.tabulate_results_window.set_data(headers, rows, default_path)
         self.status_label.setText(
             f"Tabulated {len(rows)} file(s) — use 'Save as CSV' in the results window."
@@ -2043,7 +1585,8 @@ class DataSelectorPanel(QWidget):
             if fp.suffix.lower() in ('.txt', '.dat', '.csv'):
                 try:
                     fp = ensure_nxcansas_sibling(fp, error_fraction=err_frac, q_unit=q_unit,
-                                                 confirm_rebuild=sibling_rebuild_prompt(self))
+                                                 confirm_rebuild=sibling_rebuild_prompt(self),
+                                                 on_correlated_noise=correlated_noise_prompt(self, self.state_manager))
                 except Exception as exc:
                     errors.append((fp.name, f'conversion failed: {exc}'))
                     continue
@@ -2592,10 +2135,12 @@ class DataSelectorPanel(QWidget):
             self.status_label.setText("Import failed.")
             return
 
-        if result is None:
+        if not result.get('success', False):
+            # Batch functions return a failure dict, never None (1.5.0).
             QMessageBox.warning(
-                self, "Import returned no result",
-                f"No data was extracted from {pxp_path.name}.",
+                self, "Import failed",
+                f"No data was extracted from {pxp_path.name}:\n"
+                f"{result.get('message', 'unknown error')}",
             )
             return
 

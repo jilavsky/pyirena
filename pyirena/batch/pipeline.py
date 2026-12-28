@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-from pyirena.batch._common import _load_config
+from pyirena.batch._common import _load_config, batch_failure
 from pyirena.batch.carbon_fit import fit_carbon
 from pyirena.batch.modeling import fit_modeling
 from pyirena.batch.saxs_morph import fit_saxs_morph
@@ -35,7 +35,7 @@ def fit_pyirena(
     with_uncertainty: bool = False,
     n_mc_runs: int = 10,
     tools: Optional[List[str]] = None,
-) -> Optional[Dict]:
+) -> Dict:
     """Run all analysis tools that have a configuration group in the config file.
 
     This is the top-level batch entry point.  It reads the config file, detects
@@ -78,15 +78,17 @@ def fit_pyirena(
 
     Returns
     -------
-    dict or None
+    dict
         On success, a dictionary with:
 
         ``'input_file'``   Path
         ``'config_file'``  Path
         ``'tools_run'``    list of str — tool names that were executed.
-        ``'results'``      dict mapping tool name → result dict (or None on failure).
+        ``'success'``      bool — every tool succeeded.
+        ``'message'``      str — which tools failed, if any.
+        ``'results'``      dict mapping tool name → that tool's result dict.
 
-        Returns None if the config file cannot be loaded or contains no known tools.
+        Never None: a failure that leaves no result (unreadable config or data, an exception) returns ``{'success': False, 'message', 'stage', 'output_file': None}`` (``batch._common.batch_failure``; None before 1.5.0).
 
     Examples
     --------
@@ -137,10 +139,10 @@ def fit_pyirena(
     try:
         config = _load_config(config_file)
         if config is None:
-            return None
-    except Exception:
+            return batch_failure(f"Could not read the config file {config_file!r}.", 'config')
+    except Exception as exc:
         log.error(f"[pyirena.batch] Unexpected error reading config:\n{traceback.format_exc()}")
-        return None
+        return batch_failure(f"Unexpected error reading the config: {exc}", 'config')
 
     tools_to_run = [key for key in _TOOL_REGISTRY if key in config]
     if not tools_to_run:
@@ -157,19 +159,24 @@ def fit_pyirena(
     if not tools_to_run:
         log.info(f"[pyirena.batch] Config file '{config_file}' contains no recognised "
               f"tool sections. Known tools: {list(_TOOL_REGISTRY)}")
-        return None
+        return batch_failure(f"Config file {config_file!r} contains no recognised tool sections; known tools: {list(_TOOL_REGISTRY)}.", 'config')
 
     # --- Run each tool ---
-    all_results: Dict[str, Optional[Dict]] = {}
+    all_results: Dict[str, Dict] = {}
     for tool in tools_to_run:
         log.info(f"[pyirena.batch] Running '{tool}' on '{data_file.name}' ...")
         try:
             all_results[tool] = _TOOL_REGISTRY[tool]()
-        except Exception:
+        except Exception as exc:
             log.error(f"[pyirena.batch] Unhandled error in '{tool}':\n{traceback.format_exc()}")
-            all_results[tool] = None
+            all_results[tool] = batch_failure(f"Unhandled error in '{tool}': {exc}", 'fit')
 
+    failed = [t for t, r in all_results.items() if not (r and r.get('success'))]
     return {
+        # True when every tool in the config succeeded; per-tool details in 'results'.
+        'success': not failed,
+        'message': ("all tools succeeded" if not failed
+                    else f"failed: {', '.join(failed)}"),
         'input_file': data_file,
         'config_file': config_file,
         'tools_run': tools_to_run,

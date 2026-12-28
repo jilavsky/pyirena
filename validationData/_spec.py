@@ -83,7 +83,7 @@ def sizes_sphere_lognormal():
         derived=[
             P("R_mode", mom["mode"], "A", "median*exp(-sigma^2)"),
             P("R_mean_vol", mom["mean_volume_weighted"], "A", "median*exp(sigma^2/2)"),
-            P("R_rms", mom["rms_radius"], "A", "reported by pyIrena as 'Rg'"),
+            P("R_rms", mom["rms_radius"], "A", "Irena's 'Rg'; pyIrena r_rms_volume"),
         ],
     )
     return q, I, meta
@@ -250,6 +250,54 @@ def unified_one_level_slitsmeared():
             P("slit_length_dQl", SL, "1/A", "written as entry/sasdata/dQl in the HDF5"),
         ],
         derived=[],
+        slit_length=SL,
+    )
+    return q, I, meta
+
+
+def unified_slitsmeared_lowq():
+    # Review finding 14: slit smearing with evenly spaced slit points
+    # overestimated a model still steep at Q << SL (below Q ~ SL/130).  This
+    # curve is still Q^-4 at Qmin = 1e-4 = SL/300, where the old pyIrena grid
+    # was +16 % high; fitting it with that grid gives B_2 +27 %, chi^2 2.9.
+    # Level 1 = small particles with a visible Guinier knee; level 2 = a
+    # power law of much larger structure whose Guinier region is below Qmin
+    # (G_2 = 0, Rg_2 = 1e10: power law only), cut off at Rg_1.
+    G1, Rg1, P1 = 50.0, 150.0, 4.00
+    B1 = float(M.unified_B_from_G(G1, Rg1, P1))
+    G2, Rg2, P2, B2 = 0.0, 1.0e10, 4.00, 2.0e-9
+    bg, SL = 0.010, 0.030
+    q = logq(1e-4, 0.30, 400)
+
+    def ideal(qq):
+        return (M.unified_level(qq, G1, Rg1, B1, P1)
+                + M.unified_level(qq, G2, Rg2, B2, P2, RgCO=Rg1) + bg)
+
+    I = M.slit_smear(ideal, q, SL)
+    meta = dict(
+        tool="Unified Fit (slit smearing)",
+        model="Two-level Unified, level 2 a power law still steep at Qmin, "
+              "infinite-slit smeared",
+        equation=("I_smr(Q) = (1/SL) INT_0^SL I_ideal(sqrt(Q^2+l^2)) dl,  I_ideal = "
+                  "SUM_i [G_i exp(-Q^2 Rg_i^2/3) + B_i/Q*_i^P_i exp(-Q^2 RgCO_i^2/3)] + bg"),
+        parameters=[
+            P("G_1", G1, "1/cm"), P("Rg_1", Rg1, "A"),
+            P("P_1", P1, "-"), P("B_1", B1, "cm^-1 A^-P", "smooth join to G_1, Rg_1"),
+            P("RgCO_1", 0.0, "A"),
+            P("G_2", G2, "1/cm", "held: power-law-only level"),
+            P("Rg_2", Rg2, "A", "held: Guinier region far below Qmin"),
+            P("P_2", P2, "-"), P("B_2", B2, "cm^-1 A^-P"),
+            P("RgCO_2", Rg1, "A", "linked to Rg of level 1"),
+            P("background", bg, "1/cm"),
+            P("slit_length_dQl", SL, "1/A", "written as entry/sasdata/dQl in the HDF5"),
+        ],
+        derived=[
+            P("Qmin / SL", 1e-4 / SL, "-",
+              "below ~1/130 the pre-fix evenly spaced slit grid overestimated "
+              "a steep model (review finding 14)"),
+            P("Irena setup", "Unified, 2 levels, slit-smeared data (dQl from the file); "
+              "level 2: G = 0 and Rg = 1e10 held, link RgCO to level 1", "-"),
+        ],
         slit_length=SL,
     )
     return q, I, meta
@@ -424,6 +472,60 @@ def modeling_guinier_porod():
     return q, I, meta
 
 
+def modeling_coreshellshell_number():
+    # Review finding 18: core-shell-shell particles fell through to a sphere of
+    # the core radius, so the particle volume, number density (8x) and the
+    # number-distribution intensity were wrong.  A number distribution of core
+    # radius exercises exactly that volume.  Fitted with a fine radius grid
+    # (1000 bins, neglect tails 1e-4): Igor's default grid (200 / 0.01) is ~10 %
+    # low at low Q for this population (planning/TODO.md, "Modeling radius grid").
+    median, sigma, phi = 60.0, 0.25, 0.010
+    t1, t2 = 15.0, 10.0
+    slds = dict(sld_core=10.0, sld_shell1=4.0, sld_shell2=7.0, sld_solvent=1.0)
+    bg = 0.010
+    q = logq(2e-3, 0.50, 400)
+    r = _fine_r_grid(median, sigma, n=20000, n_sigma=9.0)
+    pN = M.lognormal_pdf(r, median, sigma)
+    pN /= np.trapezoid(pN, r)
+    I = M.core_shell_shell_number_intensity(q, r, pN, phi, t1, t2, **slds) + bg
+
+    v_mean = np.trapezoid(pN * M.sphere_volume(r + t1 + t2), r)          # A^3
+    n_density = phi / (v_mean * 1e-24)                                   # 1/cm^3
+    # Guinier Rg of the model itself: -3 d ln I / d Q^2 at Q -> 0
+    qq = np.array([1e-5, 2e-5])
+    Iq = M.core_shell_shell_number_intensity(qq, r, pN, phi, t1, t2, **slds)
+    rg = float(np.sqrt(-3.0 * np.diff(np.log(Iq))[0] / np.diff(qq ** 2)[0]))
+    meta = dict(
+        tool="Modeling",
+        model="Core-shell-shell spheres, log-normal NUMBER distribution of core radius",
+        equation=("I(Q) = phi INT p_N(r) F(Q,r)^2 dr / INT p_N(r) V_total(r) dr * 1e-4 + bg,"
+                  "  F = SUM_k (rho_k - rho_k+1) V(R_k) 3(sin x - x cos x)/x^3, x = Q R_k"),
+        parameters=[
+            P("pop1_type", "size_dist / lognormal / css_sphere_by_core / number dist.", "-"),
+            P("pop1_min_size", 0.0, "A"),
+            P("pop1_mean_size", median, "A", "log-normal median of the core-radius NUMBER distribution"),
+            P("pop1_sdeviation", sigma, "-"),
+            P("pop1_scale", phi, "-", "volume fraction of whole particles (core + both shells)"),
+            P("t_shell1", t1, "A", "held"), P("t_shell2", t2, "A", "held"),
+            P("sld_core", slds["sld_core"], "1e-6 A^-2", "held"),
+            P("sld_shell1", slds["sld_shell1"], "1e-6 A^-2", "held"),
+            P("sld_shell2", slds["sld_shell2"], "1e-6 A^-2", "held"),
+            P("sld_solvent", slds["sld_solvent"], "1e-6 A^-2", "held"),
+            P("background", bg, "1/cm"),
+        ],
+        derived=[
+            P("number density", n_density, "1/cm^3",
+              "phi / <V_total>_N; 8x too high before finding 18"),
+            P("number-mean core radius", float(np.trapezoid(r * pN, r)), "A",
+              "= median exp(sigma^2/2)"),
+            P("Rg (Guinier)", rg, "A", "-3 dlnI/dQ^2 of this model at Q -> 0"),
+            P("radius grid", "1000 bins, neglect tails 1e-4", "-",
+              "Igor's default 200 / 0.01 is ~10 % low at low Q for this population"),
+        ],
+    )
+    return q, I, meta
+
+
 # ===========================================================================
 # Simple Fits
 # ===========================================================================
@@ -513,6 +615,37 @@ def simple_debye_bueche():
                 derived=[P("I(0)", pref * eta ** 2 * xi ** 3, "1/cm",
                            "only the product Prefactor*Eta^2 is determined by a fit")])
     return q, M.debye_bueche(q, pref, eta, xi), meta
+
+
+def simple_hybrid_hermans():
+    # Hermans part and level 2: the HHF fit of Equistar 1 HDPE, Camara et al.,
+    # Polymer 237 (2021) 124281, Table 2 (B1 is not tabulated there).
+    # Level 3: a mass-fractal meso-structure with a smooth Guinier/power-law join.
+    B1, ta, sa, tL, sL = 1.0e-4, 53.0, 47.0, 142.9, 65.0
+    G2, Rg2 = 20.0, 119.7
+    G3, Rg3, P3 = 1.0e4, 2000.0, 2.5
+    B3 = float(M.unified_B_from_G(G3, Rg3, P3))
+    q = logq(1e-4, 0.300, 350)
+    meta = dict(tool="Simple Fits", model="Hybrid Hermans",
+                equation=("I(Q) = G3 exp(-Q^2 Rg3^2/3) + B3 (Q3*)^-P3 exp(-Q^2 Rg2^2/3)"
+                          " + G2 exp(-Q^2 Rg2^2/3) + I_Hermans(Q2*);"
+                          " Camara et al., Polymer 237 (2021) 124281, eq. (3)"),
+                parameters=[P("B", B1, "cm^-1 A^-4", "Porod prefactor B1 of the Hermans term"),
+                            P("AmorphThick", ta, "A", "t_a"),
+                            P("AmorphSigma", sa, "A", "sigma_a"),
+                            P("LamThick", tL, "A",
+                              "t_L; held at truth in the fit (amorphous and crystalline "
+                              "parameters can be swapped without changing the curve)"),
+                            P("LamSigma", sL, "A", "sigma_L; held at truth, as t_L"),
+                            P("G2", G2, "1/cm"), P("Rg2", Rg2, "A"),
+                            P("G3", G3, "1/cm"), P("Rg3", Rg3, "A"),
+                            P("B3", B3, "cm^-1 A^-P3", "linked to G3, Rg3, P3 (Hammouda)"),
+                            P("P3", P3, "-")],
+                derived=[P("long period t_a + t_L", ta + tL, "A"),
+                         P("Irena setup", "Hybrid Hermans + Unified level 3, "
+                           "'Link RgCO' checked (level 2 cuts off the level-3 power law)",
+                           "-")])
+    return q, M.hybrid_hermans(q, B1, ta, sa, tL, sL, G2, Rg2, G3, Rg3, B3, P3), meta
 
 
 # ===========================================================================

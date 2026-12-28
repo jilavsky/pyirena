@@ -148,7 +148,20 @@ Rebin data onto a new Q grid.
 | **Q min / Q max** | Range for the new grid (auto-filled from data) | from data | |
 | **Load Reference** | Select "From reference file" first, then click to load a data file whose Q values become the new grid | | |
 
-Rebinning uses log-log interpolation with relative-uncertainty propagation.
+**Log-spaced and Linear grids average the data in each bin**, as Igor Irena
+does. Bin edges lie halfway between neighbouring grid points. Each new point
+sits at the mean Q of the data points in its bin, with their mean intensity and
+the uncertainty of that mean, √Σσᵢ²/n. Where Q resolution is present it becomes
+√(mean dQᵢ² + variance of Q in the bin). Bins with no data point are left out,
+so if you ask for more points than the data have in some Q region, you get
+fewer points there. Averaging keeps the area of diffraction peaks narrower
+than a bin. Until 1.5.0 this was log-log interpolation at the grid points,
+which dropped the data in between: peaks of 0.5 % width could vanish, and σ
+stayed at the value of a single point.
+
+**From reference file** still interpolates (log-log, with relative-uncertainty
+propagation): it puts the data on another curve's Q values, for example before
+subtracting or averaging, rather than on a coarser grid.
 
 **Output suffix:** `_rebinned`
 

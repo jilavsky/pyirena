@@ -159,6 +159,7 @@ def load_scattering(
             raise ValueError(f"could not load scattering data from {source.name}")
         metadata = {
             "error_fraction": error_fraction,
+            "uncertainty": result.get("uncertainty"),
             "q_unit_assumed": q_unit,
             "read_only_import": True,
         }

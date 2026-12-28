@@ -715,6 +715,7 @@ def run_waxs_fit(session_id: str, weight_mode: str = "standard",
 
     # Fitted values become the new state (the runner updated the model).
     s.last_fit_result = result
+    s.last_fit_data = run.data
 
     peaks_std = result.get("peaks_std") or []
     return {
@@ -776,10 +777,7 @@ def get_waxs_fit_image(
     if s.last_fit_result is None:
         return no_fit(session_id)
 
-    import matplotlib  # noqa: PLC0415
-    matplotlib.use("Agg", force=True)
-    import matplotlib.pyplot as plt  # noqa: PLC0415
-
+    from pyirena.api.control._images import new_figure  # noqa: PLC0415
     from pyirena.core.waxs_peakfit import eval_peak  # noqa: PLC0415
 
     result = s.last_fit_result
@@ -790,7 +788,7 @@ def get_waxs_fit_image(
     I_bg = np.asarray(result["I_bg"], dtype=float)
     residuals = np.asarray(result.get("residuals"), dtype=float)
 
-    fig, (ax1, ax2) = plt.subplots(
+    fig, (ax1, ax2) = new_figure(
         2, 1, figsize=(width / dpi, height / dpi), sharex=True,
         gridspec_kw={"height_ratios": [3, 1]},
     )
