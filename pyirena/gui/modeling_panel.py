@@ -3292,7 +3292,9 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             s, e = plot_iq_data(self.graph.iq_plot, self._data_q, self._data_I,
                                 self._data_dI, label='Data')
             self.graph._data_items = [s, e]
-            set_robust_y_range(self.graph.iq_plot, self._data_I)
+            # The model is passed for model-data templates (flat I): the axes
+            # then follow the model, not the I = 1 placeholder.
+            set_robust_y_range(self.graph.iq_plot, self._data_I, model=I_total)
 
             # The combined model is always drawn. "Show individual?" overlays
             # the active tab's population curve on top of the combined model.
@@ -3398,7 +3400,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             s, e = plot_iq_data(self.graph.iq_plot, self._data_q, self._data_I,
                                 self._data_dI, label='Data')
             self.graph._data_items = [s, e]
-            set_robust_y_range(self.graph.iq_plot, self._data_I)
+            set_robust_y_range(self.graph.iq_plot, self._data_I, model=result.model_I)
             # Honour "Show individual?" for the fitted result too.
             fit_highlight = None
             if self.show_individual_cb.isChecked():

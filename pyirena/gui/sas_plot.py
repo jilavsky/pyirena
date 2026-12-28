@@ -979,7 +979,82 @@ def plot_iq_data(
     return scatter, error_item
 
 
-def set_robust_y_range(plot: pg.PlotItem, I: np.ndarray) -> None:
+#: Positive intensities that agree to this relative spread are a flat
+#: placeholder (model-data template, I = 1 cm⁻¹ everywhere), not a measurement.
+FLAT_INTENSITY_RTOL = 1e-6
+
+
+def is_flat_intensity(I: np.ndarray) -> bool:
+    """Return True if every finite, positive value of *I* is the same.
+
+    Model-data templates (Irena "model input", :mod:`pyirena.io.model_data`)
+    carry a constant placeholder intensity; a measurement never does.  The
+    Y-range rules below use this to range on the model instead of the data.
+    """
+    I = np.asarray(I, dtype=float)
+    valid = np.isfinite(I) & (I > 0)
+    if np.count_nonzero(valid) < 3:
+        return False
+    v = I[valid]
+    return bool(v.max() <= v.min() * (1.0 + FLAT_INTENSITY_RTOL))
+
+
+def robust_y_bounds(
+    I: np.ndarray,
+    model: np.ndarray | None = None,
+) -> tuple[float, float, float, float] | None:
+    """Return the log10 Y view and hard zoom limits for a log-log I(Q) plot.
+
+    Measured data (the rule every tool has used so far, unchanged): the view
+    runs from the 2nd percentile of log10(I) minus half a decade to the
+    maximum plus 0.2 decade, and the hard zoom limits sit 3 decades beyond
+    that, so a cosmic ray, an uncalibrated detector or a runaway model cannot
+    drag the axes to 1e±300.  *model* is ignored for measured data — a model
+    far off the data stays clipped, which is the point of the guard.
+
+    Flat placeholder data (see :func:`is_flat_intensity`): the data carry no
+    information, so the model decides.  With a model, the view is the same
+    percentile rule applied to the model, and the limits are 3 decades beyond
+    the span of model and placeholder level together.  Without a model yet,
+    the view is ±3 decades around the placeholder level and the limits ±10.
+
+    Args:
+        I: Linear intensity of the data (finite, positive values are used).
+        model: Linear model intensity, used only when *I* is flat.
+
+    Returns:
+        ``(view_lo, view_hi, limit_lo, limit_hi)`` in log10 units (the
+        ViewBox coordinates in pyqtgraph log mode), or ``None`` when *I* has
+        fewer than three usable values.
+    """
+    I = np.asarray(I, dtype=float)
+    valid = np.isfinite(I) & (I > 0)
+    if np.count_nonzero(valid) < 3:
+        return None
+    log_i = np.log10(I[valid])
+
+    if not is_flat_intensity(I):
+        lo = float(np.percentile(log_i, 2)) - 0.5   # 2nd percentile minus half-decade
+        hi = float(np.max(log_i)) + 0.2              # 100th percentile plus 0.2-decade
+        return lo, hi, lo - 3.0, hi + 3.0
+
+    level = float(np.median(log_i))
+    if model is not None:
+        m = np.asarray(model, dtype=float)
+        m = m[np.isfinite(m) & (m > 0)]
+        if m.size >= 3:
+            log_m = np.log10(m)
+            lo = float(np.percentile(log_m, 2)) - 0.5
+            hi = float(np.max(log_m)) + 0.2
+            return lo, hi, min(lo, level) - 3.0, max(hi, level) + 3.0
+    return level - 3.0, level + 3.0, level - 10.0, level + 10.0
+
+
+def set_robust_y_range(
+    plot: pg.PlotItem,
+    I: np.ndarray,
+    model: np.ndarray | None = None,
+) -> None:
     """Set the Y axis range from percentile-based bounds of the actual data.
 
     CRITICAL — call this after adding error bars.  Without it, pyqtgraph's
@@ -987,10 +1062,11 @@ def set_robust_y_range(plot: pg.PlotItem, I: np.ndarray) -> None:
     calculation.  When ``setLogMode(y=True)`` is active this can cause the
     axis to scale to the full double-precision range (~1e-300 … 1e300).
 
-    The fix mirrors ``sizes_panel._set_robust_y_range()``: compute log10
-    percentile bounds from the *intensity* array only, then call
-    ``setYRange(lo, hi, padding=0)``.  In pyqtgraph log mode the ViewBox
-    coordinate system is log10 space, so log10 values are passed directly.
+    The bounds come from :func:`robust_y_bounds`: for measured data the
+    *intensity* array alone decides; for flat model-data templates the
+    *model* curve does, so the model stays in view as parameters change.
+    In pyqtgraph log mode the ViewBox coordinate system is log10 space, so
+    log10 values are passed directly.
 
     Does nothing while the user has a zoomed view (see
     :func:`track_user_view`), so a redraw keeps it.  ``plot_iq_data`` clears
@@ -1003,19 +1079,21 @@ def set_robust_y_range(plot: pg.PlotItem, I: np.ndarray) -> None:
         Target plot with ``setLogMode(y=True)`` active.
     I : array
         Linear intensity values (only finite, positive values are used).
+    model : array, optional
+        Linear model intensity drawn on the plot.  Used only when *I* is a
+        flat placeholder; pass it from every model-redraw path.
     """
-    valid = (np.asarray(I) > 0) & np.isfinite(I)
-    if np.sum(valid) < 3:
-        return
     if user_view_active(plot):
         return
-    log_i = np.log10(np.asarray(I)[valid])
-    lo = np.percentile(log_i, 2) - 0.5    # 2nd percentile minus half-decade
-    hi = np.max(log_i) + 0.2   # 100th percentile plus 0.2-decade
-    plot.setYRange(lo, hi, padding=0)
+    bounds = robust_y_bounds(I, model)
+    if bounds is None:
+        return
+    lo, hi, y_min, y_max = bounds
     # Prevent zooming to extreme y values (e.g. from cosmic rays or uncalibrated data).
-    # Allow 3 extra decades of zoom room beyond the data range before hitting a hard limit.
-    plot.getViewBox().setLimits(yMin=lo - 3, yMax=hi + 3)
+    # Limits first: the previous ones would clamp a view that moved (new data,
+    # or a model on a model-data template).
+    plot.getViewBox().setLimits(yMin=y_min, yMax=y_max)
+    plot.setYRange(lo, hi, padding=0)
 
 
 def _draw_error_bars(

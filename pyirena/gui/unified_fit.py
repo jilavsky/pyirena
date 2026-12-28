@@ -76,6 +76,8 @@ from pyirena.gui.sas_plot import (
     RadiusAxisItem,
     _LimitedAxisItem,
     add_slope_line_menu,
+    is_flat_intensity,
+    robust_y_bounds,
 )
 from pyirena.gui.series import SeriesHostMixin, attach_series_drawer
 from pyirena.gui.shortcuts import install_standard_shortcuts
@@ -448,6 +450,10 @@ class UnifiedFitGraphWindow(QWidget):
         self.cursor_right_line = None  # pg.InfiniteLine object
         self._cursor_updating = False  # re-entrancy guard for cursor callbacks
         self.q_data = None
+        # Intensity the main-plot Y range is computed from, and the last Y
+        # range (log10) this window set itself — see is_own_y_range().
+        self._range_I = None
+        self._own_main_y = None
 
         # Result text annotations
         self.result_text_items = []  # Store text items for later removal
@@ -860,15 +866,15 @@ class UnifiedFitGraphWindow(QWidget):
 
         # Set robust y range based on data percentiles (replaces enableAutoRange which
         # would include extreme error bar values in the range computation).
+        # The rule is shared with the other tools (sas_plot.robust_y_bounds).
         self.main_plot.setMouseEnabled(x=True, y=True)
-        valid_I = intensity[(intensity > 0) & np.isfinite(intensity)]
-        if len(valid_I) >= 3:
-            log_i = np.log10(valid_I)
-            lo = float(np.percentile(log_i, 2)) - 0.5
-            hi = float(np.max(log_i)) + 0.2
-            self.main_plot.setYRange(lo, hi, padding=0)
-            # Hard limits: 3 extra decades y zoom room + nearest-decade x bounds.
-            limits = dict(yMin=lo - 3, yMax=hi + 3)
+        self._range_I = np.asarray(intensity, dtype=float)
+        bounds = robust_y_bounds(self._range_I)
+        if bounds is not None:
+            lo, hi, y_min, y_max = bounds
+            # Hard limits (set before the view, so old ones cannot clamp it):
+            # y zoom room from the shared rule + nearest-decade x bounds.
+            limits = dict(yMin=y_min, yMax=y_max)
             valid_q = q[(q > 0) & np.isfinite(q)]
             x_lo = x_hi = None
             if len(valid_q) >= 2:
@@ -877,19 +883,45 @@ class UnifiedFitGraphWindow(QWidget):
                 limits['xMin'] = int(np.floor(x_lo)) - 1
                 limits['xMax'] = int(np.ceil(x_hi)) + 1
             self.main_plot.getViewBox().setLimits(**limits)
+            self.main_plot.setYRange(lo, hi, padding=0)
+            self._own_main_y = (lo, hi)
             if x_lo is not None:
                 self.main_plot.setXRange(x_lo, x_hi, padding=0.05)
         else:
             self.main_plot.enableAutoRange()
 
     def plot_fit(self, q, fit, label='Unified Fit'):
-        """Plot fit curve on the main plot and the Porod tab."""
+        """Plot fit curve on the main plot and the Porod tab.
+
+        On model data (a flat placeholder intensity, see
+        :func:`~pyirena.gui.sas_plot.is_flat_intensity`) the Y range and zoom
+        limits are recomputed from the model, so the model stays in view;
+        measured data keep the range :meth:`plot_data` set from the data.
+        """
         self.main_plot.plot(
             q, fit,
             pen=pg.mkPen('r', width=2),
             name=label
         )
+        if self._range_I is not None and is_flat_intensity(self._range_I):
+            bounds = robust_y_bounds(self._range_I, model=fit)
+            if bounds is not None:
+                lo, hi, y_min, y_max = bounds
+                self.main_plot.getViewBox().setLimits(yMin=y_min, yMax=y_max)
+                self.main_plot.setYRange(lo, hi, padding=0)
+                self._own_main_y = (lo, hi)
         self.plot_fit_porod(q, fit, label)
+
+    def is_own_y_range(self, y_range) -> bool:
+        """True if *y_range* (log10) is the main-plot Y range this window set.
+
+        A redraw restores the user's zoom; a range the window set itself is
+        recomputed instead, so a model on model data stays in view.  For
+        measured data the recomputed range is the same one, so nothing changes.
+        """
+        if self._own_main_y is None or y_range is None:
+            return False
+        return bool(np.allclose(y_range, self._own_main_y, rtol=0.0, atol=1e-6))
 
     def plot_data_porod(self, q, intensity, error=None, label='Data'):
         """Plot experimental data on the Porod tab as I·Q⁴ vs Q (log-log).
@@ -2807,8 +2839,12 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
                 if getattr(self.graph_window, 'porod_plot', None) is not None
                 else None
             )
+            _main_y_is_own = False
             if not all(main_vb.autoRangeEnabled()):
                 _main_range = main_vb.viewRange()
+                # Not zoomed by the user in Y: let the redraw recompute it
+                # (on model data it follows the model).
+                _main_y_is_own = self.graph_window.is_own_y_range(_main_range[1])
             if not all(resid_vb.autoRangeEnabled()):
                 _resid_range = resid_vb.viewRange()
             if porod_vb is not None and not all(porod_vb.autoRangeEnabled()):
@@ -2855,7 +2891,8 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
             # Restore zoom after replot if user had manually zoomed
             if _main_range is not None:
                 self.graph_window.main_plot.setXRange(_main_range[0][0], _main_range[0][1], padding=0)
-                self.graph_window.main_plot.setYRange(_main_range[1][0], _main_range[1][1], padding=0)
+                if not _main_y_is_own:
+                    self.graph_window.main_plot.setYRange(_main_range[1][0], _main_range[1][1], padding=0)
             if _resid_range is not None:
                 self.graph_window.residual_plot.setXRange(_resid_range[0][0], _resid_range[0][1], padding=0)
                 self.graph_window.residual_plot.setYRange(_resid_range[1][0], _resid_range[1][1], padding=0)
