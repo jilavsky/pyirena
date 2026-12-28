@@ -233,13 +233,11 @@ def test_api_create_model_data(tmp_path):
 def test_default_slit_length_is_the_usaxs_value(tmp_path):
     from pyirena.api import create_model_data
     from pyirena.core.model_data import DEFAULT_SLIT_LENGTH
-    from pyirena.gui.data_selector.model_data_dialog import DEFAULT_MODEL_DATA_STATE
     from pyirena.state.state_manager import StateManager
 
     assert DEFAULT_SLIT_LENGTH == 0.03
-    assert DEFAULT_MODEL_DATA_STATE["slit_length"] == DEFAULT_SLIT_LENGTH
-    assert (StateManager.DEFAULT_STATE["data_selector"]["model_data"]
-            == DEFAULT_MODEL_DATA_STATE)
+    assert (StateManager.DEFAULT_STATE["data_selector"]["model_data"]["slit_length"]
+            == DEFAULT_SLIT_LENGTH)
     r = create_model_data(str(tmp_path), geometry="slit")
     assert r["files"][0]["slit_length"] == pytest.approx(DEFAULT_SLIT_LENGTH)
     pin = create_model_data(str(tmp_path), name="p")      # pinhole ignores it
@@ -282,9 +280,23 @@ def test_api_is_dispatched_as_a_file_tool():
 
 @pytest.fixture(scope="module")
 def app():
-    qt = pytest.importorskip("pyirena.gui._qt")
+    # Probe PySide6 itself, not the shim: the shim re-raises a plain
+    # ImportError, and since pytest 9.1 importorskip only skips on
+    # ModuleNotFoundError.
+    pytest.importorskip("PySide6")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    return qt.QApplication.instance() or qt.QApplication([])
+    from pyirena.gui._qt import QApplication
+    return QApplication.instance() or QApplication([])
+
+
+def test_dialog_defaults_match_the_state_file_defaults(app):
+    from pyirena.core.model_data import DEFAULT_SLIT_LENGTH
+    from pyirena.gui.data_selector.model_data_dialog import DEFAULT_MODEL_DATA_STATE
+    from pyirena.state.state_manager import StateManager
+
+    assert DEFAULT_MODEL_DATA_STATE["slit_length"] == DEFAULT_SLIT_LENGTH
+    assert (StateManager.DEFAULT_STATE["data_selector"]["model_data"]
+            == DEFAULT_MODEL_DATA_STATE)
 
 
 def test_dialog_state_round_trip_and_preview(app, tmp_path):
