@@ -60,6 +60,7 @@ from pyirena.gui.data_loading import (
 )
 from pyirena.gui.data_selector.config_dialogs import ConfigManagerDialog, DataSelectorConfigDialog
 from pyirena.gui.data_selector.igor_import import _IgorImportDialog
+from pyirena.gui.data_selector.model_data_dialog import ModelDataDialog
 from pyirena.gui.data_selector.plot_utils import _gen_colors, _legend_indices
 from pyirena.gui.data_selector.report import _build_report
 from pyirena.gui.data_selector.results_windows import (
@@ -787,11 +788,23 @@ class DataSelectorPanel(QWidget):
         )
         self.igor_import_button.clicked.connect(self.launch_igor_import)
 
+        self.model_data_button = QPushButton("Create Model Data…")
+        self.model_data_button.setMinimumHeight(23)
+        set_button_role(self.model_data_button, 'tool')
+        self.model_data_button.setToolTip(
+            "Create NXcanSAS files with a Q grid and intensity = 1 cm⁻¹ (no\n"
+            "measurement), pinhole or slit smeared. Open them in any tool and\n"
+            "calculate a model on absolute scale — e.g. to see how a system\n"
+            "will scatter when planning an experiment (Irena 'model input')."
+        )
+        self.model_data_button.clicked.connect(self.launch_model_data)
+
         proc_grid.addWidget(self.data_merge_button, 0, 0)
         proc_grid.addWidget(self.data_manip_button, 0, 1)
         proc_grid.addWidget(self.contrast_button,   1, 0)
         proc_grid.addWidget(self.fractals_button,   1, 1)
-        proc_grid.addWidget(self.igor_import_button, 2, 0, 1, 2)  # span both cols
+        proc_grid.addWidget(self.igor_import_button, 2, 0)
+        proc_grid.addWidget(self.model_data_button,  2, 1)
         right_layout.addWidget(grp_proc)
 
         right_layout.addStretch()
@@ -2080,6 +2093,47 @@ class DataSelectorPanel(QWidget):
         the underlying widget (triggered by WA_DeleteOnClose).
         """
         self.fractals_window = None
+
+    # ── Model-data templates (Irena "model input") ─────────────────────────
+    def launch_model_data(self):
+        """Create model-data templates (Irena "model input") and select them.
+
+        The dialog collects the Q grid, geometry and names;
+        :func:`pyirena.io.model_data.create_model_data_files` writes the
+        files; the new files' folder becomes the current folder with the
+        files selected, ready for any tool.
+        """
+        from pyirena.io.model_data import create_model_data_files
+
+        saved = self.state_manager.get('data_selector', 'model_data') or {}
+        dlg = ModelDataDialog(self.current_folder or self.last_folder,
+                              state=saved if isinstance(saved, dict) else {},
+                              parent=self)
+        accepted = dlg.exec() == QDialog.DialogCode.Accepted
+        self.state_manager.set('data_selector', 'model_data', dlg.state())
+        self.state_manager.save()
+        if not accepted:
+            return
+        try:
+            paths = create_model_data_files(**dlg.request(), overwrite=dlg.overwrite)
+        except (ValueError, OSError) as exc:
+            QMessageBox.critical(self, "Create Model Data",
+                                 f"No model data were written:\n\n{exc}")
+            return
+        # open_dropped_files re-lists only when the folder changes; new files in
+        # the folder already shown need a refresh to appear at all.
+        if self.current_folder and os.path.normcase(os.path.normpath(
+                self.current_folder)) == os.path.normcase(str(paths[0].parent)):
+            self.refresh_file_list()
+        self.open_dropped_files([str(p) for p in paths])
+        if self.visible_selection():
+            self.status_label.setText(
+                f"Created {len(paths)} model-data file(s) — open them in a tool and "
+                "calculate the model.")
+        else:
+            self.status_label.setText(
+                f"Created {len(paths)} model-data file(s) in {paths[0].parent.name}; "
+                "the current Type/Filter settings hide them.")
 
     # ── Igor packed experiment import ──────────────────────────────────────
     def launch_igor_import(self):

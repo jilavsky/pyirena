@@ -3,7 +3,8 @@
 This is the **only** api group that creates data files. Everything else in
 ``pyirena.api`` reads; these functions average, subtract, divide, scale,
 trim, rebin and merge SAS datasets, and write the result as a new
-NXcanSAS HDF5 file.
+NXcanSAS HDF5 file. ``create_model_data`` writes model-data templates (a Q
+grid with a placeholder intensity, no input file) in a folder you name.
 
 Output location follows the convention the GUI and the batch layer already
 use, so an agent's output lands where a user's own scripting would put it:
@@ -54,6 +55,7 @@ __all__ = [
     "rebin_data",
     "merge_datasets",
     "match_merge_files",
+    "create_model_data",
 ]
 
 REBIN_MODES: tuple[str, ...] = ("log", "linear", "reference")
@@ -1357,4 +1359,122 @@ def match_merge_files(
         "n_pairs": len(pairs),
         "unmatched_1": [n for n in names1 if n not in matched1],
         "unmatched_2": [n for n in names2 if n not in matched2],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Model-data templates (Irena "model input")
+# ---------------------------------------------------------------------------
+
+def create_model_data(
+    output_folder: str,
+    name: str = "model_data",
+    q_min: float = 1e-4,
+    q_max: float = 1.0,
+    n_points: int = 300,
+    spacing: str = "log",
+    geometry: str = "pinhole",
+    slit_length: float = 0.03,
+    n_files: int = 1,
+    overwrite: bool = False,
+) -> dict:
+    """Create NXcanSAS model-data templates to calculate models on.
+
+    A template has a Q grid and a placeholder intensity of 1 cm⁻¹ — no
+    measurement. Open it with any tool (``open_dataset``), set the model
+    parameters, and the model is calculated on absolute scale on that Q grid;
+    useful for planning an experiment ("how does 3 vol% of 50 nm Au in water
+    scatter?"). A slit-smeared template carries the slit length as ``dQl``,
+    so the tools smear their models as for measured USAXS data. Pyirena's
+    version of the Irena "model input" option.
+
+    Parameters
+    ----------
+    output_folder : str
+        Folder for the new files; created if missing.
+    name : str
+        File-name stem. One file: ``<name>.h5``; several: ``<name>_01.h5`` …
+    q_min, q_max : float
+        Q range in 1/Å (q_min > 0).
+    n_points : int
+        Number of Q points.
+    spacing : str
+        ``"log"`` or ``"linear"``.
+    geometry : str
+        ``"pinhole"``, ``"slit"`` or ``"both"`` (a ``_pinhole`` and a
+        ``_slit`` file for each name).
+    slit_length : float
+        Slit (half-)length in 1/Å for ``"slit"``/``"both"`` (ignored for
+        pinhole). Default 0.03, a common APS USAXS value; use the ``dQl`` of a
+        measured file of the same setup when there is one.
+    n_files : int
+        How many templates (one per system to model).
+    overwrite : bool
+        Replace existing files of the same name — only ever files that are
+        themselves pyIrena model-data templates.
+
+    Returns
+    -------
+    dict
+        ``success``, ``operation``, ``output_folder``, ``files`` (one entry
+        per file: path, name, slit_length, is_slit_smeared), ``q_min``,
+        ``q_max``, ``n_points``, ``spacing``, ``note``; or an error dict.
+    """
+    from pyirena.core.model_data import ModelDataSpec
+    from pyirena.io.model_data import create_model_data_files
+
+    try:
+        folder = resolve_safe(output_folder, must_exist=False)
+    except PathSecurityError as exc:
+        return _path_error(exc)
+    except (TypeError, ValueError) as exc:
+        return _error(f"Bad output_folder: {exc}", code="INVALID_ARGUMENT")
+    if folder.exists() and not folder.is_dir():
+        return _error(
+            f"'{folder}' exists and is not a folder.",
+            suggestion="Pass a folder path for output_folder.",
+            code="INVALID_ARGUMENT",
+        )
+
+    try:
+        spec = ModelDataSpec(
+            q_min=float(q_min), q_max=float(q_max), n_points=int(n_points),
+            spacing=str(spacing), slit_length=float(slit_length or 0.0),
+        )
+        paths = create_model_data_files(
+            folder, name, spec, geometry=str(geometry), n_files=int(n_files),
+            overwrite=bool(overwrite),
+        )
+    except FileExistsError as exc:
+        return _error(
+            str(exc),
+            suggestion="Use another name, or overwrite=true to replace earlier templates.",
+            code="OUTPUT_EXISTS",
+        )
+    except (TypeError, ValueError) as exc:
+        return _error(str(exc), code="INVALID_ARGUMENT")
+    except OSError as exc:
+        return _error(f"Could not write the model data: {exc}", code="WRITE_FAILED")
+
+    from pyirena.io.model_data import read_model_data_spec
+
+    files = []
+    for p in paths:
+        s = read_model_data_spec(p)
+        sl = float(s.slit_length) if s is not None else 0.0
+        files.append({"path": str(p), "name": p.name,
+                      "slit_length": sl, "is_slit_smeared": sl > 0})
+    return {
+        "success": True,
+        "operation": "create_model_data",
+        "output_folder": str(folder),
+        "files": files,
+        "q_min": spec.q_min,
+        "q_max": spec.q_max,
+        "n_points": spec.n_points,
+        "spacing": spec.spacing,
+        "note": (
+            "Intensity is a 1 1/cm placeholder, not data: calculate the model "
+            "with your parameters; do not fit it."
+        ),
     }

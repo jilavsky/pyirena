@@ -57,6 +57,7 @@ shared ones** — those are what gets reimplemented by accident.
 | `backgrounds.py` | 140 | Power-law and flat background estimates from a Q window (SAXS Morph, Simple Fits) |
 | `sizes.py` | 1824 | Particle size-distribution fitting (MaxEnt, Reg, TNNLS, MCSaS) |
 | `modeling.py` | 2698 | Modeling tool engine — multi-population forward model |
+| `model_data.py` | 175 | `ModelDataSpec`: Q grid for model-data templates (Irena "model input") |
 | `simple_fits.py` | 1706 | Simple Fits model library (`MODEL_REGISTRY`) |
 | `waxs_peakfit.py` | 1418 | WAXS profiles, backgrounds, peak finder, fit engine |
 | `carbon_fit.py` | 1391 | Carbon model — full-range SAXS+WAXS of disordered carbons |
@@ -94,6 +95,7 @@ shared ones** — those are what gets reimplemented by accident.
 |---|---:|---|
 | `nxcansas_unified.py` | 573 | Unified Fit results ↔ `entry/unified_fit_results` |
 | `unified_text_export.py` | 80 | Plain-text table of a Unified model and its data |
+| `model_data.py` | 248 | Writes model-data templates (I = 1, optional `dQl`); never overwrites a measurement |
 | `nxcansas_sizes.py` | 373 | Size-distribution results |
 | `nxcansas_modeling.py` | 404 | Modeling results |
 | `nxcansas_simple_fits.py` | 361 | Simple Fits results (group is `entry/simple_fit_results`) |
@@ -255,6 +257,7 @@ Nothing here imports `zmq` at module level. See `docs/reference/zmq-service.md`.
 | `config_dialogs.py` | 472 | Configure… / Manage Config… dialogs |
 | `plot_utils.py` | 141 | Shared pyqtgraph palette and styling |
 | `igor_import.py` | 119 | Igor import dialog |
+| `model_data_dialog.py` | 350 | "Create Model Data…" dialog (Q grid, pinhole/slit, names) |
 | `workers.py` | 89 | Background batch-fitting threads |
 | `report.py` | 14 | Thin shim onto `core/reporting.py` |
 | `sorting.py` | 36 | Thin shim onto `core/file_sorting.py` |

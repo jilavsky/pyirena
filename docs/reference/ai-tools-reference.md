@@ -557,6 +557,22 @@ two datasets glue an instrument code onto the sample name
 `strip2="^W"`; each is removed once from the start of the filename stem
 before matching.
 
+#### `create_model_data(output_folder, name="model_data", q_min=1e-4, q_max=1.0, n_points=300, spacing="log", geometry="pinhole", slit_length=0.03, n_files=1, overwrite=False)`
+
+Writes model-data templates: NXcanSAS files with a Q grid (1/Å, `"log"` or
+`"linear"` spacing) and a placeholder intensity of 1 cm⁻¹, with no
+measurement. Use it when a user asks how a system *would* scatter ("3 vol%
+of 50 nm Au in water"): create a template, `open_dataset` it, set the model
+(Modeling takes volume fraction and contrast; get the contrast from
+`calc_contrast`) and read the calculated curve. **Never fit a template.**
+`geometry="slit"` writes `slit_length` (default 0.03 1/Å, a common APS USAXS
+value) as `dQl`, so every tool slit-smears its model (USAXS); `"both"` writes `<name>_pinhole.h5` and `<name>_slit.h5`.
+Names: `<name>.h5`, or `<name>_01.h5` … for `n_files > 1`. Returns `files`
+(path, name, slit_length, is_slit_smeared per file). An existing file is
+replaced only with `overwrite=true` and only if it is itself a template;
+otherwise the error code is `OUTPUT_EXISTS`. Bad Q range, spacing, geometry
+or a slit length ≤ 0 for a slit geometry give `INVALID_ARGUMENT`; nothing is written.
+
 ---
 
 ## Calculators reference — support calculations (dispatcher category `"calculators"`)
