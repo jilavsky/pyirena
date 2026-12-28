@@ -55,7 +55,7 @@ The Data Selector on a folder of three stored Unified Fits.
 9. **Data Explorer**.
 10. **Analysis Tools**: each tool's window (GUI) or a batch fit of all selected files (script).
 11. **Data Processing & Reference**: Data Merge, Data Manipulation, Scattering Contrast
-    Calculator, Fractals, Import Igor Experiment….
+    Calculator, Fractals, Import Igor Experiment…, Create Model Data….
 12. **Status line**.
 
 (data-selector-workflow)=
@@ -151,6 +151,7 @@ The steps use a folder named `unified` holding copies of the three files in
 | ***Tool* (script)** | Batch-fit all selected files with the tool using `pyirena_config.json`; results are saved into each file's NXcanSAS record | | See [Batch API](../guides/batch-api.md) for the config file |
 | **Data Merge**, **Data Manipulation**, **Scattering Contrast Calculator**, **Fractals** | Open that tool | | |
 | **Import Igor Experiment…** | Open an Igor Pro packed experiment (.pxp or .h5xp) and export each reduced USAXS/SAXS/WAXS sample into a NeXus (.h5) file | | See [Igor experiment import](../guides/igor-pxp-import.md) |
+| **Create Model Data…** | Write NXcanSAS files with a Q grid you choose and intensity = 1 cm⁻¹ (pinhole or slit smeared, no measurement), then select them. Open them in any tool and calculate a model on absolute scale, e.g. to plan an experiment (Irena "model input") | | See [Model data](../guides/model-data.md) |
 
 The same tools are in the **Models** and **Tools** menus.
 

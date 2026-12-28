@@ -51,6 +51,8 @@ api.trim_data("s1.h5", q_min=0.01, q_max=0.3)
 api.rebin_data("s1.h5", n_points=200)
 api.divide_data("s1.h5", "reference.h5")
 api.match_merge_files("usaxs/", "saxs/")           # read-only pairing helper
+api.create_model_data("planning/", name="Au50nm", geometry="both",
+                      slit_length=0.025)            # Q-grid templates to model on
 ```
 
 The fitting control surface lives in `pyirena.api.control` (one module per

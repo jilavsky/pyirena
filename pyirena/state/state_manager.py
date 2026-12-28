@@ -114,6 +114,13 @@ class StateManager:
             "check_for_updates": True,   # weekly GitHub release check, see pyirena.version_check
             "last_update_check": "",     # ISO timestamp of last check attempt (success or failure)
             "latest_known_version": "",  # last version tag GitHub reported as latest stable
+            # "Create Model Data…" dialog (pyirena.gui.data_selector.model_data_dialog):
+            # Q grid in 1/Å, geometry pinhole|slit|both, slit length (dQl) in 1/Å.
+            "model_data": {
+                "q_min": 1e-4, "q_max": 1.0, "n_points": 300, "spacing": "log",
+                "slit_length": 0.03, "geometry": "pinhole",   # 0.03: common USAXS
+                "name": "model_data", "n_files": 1,
+            },
         },
         "hdf5_viewer": {
             "last_folder": "",

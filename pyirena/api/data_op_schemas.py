@@ -15,6 +15,7 @@ from pyirena.api.data_op_schemas import DATA_OP_TOOL_SCHEMAS
 from __future__ import annotations
 
 from pyirena.api.data_ops import REBIN_MODES, SIMILARITY_REFERENCES
+from pyirena.core.model_data import GEOMETRIES, SPACINGS
 
 _OUTPUT_FOLDER_PROPERTY = {
     "type": ["string", "null"],
@@ -492,6 +493,90 @@ DATA_OP_TOOL_SCHEMAS: list[dict] = [
                 },
             },
             "required": ["folder1", "folder2"],
+        },
+    },
+
+    # -----------------------------------------------------------------------
+    # Model-data templates
+    # -----------------------------------------------------------------------
+    {
+        "name": "create_model_data",
+        "description": (
+            "Create NXcanSAS model-data templates: a Q grid with a placeholder "
+            "intensity of 1 1/cm and no measurement. Use it to predict how a "
+            "system scatters before an experiment (e.g. '3 vol% of 50 nm Au "
+            "in water'): create a template, open_dataset on it, set the "
+            "model parameters (Modeling takes volume fraction and contrast) "
+            "and read the calculated model — on absolute scale. Do NOT fit a "
+            "template; its intensity is not data. geometry='slit' writes the "
+            "slit length as dQl so every tool slit-smears the model (USAXS); "
+            "'both' writes a <name>_pinhole.h5 and a <name>_slit.h5. Writes "
+            "<name>.h5 (or <name>_01.h5 … for n_files > 1) into output_folder. "
+            "Refuses to replace an existing file unless overwrite=true, and "
+            "never replaces a file that is not itself a model-data template."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "output_folder": {
+                    "type": "string",
+                    "description": "Folder for the new files; created if missing.",
+                },
+                "name": {
+                    "type": "string",
+                    "description": "File-name stem, e.g. 'model_Au50nm'.",
+                    "default": "model_data",
+                },
+                "q_min": {
+                    "type": "number",
+                    "description": "Lowest Q in 1/Å (> 0).",
+                    "default": 1e-4,
+                },
+                "q_max": {
+                    "type": "number",
+                    "description": "Highest Q in 1/Å.",
+                    "default": 1.0,
+                },
+                "n_points": {
+                    "type": "integer",
+                    "description": "Number of Q points.",
+                    "default": 300,
+                },
+                "spacing": {
+                    "type": "string",
+                    "enum": list(SPACINGS),
+                    "description": "Q spacing: 'log' (usual for SAS) or 'linear'.",
+                    "default": "log",
+                },
+                "geometry": {
+                    "type": "string",
+                    "enum": list(GEOMETRIES),
+                    "description": (
+                        "'pinhole', 'slit' (slit smeared) or 'both' (one of each)."
+                    ),
+                    "default": "pinhole",
+                },
+                "slit_length": {
+                    "type": "number",
+                    "description": (
+                        "Slit (half-)length in 1/Å for 'slit' and 'both'; ignored "
+                        "for 'pinhole'. Default 0.03 is a common APS USAXS value; "
+                        "use the dQl of a measured file of the same setup if known."
+                    ),
+                    "default": 0.03,
+                },
+                "n_files": {
+                    "type": "integer",
+                    "description": "How many templates, one per system to model.",
+                    "default": 1,
+                },
+                "overwrite": {
+                    "type": "boolean",
+                    "description": "Replace earlier templates of the same name.",
+                    "default": False,
+                },
+            },
+            "required": ["output_folder"],
         },
     },
 ]

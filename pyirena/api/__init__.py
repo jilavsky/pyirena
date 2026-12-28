@@ -43,7 +43,7 @@ Calculators (stateless; no dataset, no file access)
 
 Data operations (the only group that WRITES data files)
     average_data, subtract_data, divide_data, scale_data, trim_data,
-    rebin_data, merge_datasets, match_merge_files
+    rebin_data, merge_datasets, match_merge_files, create_model_data
 """
 from __future__ import annotations
 
@@ -60,6 +60,7 @@ from pyirena.api.calculators import (
 from pyirena.api.data import read_metadata, read_reduced_data
 from pyirena.api.data_ops import (
     average_data,
+    create_model_data,
     divide_data,
     match_merge_files,
     merge_datasets,
@@ -103,4 +104,5 @@ __all__ = [
     # data operations (write files)
     "average_data", "subtract_data", "divide_data", "scale_data",
     "trim_data", "rebin_data", "merge_datasets", "match_merge_files",
+    "create_model_data",
 ]
