@@ -237,6 +237,7 @@ def test_fractal_monodisperse_cloud_is_unchanged():
 
 def test_single_value_readers_convert_old_sizes_files(tmp_path):
     """HDF5 viewer Collect Values and api.aggregate agree with the loader."""
+    pytest.importorskip("PySide6")      # the HDF5 viewer readers live in pyirena.gui
     from pyirena.api.aggregate import _extract_scalar
     from pyirena.gui.hdf5viewer.pyirena_readers import collect_value
 
