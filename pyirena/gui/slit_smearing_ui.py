@@ -171,11 +171,17 @@ class SlitSmearingMixin:
         Data with slit metadata set the controls. Data without any keep a
         slit setting the user entered (see :meth:`_remember_manual_slit`),
         and the status label says so.
+
+        A model-data template (:mod:`pyirena.io.model_data`) states its
+        geometry: pinhole when it has no ``dQl``, slit smeared with its own
+        slit length when it has one. A typed-in slit length is never applied
+        to it (it stays remembered for the next measured file).
         """
         if not hasattr(self, "slit_row_widget"):
             return
         self._slit_length = float(slit_length or 0.0)
         self._has_smr_sibling = False
+        is_model_data = False
         if filepath:
             try:
                 from pyirena.io.hdf5 import file_has_smr_entry
@@ -183,10 +189,12 @@ class SlitSmearingMixin:
                 self._has_smr_sibling = file_has_smr_entry(str(p.parent), p.name)
             except Exception:
                 self._has_smr_sibling = False
+            from pyirena.io.model_data import is_model_data_file
+            is_model_data = is_model_data_file(filepath)
 
         manual = getattr(self, "_manual_slit", None)
         file_has_slit_info = bool(is_slit_smeared) or self._slit_length > 0 \
-            or self._has_smr_sibling
+            or self._has_smr_sibling or is_model_data
         keep_manual = manual is not None and not file_has_slit_info
 
         self._updating_slit_ui = True
@@ -206,6 +214,12 @@ class SlitSmearingMixin:
                 self.slit_length_edit.setText(f"{self._slit_length:.5g}")
             if keep_manual:
                 pass
+            elif is_model_data:
+                self.slit_status_label.setText(
+                    "model data, slit smeared" if is_slit_smeared else "model data, pinhole")
+                self.slit_status_label.setToolTip(
+                    "Model-data file: its geometry is set when the file is created "
+                    "(Create Model Data…), so a slit length entered earlier is not used.")
             elif self._has_smr_sibling:
                 self.slit_status_label.setText("desmeared + smeared in file")
                 self.slit_status_label.setToolTip(

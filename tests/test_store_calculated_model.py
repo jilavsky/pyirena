@@ -171,9 +171,6 @@ def _modeling_panel(path: Path):
     from pyirena.gui.modeling_panel import ModelingPanel
     d = _read(path)
     panel = ModelingPanel()
-    # A slit length typed in by an earlier test (restored from the shared
-    # session state) would be kept for a file without slit info.
-    panel._manual_slit = None
     panel.set_data(d["Q"], d["Intensity"], d.get("Error"), path.name, filepath=str(path),
                    slit_length=float(d.get("slit_length", 0.0) or 0.0),
                    is_slit_smeared=bool(d.get("is_slit_smeared", False)))
@@ -278,5 +275,30 @@ def test_unified_store_without_a_fit_is_marked_calculated(tmp_path, monkeypatch)
         back = load_unified_fit_results(path)
         assert back["result_kind"] == "calculated"
         assert np.isnan(back["chi_squared"])          # was 0.0 before
+    finally:
+        panel.close()
+
+
+# ── A model-data file sets its own slit geometry ─────────────────────────────
+
+@pytest.mark.parametrize("slit_length", [0.0, 0.03])
+def test_template_geometry_overrides_a_typed_in_slit(tmp_path, slit_length):
+    """A pinhole template is never smeared with a slit length typed in earlier."""
+    _qt_or_skip()
+    from pyirena.gui.modeling_panel import ModelingPanel
+    path = _template(tmp_path, slit_length)
+    d = _read(path)
+    panel = ModelingPanel()
+    try:
+        panel._manual_slit = 0.05            # the user's own slit, from before
+        panel.set_data(d["Q"], d["Intensity"], d.get("Error"), path.name,
+                       filepath=str(path),
+                       slit_length=float(d.get("slit_length", 0.0) or 0.0),
+                       is_slit_smeared=bool(d.get("is_slit_smeared", False)))
+        assert panel.slit_smear_check.isChecked() == (slit_length > 0)
+        if slit_length > 0:
+            assert panel.current_slit_length() == pytest.approx(slit_length)
+        assert "model data" in panel.slit_status_label.text()
+        assert panel._manual_slit == 0.05    # kept for the next measured file
     finally:
         panel.close()
