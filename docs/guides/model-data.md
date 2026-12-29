@@ -51,14 +51,22 @@ Example: 3 vol% of 50 nm Au spheres in water.
    from step 1, and **Volume fraction** 0.03.
 4. Click **Graph Model**. The model curve is the scattering of your sample in
    cm⁻¹. You can ignore the flat line at 1 cm⁻¹; that is the placeholder.
-5. **Store in File** keeps the model with the file, like any other result.
+5. **Store in File** keeps the model with the file. No fit is needed: on a
+   model-data file, Modeling and Unified Fit store the model calculated from
+   the parameters as they are in the panel, without asking. The stored result
+   is marked `result_kind = "calculated"` and its χ² is NaN, since nothing was
+   fitted. Matilda's scattering simulator reads the model from there, to
+   compare your sample's scattering with the instrument background.
 
 Which tools are useful:
 
 - **Modeling**: the natural choice. It takes volume fraction and contrast
   directly.
-- **Unified Fit, Simple Fits, WAXS Peaks, Carbon model**: enter the
-  parameters and graph the model.
+- **Unified Fit**: enter the parameters, graph the model and store it, as in
+  Modeling.
+- **Simple Fits, WAXS Peaks, Carbon model**: enter the parameters and graph
+  the model. These tools store results only after a fit, so the model cannot
+  be stored from a model-data file yet.
 - **Size Distribution** finds a distribution from data. It cannot calculate a
   curve from a distribution you type in, so it has nothing to do with a
   model-data file.

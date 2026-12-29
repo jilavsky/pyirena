@@ -133,3 +133,22 @@ class FitStampMixin:
         if status is not None and hasattr(status, "setText"):
             status.setText("Not stored: settings changed since the fit.")
         return True
+
+    def _ask_store_calculated_model(self) -> bool:
+        """Ask whether to store the model calculated from the current parameters.
+
+        Used by Modeling and Unified Fit when Store is pressed with no fit
+        (on measured data; on a model-data template they store without
+        asking). The stored group is marked ``result_kind = "calculated"``
+        and its χ² is NaN — see :mod:`pyirena.io.result_kind`.
+        """
+        from pyirena.gui._qt import QMessageBox
+        reply = QMessageBox.question(
+            self,
+            "No Fit Results",
+            "No fit has been performed yet. Do you want to calculate the model "
+            "with the current parameters and store it?\n\n"
+            "It is stored as a calculated model (not fitted, χ² undefined).",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        return reply == QMessageBox.StandardButton.Yes

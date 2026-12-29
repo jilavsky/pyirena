@@ -31,6 +31,12 @@ from pyirena.core.modeling import (
 from pyirena.io._group_swap import replacing_group
 from pyirena.io._nxcansas_common import NUMBER_DIST_UNITS, read_number_dist
 from pyirena.io.h5open import open_h5
+from pyirena.io.result_kind import (
+    RESULT_KIND_ATTR,
+    RESULT_KIND_CALCULATED,
+    RESULT_KIND_FITTED,
+    read_result_kind,
+)
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +63,7 @@ def save_modeling_results(
     group_name: str = 'modeling_results',
     setup_state: Optional[dict] = None,
     fit_quality: Optional[dict] = None,
+    result_kind: str = RESULT_KIND_FITTED,
 ) -> None:
     """Save Modeling fit results to an HDF5 file.
 
@@ -71,7 +78,16 @@ def save_modeling_results(
                      from StateManager).  Embedded as the ``_pyirena_config``
                      JSON attribute on the results group so the GUI can
                      restore every population/control after an AI-driven run.
+        fit_quality: Robust fit-quality metrics (written under ``fit_quality/``).
+        result_kind: ``"fitted"`` (default) or ``"calculated"`` — a model
+                     computed from the parameters without a fit (model-data
+                     templates, or Store without fitting).  Stored as the
+                     ``result_kind`` attribute; χ² and reduced χ² are written
+                     as NaN for a calculated model, whatever *result* holds.
     """
+    if result_kind not in (RESULT_KIND_FITTED, RESULT_KIND_CALCULATED):
+        raise ValueError(f"result_kind must be 'fitted' or 'calculated', got {result_kind!r}")
+    calculated = result_kind == RESULT_KIND_CALCULATED
     filepath = Path(filepath)
     timestamp = result.timestamp
 
@@ -100,10 +116,14 @@ def save_modeling_results(
             # Rg is the Guinier radius of gyration and volume_fraction equals
             # the scale. Files without it are converted on load.
             grp.attrs['derived_definition'] = DERIVED_DEFINITION
+            # Fitted, or only calculated from the parameters (no χ² then).
+            grp.attrs[RESULT_KIND_ATTR] = result_kind
 
             # ── Global scalars ────────────────────────────────────────────────
-            grp.create_dataset('chi_squared', data=float(result.chi_squared))
-            grp.create_dataset('reduced_chi_squared', data=float(result.reduced_chi_squared))
+            grp.create_dataset('chi_squared',
+                               data=np.nan if calculated else float(result.chi_squared))
+            grp.create_dataset('reduced_chi_squared',
+                               data=np.nan if calculated else float(result.reduced_chi_squared))
             grp.create_dataset('dof', data=int(result.dof))
             grp.create_dataset('background', data=float(result.config.background))
             grp.create_dataset('q_min', data=float(result.config.q_min))
@@ -362,7 +382,8 @@ def load_modeling_results(
 
     Returned dict keys (partial):
         chi_squared, reduced_chi_squared, dof, background, q_min, q_max,
-        timestamp, model_q, model_I, model_I_ideal, residuals (None in files
+        timestamp, result_kind ('fitted', or 'calculated' for a model stored
+        without a fit — χ² NaN; 'fitted' for older files), model_q, model_I, model_I_ideal, residuals (None in files
         written before residuals were stored),
         populations: list of per-population dicts with sub-keys:
             dist_type, dist_params, form_factor, ff_params, structure_factor,
@@ -399,6 +420,7 @@ def load_modeling_results(
             'q_min':               _scalar('q_min'),
             'q_max':               _scalar('q_max'),
             'timestamp':           grp.attrs.get('timestamp', ''),
+            'result_kind':         read_result_kind(grp.attrs),
             'model_q':             grp['model_q'][()] if 'model_q' in grp else None,
             'model_I':             grp['model_I'][()] if 'model_I' in grp else None,
             'model_I_ideal':       grp['model_I_ideal'][()] if 'model_I_ideal' in grp else None,

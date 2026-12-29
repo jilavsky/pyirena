@@ -84,6 +84,8 @@ from pyirena.gui.shortcuts import install_standard_shortcuts
 from pyirena.gui.slit_smearing_ui import SlitSmearingMixin
 from pyirena.gui.theme import apply_theme, set_button_role
 from pyirena.gui.window_state import install_window_state
+from pyirena.io.model_data import is_model_data_file
+from pyirena.io.result_kind import RESULT_KIND_CALCULATED, RESULT_KIND_FITTED
 from pyirena.state import StateManager
 
 # AI advisor — optional; buttons hidden if anthropic/keyring not installed
@@ -2696,6 +2698,9 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
             'is_nxcansas': is_nxcansas,
             'slit_length': slit_length,
             'is_slit_smeared': is_slit_smeared,
+            # Model-data template (pyirena.io.model_data): Store then saves
+            # the model calculated from the current parameters, no fit needed.
+            'is_model_data': bool(filepath) and is_model_data_file(filepath),
         }
 
         # New data invalidate the previous fit. Without this, Store in File
@@ -4157,23 +4162,22 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
             self.graph_window.show_error_message("No data loaded. Please load data first.")
             return False
 
-        if not hasattr(self, 'fit_result') or self.fit_result is None:
+        # A calculated model (no fit) is stored on a model-data template, or
+        # with no fit after the user agrees: result_kind "calculated", χ² NaN,
+        # no MC uncertainties or fit quality (pyirena.io.result_kind).
+        is_model_data = bool(self.data.get('is_model_data', False))
+        have_fit_result = getattr(self, 'fit_result', None) is not None
+        calculated = is_model_data or not have_fit_result
+        if calculated and not is_model_data:
             if self.series_run_active():
                 # Never ask during a Series run (the walker only stores after a
                 # successful fit, so this is a failure to report, not a choice).
                 self._tell_user("No Fit Results", "No fit result to store.")
                 return False
-            # No fit results yet - ask user if they want to just save current state
-            reply = QMessageBox.question(
-                self,
-                "No Fit Results",
-                "No fit has been performed yet. Do you want to calculate the model with current parameters first?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-            )
-            if reply == QMessageBox.StandardButton.Yes:
-                self.graph_unified()  # Calculate model
-            else:
+            if not self._ask_store_calculated_model():
                 return False
+        if calculated:
+            self.graph_unified()  # model from the fields as typed
         elif self._store_blocked_by_edits():
             return False
 
@@ -4197,17 +4201,18 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
             # Gather parameters
             num_levels = self.num_levels_spin.value()
             levels = self._collect_level_dicts()
+            if calculated:
+                # MC σ of an earlier fit do not belong to a calculated model.
+                levels = [{k: v for k, v in d.items() if not k.endswith('_err')}
+                          for d in levels]
 
             background = float(self.background_value.text() or 0)
-            if self._fit_is_current():
+            if not calculated and self._fit_is_current():
                 # Full precision, not the 3 digits the field shows (#27).
                 background = float(self.model.background)
 
-            # Get chi-squared
-            if hasattr(self, 'fit_result') and self.fit_result:
-                chi_squared = self.fit_result.get('chi_squared', 0.0)
-            else:
-                chi_squared = 0.0
+            chi_squared = (np.nan if calculated
+                           else self.fit_result.get('chi_squared', np.nan))
 
             # Calculate model intensity.  When slit smearing is active the
             # stored intensity_model is the SMEARED curve (matches the data);
@@ -4230,7 +4235,8 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
                 text_import_settings(self.state_manager)["error_fraction"])
             # Fit quality as the fit scored it: fitted points only, the
             # optimiser's parameter count.
-            have_fit = bool(self.fit_result) and self.model.q_data is not None
+            have_fit = (not calculated and bool(self.fit_result)
+                        and self.model.q_data is not None)
             fit_quality = self.model.fit_quality() if have_fit else None
             fit_q_range = ((float(np.min(self.model.q_data)), float(np.max(self.model.q_data)))
                            if have_fit else None)
@@ -4267,16 +4273,19 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
                 chi_squared=chi_squared,
                 num_levels=num_levels,
                 error=self.data.get('Error'),
-                uncertainties=self.fit_uncertainties,
+                uncertainties=None if calculated else self.fit_uncertainties,
                 setup_state=setup_state,
                 slit_length=slit_length,
                 intensity_model_ideal=intensity_model_ideal,
                 fit_quality=fit_quality,
                 fit_q_range=fit_q_range,
+                result_kind=RESULT_KIND_CALCULATED if calculated else RESULT_KIND_FITTED,
             )
 
+            what = ("Calculated Unified model (not fitted)" if calculated
+                    else "Unified Fit results")
             self.status_label.setText(f"Saved results to {output_path.name}")
-            self.graph_window.show_success_message(f"Unified Fit results saved to: {output_path}")
+            self.graph_window.show_success_message(f"{what} saved to: {output_path}")
             return True
 
         except OSError as e:

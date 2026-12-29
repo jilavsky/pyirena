@@ -24,6 +24,7 @@ log = logging.getLogger(__name__)
 import os
 import sys
 from copy import deepcopy
+from dataclasses import replace as dc_replace
 from pathlib import Path
 from typing import Optional
 
@@ -101,7 +102,9 @@ from pyirena.gui.slit_smearing_ui import SlitSmearingMixin
 from pyirena.gui.theme import apply_theme, set_button_role
 from pyirena.gui.unified_fit import ScrubbableLineEdit, _SafeInfiniteLine
 from pyirena.gui.window_state import install_window_state
+from pyirena.io.model_data import is_model_data_file
 from pyirena.io.nxcansas_modeling import save_modeling_results
+from pyirena.io.result_kind import RESULT_KIND_CALCULATED, RESULT_KIND_FITTED
 from pyirena.state import StateManager
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -2269,6 +2272,9 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         self._data_dI: Optional[np.ndarray] = None
         self._file_path: Optional[Path] = None
         self._last_result: Optional[ModelingResult] = None
+        # The loaded file is a model-data template (pyirena.io.model_data):
+        # Store then saves the model calculated from the current parameters.
+        self._is_model_data = False
         # Bumped on every set_data; a fit/MC that finishes under a different
         # generation ran on the previous data and is discarded (review #26).
         self._data_generation = 0
@@ -2613,6 +2619,8 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         out2 = QHBoxLayout()
         self.btn_save = _mkbtn('Store in File', 'settings', self.save_results,
                                'Save fit results to the HDF5 (NXcanSAS) file.\n'
+                               'Without a fit (asks first), or on model data, the model\n'
+                               'calculated from the current parameters is stored instead.\n'
                                'The full GUI setup is embedded so "Load Setup from File…"\n'
                                'can later restore every control.')
         self.btn_save.setEnabled(False)
@@ -3100,7 +3108,9 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         # parameters stay in the tabs: the next fit starts from them.
         self._last_result = None
         self._last_quality_metrics = None
-        self.btn_save.setEnabled(False)
+        self._is_model_data = bool(filepath) and is_model_data_file(filepath)
+        # Store works without a fit too (calculated model), so it follows the data.
+        self.btn_save.setEnabled(not self._jobs.busy)
         if not self._jobs.busy:
             self.btn_mc.setEnabled(False)
 
@@ -3218,11 +3228,16 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
 
     # ── Graph Model ──────────────────────────────────────────────────────────
 
-    def graph_model(self, silent: bool = False):
+    def graph_model(self, silent: bool = False) -> Optional[ModelingResult]:
         """Calculate and display the model without fitting.
 
         When ``silent`` is True (autoupdate path), invalid states return
         quietly instead of raising modal dialogs.
+
+        Returns:
+            The calculated model as a :class:`ModelingResult` (χ² 0, dof 0 —
+            nothing was fitted), or None when nothing could be calculated.
+            :meth:`save_results` stores it for a calculated-model Store.
         """
         if self._data_q is None:
             if not silent:
@@ -3317,10 +3332,12 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
                 self.graph.set_status(not_enabled_msg, 'warning')
             else:
                 self.graph.set_status('Model graphed successfully.', 'success')
+            return mock
 
         except Exception as e:
             self.graph.set_status(f'Error: {e}', 'error')
             log.exception("Error traceback")
+        return None
 
     # ── Fit ──────────────────────────────────────────────────────────────────
 
@@ -3373,7 +3390,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             'The job started on the previous data finished after new data were '
             'loaded; its result was discarded. Fit again.', 'warning')
         self.btn_mc.setEnabled(self._last_result is not None)
-        self.btn_save.setEnabled(self._last_result is not None)
+        self.btn_save.setEnabled(self._data_q is not None)
 
     def _on_fit_done(self, result):
         self._last_result = result
@@ -3463,7 +3480,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         else:
             self.graph.set_status(f'Fit error: {msg}', 'error')
         self.btn_mc.setEnabled(self._last_result is not None)
-        self.btn_save.setEnabled(self._last_result is not None)
+        self.btn_save.setEnabled(self._data_q is not None)
         self.btn_revert.setEnabled(self._pre_fit_state is not None)
 
     def revert_to_pre_fit(self):
@@ -3525,7 +3542,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
 
         cancelled = self._jobs.cancelled
         done, total = getattr(self, '_mc_progress', (0, 0))
-        self.btn_save.setEnabled(self._last_result is not None)
+        self.btn_save.setEnabled(self._data_q is not None)
 
         if stds:
             from pyirena.gui.fmt_utils import eng_fmt
@@ -3550,7 +3567,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
 
     def _on_mc_error(self, msg: str):
         self.graph.set_status(f'MC error: {msg}', 'error')
-        self.btn_save.setEnabled(self._last_result is not None)
+        self.btn_save.setEnabled(self._data_q is not None)
 
     # ── Save / Export ─────────────────────────────────────────────────────────
 
@@ -3592,11 +3609,41 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             return {"q_range": None}
 
     def save_results(self):
-        """Save ModelingResult to the current HDF5 file."""
-        if self._last_result is None:
+        """Save the current result to the HDF5 file.
+
+        Stores the last fit.  On a model-data template
+        (:mod:`pyirena.io.model_data`), or with no fit after the user agrees,
+        it stores the model calculated from the current parameters instead —
+        ``result_kind = "calculated"``, χ² NaN — so a model can be made for
+        Matilda's scattering simulator without a meaningless fit to the
+        I = 1 placeholder.
+        """
+        if self._data_q is None:
             return False
-        if self._store_blocked_by_edits():
-            return False
+        calculated = self._is_model_data or self._last_result is None
+        if calculated and not self._is_model_data:
+            if self.series_run_active():
+                # Never ask during a Series run (the walker stores after a
+                # successful fit, so this is a failure to report).
+                self._tell_user('No fit result', 'No fit result to store.')
+                return False
+            if not self._ask_store_calculated_model():
+                return False
+        if calculated:
+            mock = self.graph_model(silent=self.series_run_active())
+            if mock is None:
+                return False
+            result = dc_replace(
+                mock, model_I_ideal=self._engine.total_intensity_ideal(mock.config,
+                                                                       mock.model_q))
+            fit_quality = None
+            result_kind = RESULT_KIND_CALCULATED
+        else:
+            if self._store_blocked_by_edits():
+                return False
+            result = self._last_result
+            fit_quality = getattr(self, '_last_quality_metrics', None)
+            result_kind = RESULT_KIND_FITTED
         if self._file_path is None:
             self._file_path = Path(QFileDialog.getSaveFileName(
                 self, 'Save HDF5', '', 'HDF5 (*.hdf5 *.h5);;All (*)'
@@ -3612,10 +3659,12 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         except Exception:
             setup_state = None
         try:
-            save_modeling_results(self._file_path, self._last_result,
+            save_modeling_results(self._file_path, result,
                                   setup_state=setup_state,
-                                  fit_quality=getattr(self, '_last_quality_metrics', None))
-            self.graph.set_status(f'Results saved to {self._file_path.name}', 'success')
+                                  fit_quality=fit_quality,
+                                  result_kind=result_kind)
+            what = ('Calculated model (not fitted)' if calculated else 'Results')
+            self.graph.set_status(f'{what} saved to {self._file_path.name}', 'success')
             return True
         except Exception as e:
             self._tell_user('Save error', str(e), 'critical')
