@@ -1067,7 +1067,7 @@ holds another model they return `WRONG_MODEL`, naming that model's own tools
 
 | Tool | Effect |
 |------|--------|
-| `save_fit(session_id, output_path=None)` | write fit to HDF5 (default: overwrites source) |
+| `save_fit(session_id, output_path=None)` | write fit to HDF5 (default: overwrites source); on a model-data file (Modeling, Unified Fit) writes the model calculated from the current parameters, no fit needed (`result_kind: "calculated"`) |
 | `export_fit_report(session_id, format="markdown")` | returns report text |
 
 ---
@@ -1327,7 +1327,7 @@ take over).
 | `run_modeling_fit(session_id, fit_method, no_limits=False, n_mc_runs=0, random_seed=None)` | `"local"` (default) or `"global"`; `no_limits=True` drops the population bounds (unconstrained Nelder-Mead, forces `"local"`); `n_mc_runs > 0` adds Monte-Carlo uncertainties (slow with many populations); `random_seed` seeds the global search and the Monte-Carlo refits |
 | `get_modeling_results(session_id)` | quality + every population, with derived volume fraction, mean radius, Rg, specific surface |
 | `get_modeling_fit_image(session_id)` | data, total model, **and each population** as a dashed curve |
-| `save_modeling_fit(session_id, output_path)` | writes `entry/modeling_results` |
+| `save_modeling_fit(session_id, output_path)` | writes `entry/modeling_results`; on a model-data file the calculated model, no fit needed (`result_kind: "calculated"`) |
 
 ### Working advice
 

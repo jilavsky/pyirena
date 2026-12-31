@@ -1936,7 +1936,10 @@ def result_to_report_dict(model, fit_result=None, *, q=None, intensity=None, err
 
     Args:
         model: The :class:`UnifiedFitModel` the fit belongs to.
-        fit_result: The fit's result dict (for χ²), or None.
+        fit_result: The fit's result dict (for χ²), or None: then the report
+            describes a model calculated from the parameters
+            (``result_kind = "calculated"``, χ² NaN — never 0, which reads
+            as a perfect fit).
         q, intensity, error: Data arrays for the model curve and residuals.
         levels: Per-level dicts; :func:`level_dicts_from_model` when None.
             ``num_levels`` is their count.
@@ -1953,8 +1956,13 @@ def result_to_report_dict(model, fit_result=None, *, q=None, intensity=None, err
             residuals = (intensity - intensity_model) / denom
         except Exception:
             residuals = None
-    chi_squared = (fit_result or {}).get("chi_squared", 0.0) if fit_result else 0.0
+    fitted = bool(fit_result)
+    chi_squared = fit_result.get("chi_squared", np.nan) if fitted else np.nan
     levels = levels if levels is not None else level_dicts_from_model(model)
+    if not fitted:
+        # Monte-Carlo σ belong to a fit, not to a calculated model.
+        levels = [{k: v for k, v in lv.items() if not k.endswith("_err")} for lv in levels]
+        fit_quality = None
     if background is None:
         background = getattr(model, "background", 0.0)
     return {
@@ -1965,7 +1973,8 @@ def result_to_report_dict(model, fit_result=None, *, q=None, intensity=None, err
         "residuals": residuals,
         "num_levels": len(levels),
         "background": float(background or 0.0),
-        "chi_squared": chi_squared if chi_squared is not None else 0.0,
+        "chi_squared": chi_squared if chi_squared is not None else np.nan,
+        "result_kind": "fitted" if fitted else "calculated",
         "levels": levels,
         "slit_length": (float(model.slit_length)
                         if getattr(model, "use_slit_smearing", False) else 0.0),

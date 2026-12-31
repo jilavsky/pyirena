@@ -117,7 +117,8 @@ def test_unified_new_data_drops_previous_fit(qapp, tmp_path, monkeypatch):
 
 @pytest.mark.skipif(not (MODELING_A.is_file() and MODELING_B.is_file()),
                     reason="validationData not present")
-def test_modeling_new_data_drops_previous_result(qapp, tmp_path):
+def test_modeling_new_data_drops_previous_result(qapp, tmp_path, monkeypatch):
+    from pyirena.gui import modeling_panel as mp
     from pyirena.gui.modeling_panel import ModelingPanel
 
     a = Path(shutil.copy(MODELING_A, tmp_path / MODELING_A.name))
@@ -139,12 +140,18 @@ def test_modeling_new_data_drops_previous_result(qapp, tmp_path):
 
         assert panel._last_result is None
         assert panel._last_quality_metrics is None
-        assert not panel.btn_save.isEnabled()
+        # Store stays available: with no fit it offers to store the
+        # calculated model (asks first), never A's result.
+        assert panel.btn_save.isEnabled()
         assert not panel.btn_mc.isEnabled()
         assert panel.bg_edit.text() == bg_before           # parameters kept
         assert np.array_equal(panel._data_q, np.asarray(db["Q"], dtype=float))
 
-        panel.save_results()                                # no result → no-op
+        # Store now asks "no fit yet — calculate the model?". Answer No:
+        # nothing may be written into B.
+        monkeypatch.setattr(mp.QMessageBox, "question",
+                            staticmethod(lambda *a, **k: mp.QMessageBox.StandardButton.No))
+        assert panel.save_results() is False
         assert not _has_group(b, "entry/modeling_results")
     finally:
         panel.close()

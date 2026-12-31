@@ -1197,6 +1197,11 @@ def _fit_quality_for_save(s, result) -> Optional[dict]:
 def save_modeling_fit(session_id: str, output_path: Optional[str] = None) -> dict:
     """Save the Modeling fit to NXcanSAS HDF5 under ``entry/modeling_results``.
 
+    On a model-data file (:mod:`pyirena.io.model_data`, I = 1 placeholder)
+    no fit is needed or used: the model calculated from the session's current
+    parameters is saved with ``result_kind = "calculated"`` and χ² NaN, as
+    the GUI's Store in File does, e.g. for Matilda's scattering simulator.
+
     Parameters
     ----------
     output_path : str, optional
@@ -1206,20 +1211,33 @@ def save_modeling_fit(session_id: str, output_path: Optional[str] = None) -> dic
     s, err = _require_modeling(session_id)
     if err:
         return err
-    if s.last_fit_result is None:
+    calculated = _session_is_model_data(s)
+    if not calculated and s.last_fit_result is None:
         return no_fit(session_id)
 
     from pyirena.io.nxcansas_modeling import save_modeling_results  # noqa: PLC0415
+    from pyirena.io.result_kind import (  # noqa: PLC0415
+        RESULT_KIND_CALCULATED,
+        RESULT_KIND_FITTED,
+    )
 
     target, save_error = resolve_save_target(s, output_path)
     if save_error is not None:
         return save_error
 
-    result = s.last_fit_result
     try:
+        if calculated:
+            from pyirena.core.modeling import ModelingEngine  # noqa: PLC0415
+            result = ModelingEngine().calculate_result(
+                s.model, s.q, s.intensity, s.error, with_ideal=True)
+            fit_quality, result_kind = None, RESULT_KIND_CALCULATED
+        else:
+            result = s.last_fit_result
+            fit_quality, result_kind = _fit_quality_for_save(s, result), RESULT_KIND_FITTED
         save_modeling_results(target, result,
-                              fit_quality=_fit_quality_for_save(s, result),
-                              setup_state=result.config.to_dict())
+                              fit_quality=fit_quality,
+                              setup_state=result.config.to_dict(),
+                              result_kind=result_kind)
     except Exception as exc:
         return make_error(
             f"Could not save results: {exc}",
@@ -1227,4 +1245,13 @@ def save_modeling_fit(session_id: str, output_path: Optional[str] = None) -> dic
             code="SAVE_ERROR",
         )
 
-    return {"ok": True, "saved_to": str(target), "group": "entry/modeling_results"}
+    return {"ok": True, "saved_to": str(target), "group": "entry/modeling_results",
+            "result_kind": result_kind}
+
+
+def _session_is_model_data(s) -> bool:
+    """True when the session's file is a model-data template."""
+    if s.file_path is None:
+        return False
+    from pyirena.io.model_data import is_model_data_file  # noqa: PLC0415
+    return is_model_data_file(s.file_path)

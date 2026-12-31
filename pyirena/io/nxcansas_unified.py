@@ -16,6 +16,12 @@ import numpy as np
 
 from pyirena.io._group_swap import replacing_group
 from pyirena.io.h5open import open_h5
+from pyirena.io.result_kind import (
+    RESULT_KIND_ATTR,
+    RESULT_KIND_CALCULATED,
+    RESULT_KIND_FITTED,
+    read_result_kind,
+)
 
 log = logging.getLogger(__name__)
 
@@ -249,7 +255,8 @@ def save_unified_fit_results(filepath: Path,
                              fit_quality: Optional[Dict] = None,
                              slit_length: float = 0.0,
                              intensity_model_ideal: Optional[np.ndarray] = None,
-                             fit_q_range: Optional[tuple] = None) -> None:
+                             fit_q_range: Optional[tuple] = None,
+                             result_kind: str = RESULT_KIND_FITTED) -> None:
     """
     Save Unified Fit results to NXcanSAS HDF5 file.
 
@@ -295,7 +302,21 @@ def save_unified_fit_results(filepath: Path,
             cover the whole measured range.
         intensity_model_ideal: Pinhole (ideal) model on the same Q grid, written
             as ``intensity_model_ideal`` only when ``slit_length > 0``.
+        result_kind: ``"fitted"`` (default) or ``"calculated"`` — a model
+            computed from the parameters without a fit (model-data templates,
+            or Store without fitting).  Stored as the ``result_kind``
+            attribute.  For a calculated model ``chi_squared`` is written as
+            NaN, and *uncertainties*, *fit_quality*, *fit_q_range* and any
+            ``<param>_err`` keys in *levels* are not written: they belong to
+            a fit, whatever was passed.
     """
+    if result_kind not in (RESULT_KIND_FITTED, RESULT_KIND_CALCULATED):
+        raise ValueError(f"result_kind must be 'fitted' or 'calculated', got {result_kind!r}")
+    if result_kind == RESULT_KIND_CALCULATED:
+        # Fit-only items never go with a calculated model.
+        chi_squared = np.nan
+        uncertainties = fit_quality = fit_q_range = None
+        levels = [{k: v for k, v in d.items() if not k.endswith('_err')} for d in levels]
     timestamp = datetime.now().isoformat()
 
     # Open or create file
@@ -326,6 +347,8 @@ def save_unified_fit_results(filepath: Path,
             unified_group.attrs['program'] = 'pyirena'
             unified_group.attrs['timestamp'] = timestamp
             unified_group.attrs['num_levels'] = np.int32(num_levels)
+            # Fitted, or only calculated from the parameters (no χ² then).
+            unified_group.attrs[RESULT_KIND_ATTR] = result_kind
             # Slit-smearing provenance: when slit_length > 0 the stored
             # intensity_model is the SMEARED curve (it matches the data), and
             # intensity_model_ideal (below) holds the pinhole model.  These attrs
@@ -455,6 +478,8 @@ def load_unified_fit_results(filepath: Path) -> Dict:
               None when no Monte Carlo run was saved
             - levels: List of dictionaries with level parameters
             - timestamp: When fit was saved
+            - result_kind: 'fitted', or 'calculated' for a model stored
+              without a fit (chi_squared NaN); 'fitted' for older files
     """
     results = {}
 
@@ -468,6 +493,8 @@ def load_unified_fit_results(filepath: Path) -> Dict:
         results['num_levels'] = unified.attrs['num_levels']
         results['timestamp'] = unified.attrs['timestamp']
         results['program'] = unified.attrs.get('program', 'unknown')
+        # 'calculated' = model stored without a fit (χ² NaN); older files: 'fitted'.
+        results['result_kind'] = read_result_kind(unified.attrs)
         # background and chi_squared: try dataset (new format) then attr (old format)
         results['background'] = (
             float(unified['background'][()]) if 'background' in unified
@@ -669,6 +696,7 @@ def results_table(results: list) -> tuple:
     n_levels = max([len((r or {}).get('levels', [])) for r in results] + [0])
     headers = ['UF_chi2', 'UF_background', 'UF_background_err', 'UF_num_levels']
     headers += [f'L{lvl}_{p}' for lvl in range(1, n_levels + 1) for p in _TABLE_LEVEL_PARAMS]
+    headers += ['UF_result_kind']      # last, so the other columns keep their place
     rows = []
     for r in results:
         if r is None:
@@ -680,5 +708,6 @@ def results_table(results: list) -> tuple:
         for i in range(n_levels):
             lv = levels[i] if i < len(levels) else {}
             row += [lv.get(p) for p in _TABLE_LEVEL_PARAMS]
+        row.append(r.get('result_kind', 'fitted'))
         rows.append(row)
     return headers, rows

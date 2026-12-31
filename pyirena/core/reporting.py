@@ -30,6 +30,18 @@ from typing import Optional
 
 import numpy as np
 
+#: ``result_kind`` of a fit (pyirena.io.result_kind; repeated here so the core
+#: report does not import the I/O layer). Any other kind — "calculated", or
+#: one a newer pyIrena writes — is reported as not fitted.
+_FITTED = "fitted"
+_NOT_FITTED_LABEL = "Calculated model (not fitted)"
+
+
+def _is_fitted(results: dict) -> bool:
+    """True unless *results* says it holds something other than a fit."""
+    kind = results.get('result_kind')
+    return kind is None or kind == _FITTED
+
 
 def _quality_report_rows(fq: Optional[dict]) -> list:
     """Markdown table rows for robust fit-quality metrics (empty if unavailable).
@@ -157,13 +169,20 @@ def _build_report(file_path: str,
         Q_fit     = fit_results['Q']
         residuals = fit_results['residuals']
         levels    = fit_results.get('levels', [])
+        fitted    = _is_fitted(fit_results)
+        if not fitted:
+            chi2_str = "N/A (not fitted)"
+        elif chi2 is None or not np.isfinite(chi2):
+            chi2_str = "N/A"
+        else:
+            chi2_str = f"{chi2:.4f}"
 
         L += [
-            "## Fit Quality",
+            "## Fit Quality" if fitted else f"## {_NOT_FITTED_LABEL}",
             "",
             "| Parameter | Value |",
             "|-----------|-------|",
-            f"| Chi-squared (χ²) | {chi2:.4f} |",
+            f"| Chi-squared (χ²) | {chi2_str} |",
             f"| Number of levels | {n_levels} |",
             f"| Background | {_ef(bg)} cm⁻¹ |",
             f"| Q range (fit) | {_ef(Q_fit.min())} – {_ef(Q_fit.max())} Å⁻¹ |",
@@ -597,12 +616,18 @@ def _build_report(file_path: str,
 
         pops_all = mr.get('populations', [])
         pops = [p for p in pops_all if p.get('enabled', True)]
+        mr_fitted = _is_fitted(mr)
         L += [
             "## Modeling Results",
             "",
             "| Parameter | Value |",
             "|-----------|-------|",
-            f"| Chi-squared (χ²) | {_mr_fmt(mr.get('chi_squared'))} |",
+        ]
+        if not mr_fitted:
+            L.append(f"| Result | {_NOT_FITTED_LABEL} |")
+        L += [
+            "| Chi-squared (χ²) | "
+            + (_mr_fmt(mr.get('chi_squared')) if mr_fitted else "N/A (not fitted)") + " |",
             f"| Background | {_mr_fmt(mr.get('background'))} |",
             f"| Populations (enabled) | {len(pops)} |",
             f"| Q min | {_mr_fmt(mr.get('q_min'))} Å⁻¹ |",
