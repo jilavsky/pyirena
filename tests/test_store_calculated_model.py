@@ -22,87 +22,11 @@ import h5py
 import numpy as np
 import pytest
 
-from pyirena.core.modeling import ModelingConfig, ModelingEngine, SizeDistPopulation
-from pyirena.io.nxcansas_modeling import load_modeling_results, save_modeling_results
+from pyirena.io.nxcansas_modeling import load_modeling_results
 from pyirena.io.nxcansas_unified import load_unified_fit_results, save_unified_fit_results
-from pyirena.io.result_kind import read_result_kind
 
-# ── I/O: the attribute, χ² and the default for older files ───────────────────
-
-
-def _modeling_result():
-    q = np.geomspace(1e-3, 0.3, 80)
-    pop = SizeDistPopulation()
-    pop.enabled = True
-    cfg = ModelingConfig(populations=[pop], background=0.01)
-    eng = ModelingEngine()
-    I_true, _, _, _ = eng.total_intensity_maybe_smeared(cfg, q, use_cache=True)
-    dI = I_true * 0.02
-    return eng.fit(cfg, q, I_true * 1.01, dI)
-
-
-def test_modeling_writer_marks_a_calculated_model(tmp_path):
-    res = _modeling_result()
-    out = tmp_path / "mod.h5"
-    save_modeling_results(out, res, result_kind="calculated")
-    back = load_modeling_results(out)
-    assert back["result_kind"] == "calculated"
-    assert np.isnan(back["chi_squared"]) and np.isnan(back["reduced_chi_squared"])
-    np.testing.assert_allclose(back["model_I"], res.model_I)
-    assert back["residuals"] is not None     # residuals are kept
-
-
-def test_modeling_writer_defaults_to_fitted(tmp_path):
-    res = _modeling_result()
-    out = tmp_path / "mod.h5"
-    save_modeling_results(out, res)
-    back = load_modeling_results(out)
-    assert back["result_kind"] == "fitted"
-    assert back["chi_squared"] == pytest.approx(res.chi_squared)
-
-
-def _unified_kwargs():
-    q = np.geomspace(1e-3, 0.3, 50)
-    I = 1e2 * np.exp(-(q * 50) ** 2 / 3) + 1e-4 * q**-4
-    return dict(q=q, intensity_data=I, intensity_model=I, residuals=np.zeros_like(q),
-                levels=[{"G": 100.0, "Rg": 50.0, "B": 1e-4, "P": 4.0}],
-                background=0.0, chi_squared=12.5, num_levels=1)
-
-
-def test_unified_writer_marks_a_calculated_model(tmp_path):
-    out = tmp_path / "uf.h5"
-    save_unified_fit_results(filepath=out, result_kind="calculated", **_unified_kwargs())
-    back = load_unified_fit_results(out)
-    assert back["result_kind"] == "calculated"
-    assert np.isnan(back["chi_squared"])          # 12.5 passed, NaN written
-
-
-def test_unified_writer_defaults_to_fitted(tmp_path):
-    out = tmp_path / "uf.h5"
-    save_unified_fit_results(filepath=out, **_unified_kwargs())
-    back = load_unified_fit_results(out)
-    assert back["result_kind"] == "fitted"
-    assert back["chi_squared"] == pytest.approx(12.5)
-
-
-def test_files_without_the_attribute_are_fits(tmp_path):
-    out = tmp_path / "uf.h5"
-    save_unified_fit_results(filepath=out, **_unified_kwargs())
-    with h5py.File(out, "a") as f:
-        del f["entry/unified_fit_results"].attrs["result_kind"]
-    assert load_unified_fit_results(out)["result_kind"] == "fitted"
-    assert read_result_kind({"result_kind": b"calculated"}) == "calculated"
-    assert read_result_kind({"result_kind": "nonsense"}) == "fitted"
-
-
-@pytest.mark.parametrize("writer", ["modeling", "unified"])
-def test_writers_refuse_an_unknown_kind(tmp_path, writer):
-    with pytest.raises(ValueError, match="result_kind"):
-        if writer == "modeling":
-            save_modeling_results(tmp_path / "m.h5", _modeling_result(), result_kind="guess")
-        else:
-            save_unified_fit_results(filepath=tmp_path / "u.h5", result_kind="guess",
-                                     **_unified_kwargs())
+# The writers and readers (result_kind, χ² NaN, fit-only items dropped,
+# old files = fitted) are covered in test_nxcansas_roundtrips.py.
 
 
 # ── GUI: Store on a template, and on measured data without a fit ─────────────
@@ -296,9 +220,58 @@ def test_template_geometry_overrides_a_typed_in_slit(tmp_path, slit_length):
                        slit_length=float(d.get("slit_length", 0.0) or 0.0),
                        is_slit_smeared=bool(d.get("is_slit_smeared", False)))
         assert panel.slit_smear_check.isChecked() == (slit_length > 0)
+        # The field follows the checkbox; an edit to an enabled field with
+        # the box unticked would forget the remembered slit.
+        assert panel.slit_length_edit.isEnabled() == (slit_length > 0)
         if slit_length > 0:
             assert panel.current_slit_length() == pytest.approx(slit_length)
         assert "model data" in panel.slit_status_label.text()
         assert panel._manual_slit == 0.05    # kept for the next measured file
+    finally:
+        panel.close()
+
+
+# ── The question warns before replacing a stored fit ─────────────────────────
+
+def _capture_question(monkeypatch, yes: bool):
+    from pyirena.gui._qt import QMessageBox
+    calls = []
+
+    def question(parent, title, text, buttons=None, default=None):
+        calls.append({"text": text, "default": default})
+        return QMessageBox.StandardButton.Yes if yes else QMessageBox.StandardButton.No
+    monkeypatch.setattr(QMessageBox, "question", question)
+    return calls
+
+
+@pytest.mark.parametrize("tool", ["modeling", "unified"])
+@pytest.mark.parametrize("stored", [None, "fitted", "calculated"])
+def test_question_warns_before_replacing_a_stored_fit(tmp_path, monkeypatch, tool, stored):
+    _qt_or_skip()
+    from pyirena.gui._qt import QMessageBox
+    path = _measured(tmp_path)
+    if stored is not None:
+        d = _read(path)
+        q, I = np.asarray(d["Q"]), np.asarray(d["Intensity"])
+        group = "modeling_results" if tool == "modeling" else "unified_fit_results"
+        save_unified_fit_results(
+            filepath=path, q=q, intensity_data=I, intensity_model=I,
+            residuals=np.zeros_like(q), levels=[{"G": 1.0, "Rg": 10.0, "B": 0.0, "P": 4.0}],
+            background=0.0, chi_squared=1.0, num_levels=1, result_kind=stored)
+        if group == "modeling_results":      # same attribute, on the Modeling group
+            with h5py.File(path, "a") as f:
+                g = f.create_group("entry/modeling_results")
+                g.attrs["result_kind"] = stored
+    calls = _capture_question(monkeypatch, yes=False)
+    panel = _modeling_panel(path) if tool == "modeling" else _unified_panel(path)
+    try:
+        stored_ok = (panel.save_results() if tool == "modeling"
+                     else panel.store_results_to_file())
+        assert stored_ok is False and len(calls) == 1
+        warns = "already holds a stored fit" in calls[0]["text"]
+        assert warns == (stored == "fitted")
+        expected_default = (QMessageBox.StandardButton.No if stored == "fitted"
+                            else QMessageBox.StandardButton.Yes)
+        assert calls[0]["default"] == expected_default
     finally:
         panel.close()

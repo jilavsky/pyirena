@@ -134,21 +134,38 @@ class FitStampMixin:
             status.setText("Not stored: settings changed since the fit.")
         return True
 
-    def _ask_store_calculated_model(self) -> bool:
+    def _ask_store_calculated_model(self, path=None, group: str | None = None) -> bool:
         """Ask whether to store the model calculated from the current parameters.
 
         Used by Modeling and Unified Fit when Store is pressed with no fit
         (on measured data; on a model-data template they store without
         asking). The stored group is marked ``result_kind = "calculated"``
         and its χ² is NaN — see :mod:`pyirena.io.result_kind`.
+
+        Args:
+            path: The file Store will write to, if known.
+            group: The tool's result group under ``entry/`` (e.g.
+                ``"modeling_results"``). When *path* already holds a fit
+                there, the question says it will be replaced and the default
+                answer is No.
         """
         from pyirena.gui._qt import QMessageBox
+        from pyirena.io.result_kind import RESULT_KIND_FITTED, stored_result_kind
+
+        replaces_fit = (group is not None
+                        and stored_result_kind(path, group) == RESULT_KIND_FITTED)
+        text = ("No fit has been performed yet. Do you want to calculate the model "
+                "with the current parameters and store it?\n\n"
+                "It is stored as a calculated model (not fitted, χ² undefined).")
+        if replaces_fit:
+            text += ("\n\nThis file already holds a stored fit; it will be replaced "
+                     "(with its χ² and uncertainties).")
+        no = QMessageBox.StandardButton.No
         reply = QMessageBox.question(
             self,
             "No Fit Results",
-            "No fit has been performed yet. Do you want to calculate the model "
-            "with the current parameters and store it?\n\n"
-            "It is stored as a calculated model (not fitted, χ² undefined).",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            text,
+            QMessageBox.StandardButton.Yes | no,
+            no if replaces_fit else QMessageBox.StandardButton.Yes,
         )
         return reply == QMessageBox.StandardButton.Yes

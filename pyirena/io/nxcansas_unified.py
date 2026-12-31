@@ -305,13 +305,18 @@ def save_unified_fit_results(filepath: Path,
         result_kind: ``"fitted"`` (default) or ``"calculated"`` — a model
             computed from the parameters without a fit (model-data templates,
             or Store without fitting).  Stored as the ``result_kind``
-            attribute; ``chi_squared`` is written as NaN for a calculated
-            model, whatever was passed.
+            attribute.  For a calculated model ``chi_squared`` is written as
+            NaN, and *uncertainties*, *fit_quality*, *fit_q_range* and any
+            ``<param>_err`` keys in *levels* are not written: they belong to
+            a fit, whatever was passed.
     """
     if result_kind not in (RESULT_KIND_FITTED, RESULT_KIND_CALCULATED):
         raise ValueError(f"result_kind must be 'fitted' or 'calculated', got {result_kind!r}")
     if result_kind == RESULT_KIND_CALCULATED:
+        # Fit-only items never go with a calculated model.
         chi_squared = np.nan
+        uncertainties = fit_quality = fit_q_range = None
+        levels = [{k: v for k, v in d.items() if not k.endswith('_err')} for d in levels]
     timestamp = datetime.now().isoformat()
 
     # Open or create file

@@ -82,12 +82,18 @@ def save_modeling_results(
         result_kind: ``"fitted"`` (default) or ``"calculated"`` — a model
                      computed from the parameters without a fit (model-data
                      templates, or Store without fitting).  Stored as the
-                     ``result_kind`` attribute; χ² and reduced χ² are written
-                     as NaN for a calculated model, whatever *result* holds.
+                     ``result_kind`` attribute.  For a calculated model χ²
+                     and reduced χ² are written as NaN, and Monte-Carlo σ
+                     (``result.params_std``) and *fit_quality* are not
+                     written: they belong to a fit, whatever was passed.
     """
     if result_kind not in (RESULT_KIND_FITTED, RESULT_KIND_CALCULATED):
         raise ValueError(f"result_kind must be 'fitted' or 'calculated', got {result_kind!r}")
     calculated = result_kind == RESULT_KIND_CALCULATED
+    # Fit-only items never go with a calculated model.
+    stds = {} if calculated else (result.params_std or {})
+    if calculated:
+        fit_quality = None
     filepath = Path(filepath)
     timestamp = result.timestamp
 
@@ -277,7 +283,6 @@ def save_modeling_results(
                         pg['number_dist'].attrs['units'] = NUMBER_DIST_UNITS
 
                 # MC uncertainties (if present) — common to all types
-                stds = result.params_std
                 for label, stdval in stds.items():
                     if label.startswith(f'pop{pi+1}_'):
                         pg.create_dataset(label + '_err', data=float(stdval))
@@ -294,7 +299,7 @@ def save_modeling_results(
                         dervg.create_dataset(dn, data=float(dval))
 
             # ── MC uncertainties for background ───────────────────────────────
-            bg_err = result.params_std.get('background', 0.0)
+            bg_err = stds.get('background', 0.0)
             if bg_err > 0.0:
                 grp.create_dataset('background_err', data=float(bg_err))
 

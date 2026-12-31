@@ -211,6 +211,10 @@ class SlitSmearingMixin:
                     "length you entered is kept. Untick the box for pinhole data.")
             else:
                 self.slit_smear_check.setChecked(bool(is_slit_smeared))
+                # Editable only while smearing is on, as after a checkbox
+                # click: an edit with the box unticked would forget the
+                # remembered slit (_remember_manual_slit).
+                self.slit_length_edit.setEnabled(bool(is_slit_smeared))
                 self.slit_length_edit.setText(f"{self._slit_length:.5g}")
             if keep_manual:
                 pass

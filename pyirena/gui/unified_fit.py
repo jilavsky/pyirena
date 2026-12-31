@@ -4174,7 +4174,10 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
                 # successful fit, so this is a failure to report, not a choice).
                 self._tell_user("No Fit Results", "No fit result to store.")
                 return False
-            if not self._ask_store_calculated_model():
+            source = self.data.get('filepath')
+            target = (get_output_filepath(Path(source), self.data.get('is_nxcansas', False))
+                      if source else None)
+            if not self._ask_store_calculated_model(target, 'unified_fit_results'):
                 return False
         if calculated:
             self.graph_unified()  # model from the fields as typed
@@ -4200,11 +4203,7 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
 
             # Gather parameters
             num_levels = self.num_levels_spin.value()
-            levels = self._collect_level_dicts()
-            if calculated:
-                # MC σ of an earlier fit do not belong to a calculated model.
-                levels = [{k: v for k, v in d.items() if not k.endswith('_err')}
-                          for d in levels]
+            levels = self._collect_level_dicts()   # writer drops *_err if calculated
 
             background = float(self.background_value.text() or 0)
             if not calculated and self._fit_is_current():
@@ -4273,7 +4272,7 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
                 chi_squared=chi_squared,
                 num_levels=num_levels,
                 error=self.data.get('Error'),
-                uncertainties=None if calculated else self.fit_uncertainties,
+                uncertainties=self.fit_uncertainties,   # dropped if calculated
                 setup_state=setup_state,
                 slit_length=slit_length,
                 intensity_model_ideal=intensity_model_ideal,

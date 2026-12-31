@@ -169,6 +169,127 @@ class TestUnifiedFitRoundTrip:
 
 
 # ---------------------------------------------------------------------------
+# result_kind: fitted vs calculated (Modeling and Unified Fit)
+# ---------------------------------------------------------------------------
+
+def _modeling_result():
+    """A small Modeling fit with a Monte-Carlo σ attached."""
+    from pyirena.core.modeling import ModelingConfig, ModelingEngine, SizeDistPopulation
+    q = np.geomspace(1e-3, 0.3, 80)
+    pop = SizeDistPopulation()
+    pop.enabled = True
+    cfg = ModelingConfig(populations=[pop], background=0.01)
+    eng = ModelingEngine()
+    I_true, _, _, _ = eng.total_intensity_maybe_smeared(cfg, q, use_cache=True)
+    res = eng.fit(cfg, q, I_true * 1.01, I_true * 0.02)
+    res.params_std = {"background": 1e-3, "pop1_scale": 2e-4}
+    return res
+
+
+_FIT_QUALITY = {"chi2_reduced": 1.1, "n_points": 80, "n_params": 3}
+
+
+class TestResultKindRoundTrip:
+    """``result_kind`` on entry/modeling_results and entry/unified_fit_results.
+
+    A calculated model (stored without a fit) carries χ² NaN and none of the
+    fit-only items, whatever the caller passes; a file without the attribute
+    is read as a fit.
+    """
+
+    def test_modeling_fitted(self, tmp_path):
+        from pyirena.io.nxcansas_modeling import load_modeling_results, save_modeling_results
+        res = _modeling_result()
+        out = tmp_path / "m.h5"
+        save_modeling_results(out, res, fit_quality=_FIT_QUALITY)
+        back = load_modeling_results(out)
+        assert back["result_kind"] == "fitted"
+        assert back["chi_squared"] == pytest.approx(res.chi_squared)
+        assert back["background_err"] == pytest.approx(1e-3)
+        assert back["fit_quality"] is not None
+
+    def test_modeling_calculated(self, tmp_path):
+        from pyirena.io.nxcansas_modeling import load_modeling_results, save_modeling_results
+        res = _modeling_result()
+        out = tmp_path / "m.h5"
+        save_modeling_results(out, res, fit_quality=_FIT_QUALITY, result_kind="calculated")
+        back = load_modeling_results(out)
+        assert back["result_kind"] == "calculated"
+        assert np.isnan(back["chi_squared"]) and np.isnan(back["reduced_chi_squared"])
+        np.testing.assert_allclose(back["model_I"], res.model_I)
+        assert back["residuals"] is not None                 # residuals are kept
+        assert back["params_std"] == {} and back["background_err"] is None
+        assert back["fit_quality"] is None
+        with h5py.File(out, "r") as f:
+            assert "pop1_scale_err" not in f["entry/modeling_results/pop_01"]
+
+    def test_unified_fitted(self, nx_file, q_i_err):
+        q, intensity, error = q_i_err
+        model = intensity * 1.01
+        save_unified_fit_results(
+            nx_file, q, intensity, model, intensity - model,
+            levels=_unified_levels(), background=0.03, chi_squared=1.7,
+            num_levels=2, error=error, fit_q_range=(q[0], q[-1]),
+        )
+        loaded = load_unified_fit_results(nx_file)
+        assert loaded["result_kind"] == "fitted"
+        assert loaded["chi_squared"] == pytest.approx(1.7)
+
+    def test_unified_calculated(self, nx_file, q_i_err):
+        q, intensity, error = q_i_err
+        model = intensity * 1.01
+        levels = _unified_levels()[:1]
+        levels[0]["G_err"] = 1.5
+        save_unified_fit_results(
+            nx_file, q, intensity, model, intensity - model,
+            levels=levels, background=0.03, chi_squared=1.7, num_levels=1,
+            error=error, uncertainties={"levels": [{"G": 2.0}], "background": 1e-3},
+            fit_quality=_FIT_QUALITY, fit_q_range=(q[0], q[-1]),
+            result_kind="calculated",
+        )
+        loaded = load_unified_fit_results(nx_file)
+        assert loaded["result_kind"] == "calculated"
+        assert np.isnan(loaded["chi_squared"])               # 1.7 passed, NaN written
+        assert loaded["background_err"] is None
+        assert loaded["fit_quality"] is None
+        np.testing.assert_allclose(loaded["intensity_model"], model)
+        with h5py.File(nx_file, "r") as f:
+            grp = f["entry/unified_fit_results"]
+            assert "G_err" not in grp["level_1"]
+            assert "fit_q_min" not in grp.attrs
+
+    def test_files_without_the_attribute_are_fits(self, nx_file, q_i_err):
+        from pyirena.io.result_kind import read_result_kind, stored_result_kind
+        q, intensity, error = q_i_err
+        assert stored_result_kind(nx_file, "unified_fit_results") is None
+        save_unified_fit_results(
+            nx_file, q, intensity, intensity, np.zeros_like(q),
+            levels=_unified_levels()[:1], background=0.0, chi_squared=1.0,
+            num_levels=1, result_kind="calculated",
+        )
+        assert stored_result_kind(nx_file, "unified_fit_results") == "calculated"
+        with h5py.File(nx_file, "a") as f:
+            del f["entry/unified_fit_results"].attrs["result_kind"]
+        assert load_unified_fit_results(nx_file)["result_kind"] == "fitted"
+        assert stored_result_kind(nx_file, "unified_fit_results") == "fitted"
+        assert read_result_kind({"result_kind": b"calculated"}) == "calculated"
+
+    @pytest.mark.parametrize("writer", ["modeling", "unified"])
+    def test_writers_refuse_an_unknown_kind(self, tmp_path, q_i_err, writer):
+        from pyirena.io.nxcansas_modeling import save_modeling_results
+        q, intensity, _ = q_i_err
+        with pytest.raises(ValueError, match="result_kind"):
+            if writer == "modeling":
+                save_modeling_results(tmp_path / "m.h5", _modeling_result(),
+                                      result_kind="guess")
+            else:
+                save_unified_fit_results(
+                    tmp_path / "u.h5", q, intensity, intensity, np.zeros_like(q),
+                    levels=_unified_levels()[:1], background=0.0, chi_squared=1.0,
+                    num_levels=1, result_kind="guess")
+
+
+# ---------------------------------------------------------------------------
 # Size distribution results
 # ---------------------------------------------------------------------------
 

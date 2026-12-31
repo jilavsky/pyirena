@@ -3627,7 +3627,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
                 # successful fit, so this is a failure to report).
                 self._tell_user('No fit result', 'No fit result to store.')
                 return False
-            if not self._ask_store_calculated_model():
+            if not self._ask_store_calculated_model(self._file_path, 'modeling_results'):
                 return False
         if calculated:
             mock = self.graph_model(silent=self.series_run_active())
