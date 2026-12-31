@@ -204,6 +204,7 @@ experimental data (NXcanSAS format), with the panel setup embedded as `_pyirena_
 
 ```
 entry/modeling_results/
+├── @result_kind             attribute: 'fitted' | 'calculated' (no fit; χ² NaN)
 ├── chi_squared              scalar
 ├── reduced_chi_squared      scalar
 ├── dof                      scalar (int)

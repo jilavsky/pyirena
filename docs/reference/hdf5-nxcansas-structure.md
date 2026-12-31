@@ -144,3 +144,20 @@ Settings are written in the **core** dialect (`model.to_dict()`); the older
 panel dialect, in every file written before 1.2, is still read. See
 [Batch fitting API](../guides/batch-api.md) § *Configuration file format* for both, and
 `planning/config-dialects/` for why there were two.
+
+### 5.2 Fitted or calculated: `result_kind`
+
+`entry/modeling_results` and `entry/unified_fit_results` carry a
+`result_kind` string attribute:
+
+| Value | Meaning |
+|---|---|
+| `fitted` | The parameters were fitted to the data. χ², residuals, fit quality and any Monte-Carlo σ belong to that fit. |
+| `calculated` | The model was calculated from the parameters as entered, without a fit. This is what *Store in File* writes on a model-data file ({doc}`../guides/model-data`), or on measured data when you agree to store without fitting. χ² is NaN; residuals are kept (on a model-data file they are against the I = 1 placeholder); fit quality, the fit Q range and Monte-Carlo σ are never written. |
+
+Files written before this attribute existed have no `result_kind` and hold
+fits. A value other than these two, written by a newer pyIrena, must not be
+read as a fit: `pyirena.io.result_kind.read_result_kind` returns it as is,
+and `is_fitted()` is true only for `fitted`. Readers that need only the model
+curve (Q and the model intensity), such as Matilda's scattering simulator,
+can ignore the attribute.
