@@ -1126,19 +1126,37 @@ def _session_to_gui_state(session: Session) -> dict:
 def save_unified_fit(session_id: str, output_path: Optional[str] = None) -> dict:
     """Save the fitted result back to NXcanSAS HDF5.
 
+    On a model-data file (:mod:`pyirena.io.model_data`, I = 1 placeholder)
+    no fit is needed or used: the model calculated from the session's current
+    level parameters is saved with ``result_kind = "calculated"`` and χ² NaN,
+    as the GUI's Store in File does, e.g. for Matilda's scattering simulator.
+
     Parameters
     ----------
     output_path : str, optional
         Where to save.  Defaults to overwriting the original file.
         Saving to a different path preserves the original.
     """
-    s, err = _require_unified(session_id, need_fit=True)
+    s, err = _require_unified(session_id)
     if err:
         return err
+    calculated = False
+    if s.file_path is not None:
+        from pyirena.io.model_data import is_model_data_file
+        calculated = is_model_data_file(s.file_path)
+    if not calculated and s.last_fit_result is None:
+        return no_fit(session_id)
 
     from pyirena.io.nxcansas_unified import save_unified_fit_results
+    from pyirena.io.result_kind import RESULT_KIND_CALCULATED, RESULT_KIND_FITTED
 
     model = s.model
+    # A fit is saved on the points it used; a calculated model on all data.
+    if calculated:
+        q_s, I_s, err_s = (np.asarray(s.q, dtype=float), np.asarray(s.intensity, dtype=float),
+                           None if s.error is None else np.asarray(s.error, dtype=float))
+    else:
+        q_s, I_s, err_s = model.q_data, model.I_data, model.error_data
 
     target, save_error = resolve_save_target(s, output_path)
     if save_error is not None:
@@ -1156,34 +1174,37 @@ def save_unified_fit(session_id: str, output_path: Optional[str] = None) -> dict
     slit_length = float(model.slit_length) if model.use_slit_smearing else 0.0
     intensity_model_ideal = None
     if slit_length > 0:
-        intensity_model = model.calculate_intensity_smeared(model.q_data)
-        intensity_model_ideal = model.calculate_intensity(model.q_data)
+        intensity_model = model.calculate_intensity_smeared(q_s)
+        intensity_model_ideal = model.calculate_intensity(q_s)
     else:
-        intensity_model = model.calculate_intensity(model.q_data)
+        intensity_model = model.calculate_intensity(q_s)
 
-    resid = model.I_data - intensity_model
-    norm_resid = (resid / model.error_data
-                  if model.error_data is not None else resid)
+    resid = I_s - intensity_model
+    norm_resid = resid / err_s if err_s is not None else resid
 
     try:
         save_unified_fit_results(
             filepath=target,
-            q=model.q_data,
-            intensity_data=model.I_data,
+            q=q_s,
+            intensity_data=I_s,
             intensity_model=intensity_model,
             residuals=norm_resid,
             levels=levels_dicts,
             background=model.background,
-            chi_squared=float(s.last_fit_result.get("chi_squared", float("nan"))),
+            chi_squared=(float("nan") if calculated
+                         else float(s.last_fit_result.get("chi_squared", float("nan")))),
             num_levels=model.num_levels,
-            error=model.error_data,
+            error=err_s,
             slit_length=slit_length,
             intensity_model_ideal=intensity_model_ideal,
-            fit_quality=model.fit_quality(),
-            fit_q_range=(float(np.min(model.q_data)), float(np.max(model.q_data))),
+            # Fit-only items; the writer drops them for a calculated model.
+            fit_quality=None if calculated else model.fit_quality(),
+            fit_q_range=(None if calculated
+                         else (float(np.min(model.q_data)), float(np.max(model.q_data)))),
             # Monte-Carlo uncertainties from run_fit(n_mc_runs=…), stored the
             # way the GUI's Store in File stores "Analyze Results".
-            uncertainties=_mc_levels(s),
+            uncertainties=None if calculated else _mc_levels(s),
+            result_kind=RESULT_KIND_CALCULATED if calculated else RESULT_KIND_FITTED,
             # Embed the full setup so the GUI can "Load Setup from File…"
             # and resume exactly where pyirena-ai left off.
             setup_state=_session_to_gui_state(s),
@@ -1195,7 +1216,8 @@ def save_unified_fit(session_id: str, output_path: Optional[str] = None) -> dict
             code="SAVE_ERROR",
         )
 
-    return {"ok": True, "file_path": str(target)}
+    return {"ok": True, "file_path": str(target),
+            "result_kind": RESULT_KIND_CALCULATED if calculated else RESULT_KIND_FITTED}
 
 
 def _report_data_info(s) -> dict:

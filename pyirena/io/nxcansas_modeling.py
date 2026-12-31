@@ -613,6 +613,7 @@ def results_table(results: list) -> tuple:
     )
     headers = ['MOD_chi2', 'MOD_background', 'MOD_q_min', 'MOD_q_max', 'MOD_n_pops']
     headers += [f'MOD_P{k}_{c}' for k in range(1, n_pops + 1) for c in pop_cols]
+    headers += ['MOD_result_kind']     # last, so the other columns keep their place
     rows = []
     for r in results:
         if r is None:
@@ -642,5 +643,6 @@ def results_table(results: list) -> tuple:
             row += [pop.get('peak_type')] + [pop.get(n) for n in P['diffraction_peak']]
             for t in TABLE_PREFIXED_POP_TYPES:
                 row += [pop.get(n) if pt == t else None for n in P[t]]
+        row.append(r.get('result_kind', 'fitted'))
         rows.append(row)
     return headers, rows

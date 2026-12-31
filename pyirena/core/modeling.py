@@ -771,7 +771,8 @@ class ModelingResult:
 
 
 def result_to_report_dict(result: "ModelingResult",
-                          fit_quality: Optional[dict] = None) -> dict:
+                          fit_quality: Optional[dict] = None,
+                          result_kind: str = "fitted") -> dict:
     """Flatten a :class:`ModelingResult` into the saved-results dict shape.
 
     ``pyirena.core.reporting`` (and everything else that reads modeling results)
@@ -787,9 +788,12 @@ def result_to_report_dict(result: "ModelingResult",
     Args:
         result: The fit result to describe.
         fit_quality: Optional robust fit-quality metrics dict.
+        result_kind: ``"fitted"`` (default) or ``"calculated"`` for a model
+            calculated without a fit (χ² then reported as NaN), as in
+            :mod:`pyirena.io.result_kind`.
 
     Returns:
-        A dict with ``chi_squared``, ``reduced_chi_squared``, ``dof``,
+        A dict with ``result_kind``, ``chi_squared``, ``reduced_chi_squared``, ``dof``,
         ``background``, ``q_min``, ``q_max``, ``slit_length``, ``timestamp``
         and a ``populations`` list.
     """
@@ -809,9 +813,11 @@ def result_to_report_dict(result: "ModelingResult",
     if not getattr(cfg, "use_slit_smearing", False):
         slit_length = 0.0
 
+    calculated = result_kind != "fitted"
     return {
-        "chi_squared":         float(result.chi_squared),
-        "reduced_chi_squared": float(result.reduced_chi_squared),
+        "result_kind":         result_kind,
+        "chi_squared":         np.nan if calculated else float(result.chi_squared),
+        "reduced_chi_squared": np.nan if calculated else float(result.reduced_chi_squared),
         "dof":                 int(result.dof),
         "background":          float(cfg.background),
         "q_min":               float(cfg.q_min),
@@ -1527,6 +1533,68 @@ class ModelingEngine:
             return None
         I_ideal, _, _, _ = self.total_intensity(config, q, use_cache=True)
         return I_ideal
+
+    def calculate_result(
+        self,
+        config: "ModelingConfig",
+        q: np.ndarray,
+        I: Optional[np.ndarray] = None,
+        dI: Optional[np.ndarray] = None,
+        with_ideal: bool = False,
+    ) -> "ModelingResult":
+        """The model for *config* as a :class:`ModelingResult`, without a fit.
+
+        Evaluated on the points of *q* inside ``config.q_min``–``config.q_max``,
+        slit smeared when the config asks for it. Nothing is optimised: χ²
+        and reduced χ² are NaN and ``dof`` is 0. This is what the GUI's
+        *Graph Model* draws and what is stored as a calculated model
+        (``result_kind = "calculated"``, :mod:`pyirena.io.result_kind`).
+
+        Args:
+            config: Populations, background, Q range and smearing.
+            q: Q values, 1/Å.
+            I, dI: Data and σ on *q*, for the residuals (I − model)/σ; both
+                needed, else ``residuals`` is None.
+            with_ideal: Also compute ``model_I_ideal`` (pinhole) when slit
+                smearing is on — one extra evaluation, needed for saving.
+
+        Raises:
+            ValueError: no point of *q* lies in the Q range.
+        """
+        from datetime import datetime
+
+        q = np.asarray(q, dtype=float)
+        mask = (q >= config.q_min) & (q <= config.q_max)
+        qm = q[mask]
+        if qm.size == 0:
+            raise ValueError("No data points in the selected Q range.")
+
+        self.clear_cache()
+        I_total, pop_idx, pop_I, pop_dist = self.total_intensity_maybe_smeared(
+            config, qm, use_cache=True)
+        r_grids, v_dists, n_dists, derived = [], [], [], []
+        for (rg, vd, nd), pi in zip(pop_dist, pop_idx, strict=False):
+            r_grids.append(rg)
+            v_dists.append(vd)
+            n_dists.append(nd)
+            derived.append(compute_derived(rg, vd, nd, config.populations[pi]))
+
+        residuals = None
+        if I is not None and dI is not None:
+            residuals = ((np.asarray(I, dtype=float)[mask] - I_total)
+                         / np.maximum(np.asarray(dI, dtype=float)[mask], 1e-30))
+
+        return ModelingResult(
+            config=config,
+            chi_squared=float("nan"), reduced_chi_squared=float("nan"), dof=0,
+            timestamp=datetime.now().isoformat(timespec="seconds"),
+            model_q=qm, model_I=I_total,
+            pop_indices=pop_idx, pop_model_I=pop_I,
+            radius_grids=r_grids, volume_dists=v_dists,
+            number_dists=n_dists, derived=derived,
+            model_I_ideal=self.total_intensity_ideal(config, qm) if with_ideal else None,
+            residuals=residuals,
+        )
 
     # ── Radius grid ──────────────────────────────────────────────────────────
 

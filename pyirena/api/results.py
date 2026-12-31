@@ -117,6 +117,7 @@ def read_unified_fit(path: str, include_arrays: bool = False,
         return result.to_dict()
 
     result.found = True
+    result.result_kind = raw.get("result_kind")
     result.num_levels = raw.get("num_levels")
     result.background = raw.get("background")
     result.background_err = raw.get("background_err")
@@ -252,7 +253,7 @@ def read_modeling(path: str, include_arrays: bool = False,
         return result.to_dict()
 
     result.found = True
-    for key in ("chi_squared", "reduced_chi_squared", "background",
+    for key in ("result_kind", "chi_squared", "reduced_chi_squared", "background",
                 "background_err", "q_min", "q_max", "timestamp"):
         result.__dict__[key] = raw.get(key)
     if raw.get("dof") is not None:

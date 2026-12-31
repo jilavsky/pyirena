@@ -161,7 +161,12 @@ def run_fit(session_id: str, options: Optional[dict] = None, **kwargs: Any) -> d
 
 
 def save_fit(session_id: str, output_path: Optional[str] = None) -> dict:
-    """Save the last fit of the session's model into NXcanSAS HDF5."""
+    """Save the last fit of the session's model into NXcanSAS HDF5.
+
+    On a model-data file (Modeling, Unified Fit) no fit is needed: the model
+    calculated from the current parameters is saved, ``result_kind =
+    "calculated"`` and χ² NaN.
+    """
     s, tool, err = _session_tool(session_id)
     if err:
         return err

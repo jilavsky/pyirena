@@ -110,4 +110,7 @@ For scripts and agents there is also `pyirena.api.create_model_data(...)`
 (MCP dispatcher category `data`), which returns a JSON dict instead of
 raising. See the [AI tools reference](../reference/ai-tools-reference.md).
 An agent can then create a file, open it with `open_dataset`, set a Modeling
-population and read back the calculated curve.
+population and read back the calculated curve. `save_fit` (or
+`save_modeling_fit` / `save_unified_fit`) on a model-data file stores the
+model calculated from the session's parameters, without a fit, marked
+`result_kind = "calculated"`, exactly as **Store in File** does.

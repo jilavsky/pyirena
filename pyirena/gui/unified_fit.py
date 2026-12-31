@@ -4143,12 +4143,15 @@ class UnifiedFitPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget
         from pyirena.core.unified import result_to_report_dict
 
         d = self.data or {}
+        # On model data the report describes the calculated model, as Store
+        # writes it (a fit to the I = 1 placeholder means nothing).
+        fitted = not d.get('is_model_data', False)
         return result_to_report_dict(
-            self.model, getattr(self, 'fit_result', None),
+            self.model, getattr(self, 'fit_result', None) if fitted else None,
             q=d.get('Q'), intensity=d.get('Intensity'), error=d.get('Error'),
             levels=self._collect_level_dicts(),
             background=float(self.background_value.text() or 0),
-            fit_quality=getattr(self, '_last_quality_metrics', None))
+            fit_quality=getattr(self, '_last_quality_metrics', None) if fitted else None)
 
     def store_results_to_file(self):
         """Store Unified Fit results to NXcanSAS HDF5 file."""

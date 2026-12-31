@@ -696,6 +696,7 @@ def results_table(results: list) -> tuple:
     n_levels = max([len((r or {}).get('levels', [])) for r in results] + [0])
     headers = ['UF_chi2', 'UF_background', 'UF_background_err', 'UF_num_levels']
     headers += [f'L{lvl}_{p}' for lvl in range(1, n_levels + 1) for p in _TABLE_LEVEL_PARAMS]
+    headers += ['UF_result_kind']      # last, so the other columns keep their place
     rows = []
     for r in results:
         if r is None:
@@ -707,5 +708,6 @@ def results_table(results: list) -> tuple:
         for i in range(n_levels):
             lv = levels[i] if i < len(levels) else {}
             row += [lv.get(p) for p in _TABLE_LEVEL_PARAMS]
+        row.append(r.get('result_kind', 'fitted'))
         rows.append(row)
     return headers, rows

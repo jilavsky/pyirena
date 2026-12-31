@@ -3235,8 +3235,8 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
         quietly instead of raising modal dialogs.
 
         Returns:
-            The calculated model as a :class:`ModelingResult` (χ² 0, dof 0 —
-            nothing was fitted), or None when nothing could be calculated.
+            The calculated model as a :class:`ModelingResult` (χ² NaN, dof 0 —
+            nothing was fitted; :meth:`ModelingEngine.calculate_result`), or None when nothing could be calculated.
             :meth:`save_results` stores it for a calculated-model Store.
         """
         if self._data_q is None:
@@ -3263,37 +3263,11 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
                                         'No data points in the selected Q range.')
                 return
 
-            self._engine.clear_cache()
-            I_total, pop_idx, pop_I, pop_dist = self._engine.total_intensity_maybe_smeared(
-                config, q, use_cache=True
-            )
-
-            # Build a mock ModelingResult for plotting
-            r_grids, v_dists, n_dists = [], [], []
-            derived = []
-            for (rg, vd, nd), pi in zip(pop_dist, pop_idx):
-                r_grids.append(rg)
-                v_dists.append(vd)
-                n_dists.append(nd)
-                from pyirena.core.modeling import compute_derived
-                derived.append(compute_derived(rg, vd, nd, config.populations[pi]))
-
-            resid = None
-            if self._data_dI is not None:
-                resid = ((self._data_I[mask] - I_total)
-                         / np.maximum(self._data_dI[mask], 1e-30))
-
-            from datetime import datetime
-            mock = ModelingResult(
-                config=config,
-                chi_squared=0.0, reduced_chi_squared=0.0, dof=0,
-                timestamp=datetime.now().isoformat(timespec='seconds'),
-                model_q=q, model_I=I_total,
-                pop_indices=pop_idx, pop_model_I=pop_I,
-                radius_grids=r_grids, volume_dists=v_dists,
-                number_dists=n_dists, derived=derived,
-                residuals=resid,
-            )
+            # The calculated model (χ² NaN, nothing fitted); the control API
+            # stores the same one for model-data files.
+            mock = self._engine.calculate_result(config, self._data_q,
+                                                 self._data_I, self._data_dI)
+            I_total, pop_idx = mock.model_I, mock.pop_indices
 
             # Replot data then overlay model
             self.graph.iq_plot.clear()
@@ -3633,6 +3607,7 @@ class ModelingPanel(SeriesHostMixin, FitStampMixin, SlitSmearingMixin, QWidget):
             mock = self.graph_model(silent=self.series_run_active())
             if mock is None:
                 return False
+            # The pinhole model too, as a fit stores it (smeared data only).
             result = dc_replace(
                 mock, model_I_ideal=self._engine.total_intensity_ideal(mock.config,
                                                                        mock.model_q))

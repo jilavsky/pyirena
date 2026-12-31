@@ -264,6 +264,9 @@ class UnifiedFitLevel:
 @dataclass
 class UnifiedFitResult(_BaseToolResult):
     tool: str = "unified_fit"
+    # "fitted", or "calculated": model stored without a fit (χ² NaN/None,
+    # no uncertainties). See pyirena.io.result_kind.
+    result_kind: Optional[str] = None
     fit_quality: Optional[dict] = None  # robust fit-quality metrics (see core.fit_metrics)
     num_levels: Optional[int] = None
     background: Optional[float] = None
@@ -349,6 +352,9 @@ class ModelingPopulation:
 @dataclass
 class ModelingResult(_BaseToolResult):
     tool: str = "modeling"
+    # "fitted", or "calculated": model stored without a fit (χ² NaN/None,
+    # no uncertainties). See pyirena.io.result_kind.
+    result_kind: Optional[str] = None
     fit_quality: Optional[dict] = None  # robust fit-quality metrics (see core.fit_metrics)
     chi_squared: Optional[float] = None
     reduced_chi_squared: Optional[float] = None
