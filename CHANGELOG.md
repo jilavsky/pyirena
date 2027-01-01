@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Docs: Anisa added to the family navbar.
+
 ## [1.5.0] - 2027-01-01
 
 New: model data for calculating a model on absolute scale without a

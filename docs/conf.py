@@ -74,6 +74,7 @@ FAMILY = [
     {"name": "pyIrena", "url": f"{_RTD}/projects/pyirena/"},
     {"name": "Bernardyn", "url": f"{_RTD}/projects/bernardyn/"},
     {"name": "AIDA", "url": f"{_RTD}/projects/aida/"},
+    {"name": "Anisa", "url": f"{_RTD}/projects/anisa/"},
     {"name": "Igor: Irena/Nika/Indra", "url": _IGOR},
 ]
 # ---------------------------------------------------------------------------
