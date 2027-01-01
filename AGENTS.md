@@ -38,9 +38,16 @@ python validationData/generate_validation_data.py   # rebuild the synthetic
 python validationData/run_validation_report.py      # fit it all, write
                                                     # VALIDATION_RESULTS.md/.csv
 
-pip install -r docs/requirements.txt                # build the docs site (Sphinx,
-sphinx-build -W --keep-going -b html docs docs/_build/html   # zero warnings)
+/opt/miniconda3/envs/pyirena/bin/sphinx-build -W --keep-going -b html docs /tmp/pyirena-docs
+                                                    # build the docs site, zero warnings
 ```
+
+Build the docs with the `pyirena` env's `sphinx-build`, not a separate docs
+env: `docs/reference/api.md` imports `pyirena` (autodoc). The Sphinx stack is
+deliberately not in `environment.yml`, which users install from. If
+`sphinx-build` is missing, run
+`/opt/miniconda3/envs/pyirena/bin/python -m pip install -r docs/requirements.txt`
+(the pins need Python 3.13).
 
 Console entry points are declared in `pyproject.toml` under
 `[project.scripts]` — that is the authoritative list, don't duplicate it here.
