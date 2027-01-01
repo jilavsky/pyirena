@@ -349,6 +349,18 @@ restore.
 % CHECK(Jan): "Save State", "Export Parameters" and "Import Parameters" are not in the current
 % panel; the JSON buttons are "Save params to JSON" / "Load params from JSON".
 
+**Opening a file that already holds a fit.** Since 1.5.0 the current setup wins.
+If you open a file with stored peaks (Open…, drag-and-drop or the Data Selector)
+while the tool already has peaks, it asks **Use stored peaks / Keep current
+setup**. The default, and Esc, is **Keep**. If no peaks are set up, the stored
+ones load without asking. The Q range follows the same choice. Otherwise it
+carries over from the previous file, clamped to the new data. The first file
+uses the Q range from the saved settings. This lets you re-analyse a set of
+files with a new peak set or Q range without entering it again for every file.
+Scripts (`fit_waxs_peaks`, `fit_waxs_peaks_from_config`), the control API and
+Series runs always fit with the current setup and never ask. To take over a
+stored setup deliberately, use **Load Setup from File…**.
+
 (waxs-peak-fit-hdf5)=
 ### HDF5 output format
 

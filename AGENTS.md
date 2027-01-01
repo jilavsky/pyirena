@@ -13,7 +13,7 @@ development:
 - **`docs/developer/adding-features.md`** — the master checklist for changing
   or adding anything, including a whole new tool.
 
-Last update date: 25-12-2026 ; version: 1.4.0
+Last update date: 01-01-2027 ; version: 1.5.0
 
 pyIrena is a Python port of the Igor Pro **Irena** small-angle scattering
 package (SAXS/SANS/USAXS analysis). Coded almost entirely by Claude; planned,
@@ -112,8 +112,8 @@ save/restore), `pyirena/core/form_factors.py`, `distributions.py`,
    non-GUI modules allowed to use matplotlib, and they import it lazily inside
    functions and force the `Agg` backend.
 2. All Qt imports go through `pyirena/gui/_qt.py` — never `from PySide6 import
-   ...` directly, not even inside a function. It normalises the PySide6/PyQt6
-   fallback. Missing a class? Add it to `_qt.py` and its `__all__`.
+   ...` directly, not even inside a function. It is PySide6 only (the PyQt6
+   fallback was removed in 1.5.0). Missing a class? Add it to `_qt.py` and its `__all__`.
    `tests/test_gui_qt_contract.py` fails the build on a direct binding
    import anywhere in the package (tests included) and on a second `_qt.py`.
 3. `pyirena.api` returns JSON-serialisable dicts only. No numpy scalars, no

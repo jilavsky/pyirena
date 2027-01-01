@@ -341,7 +341,7 @@ simultaneously. The most recently activated window is the **active graph** for
 | Save PNG… | Save as PNG image |
 | Save HDF5… | Export all curves as NXdata groups in an HDF5 file |
 | Save ITX (Igor Pro)… | Export in Igor Pro text wave format |
-| Open as matplotlib figure… | Transfer curves to a matplotlib window |
+| Open as matplotlib figure… | Copy the curves into a separate matplotlib figure in a pyIrena window, with the matplotlib toolbar (zoom, pan, save in any format matplotlib supports) |
 
 Slope guide lines are most useful on log–log I(Q) plots for comparing the
 local power-law slope of the data against reference exponents (e.g., −4 for

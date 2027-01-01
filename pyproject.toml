@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyirena"
-version = "1.4.0"
+version = "1.5.0"
 description = "Python tools for small-angle scattering data analysis."
 readme = {file = "README.md", content-type = "text/markdown"}
 # 3.11 floor, shared with Aida, Bernardyn and Anisa (decided 26-12-2026):

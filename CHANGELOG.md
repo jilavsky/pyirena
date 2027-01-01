@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2027-01-01
+
+New: model data for calculating a model on absolute scale without a
+measurement (*Create Model Data…*), storing a calculated model without a fit,
+and the radiation dose in Scattering Contrast, the API and MCP.
+
+**Read this first: changes that affect your results or scripts.** Files stored
+by older versions still load (converted when read). But these change numbers
+or behaviour on purpose; details are under *Changed* and *Fixed* below:
+
+- **Reported values:** Rg in Size Distribution and Modeling is now the true
+  radius of gyration. Modeling's population scale is the volume fraction Vf.
+  Teubner-Strey fits I0, ξ and d. Hybrid Hermans follows the published model.
+  Rebin averages each bin. The Fractals Monte Carlo intensity with
+  polydispersity changed. Igor `.h5xp` export writes diameters where the wave
+  names say diameter.
+- **Data without uncertainties** get σ estimated from the data instead of
+  5 % of I. This changes fit weights, χ² and Monte-Carlo error bars for
+  two-column text files and other inputs without σ.
+- **Environment:** Python 3.11 or newer; PySide6 only (no PyQt6 fallback).
+- **Scripts:** batch functions return a dict on failure instead of `None`.
+- **WAXS Peak Fit** keeps the current setup when you open a file with stored
+  peaks, after asking.
+
 ### Added
 
 - **Model data (Irena "model input").** **Create Model Data…** in the Data Selector writes NXcanSAS files with a Q grid of your choice (Qmin, Qmax, number of points, log or linear spacing) and intensity = 1 cm⁻¹, with no measurement. Open one in any tool and calculate a model on absolute scale, e.g. to see how 3 vol% of 50 nm Au in water would scatter before an experiment. Files are pinhole, slit smeared (the slit length is written as `dQl`, so every tool slit-smears its model; default 0.03 1/Å, a common APS USAXS value, and **From file…** copies the slit length from a measured file), or one of each. Several files can be made at once, one per system to model, and the new files are selected in the file list. Idev is a fixed 5 % placeholder, marked as such, so pyIrena does not estimate σ from a flat line. Model-data files carry a `pyirena_model_data` root attribute and a *MODEL DATA* title. A measured file is never overwritten; an existing model-data file is replaced only after you confirm. The dialog settings are kept in `data_selector.model_data` of the state file. Scripting: `core/model_data.ModelDataSpec`, `io/model_data.create_model_data_files`; agents: `api.create_model_data` (MCP dispatcher category `data`). Docs: `docs/guides/model-data.md`. Test: `tests/test_model_data.py`.

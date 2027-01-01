@@ -221,7 +221,7 @@ Nothing here imports `zmq` at module level. See `docs/reference/zmq-service.md`.
 
 | Module | Lines | Purpose |
 |---|---:|---|
-| `_qt.py` | 159 | The single PySide6/PyQt6 import point |
+| `_qt.py` | 159 | The single Qt import point (PySide6 only) |
 | `theme.py` | 484 | `apply_theme`, colour tokens, background+foreground helpers, `set_button_role` |
 | `raised_buttons.py` | 260 | Shared raised-button QSS (no Qt import); source of truth for the vendored copies |
 | `table_utils.py` | 557 | Copy, numeric sort, CSV for every `QTableWidget` |
