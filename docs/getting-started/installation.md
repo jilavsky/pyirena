@@ -238,11 +238,15 @@ python -c "import pyirena"
 Symptom — `pyirena-gui` prints:
 
 ```
-Error: GUI dependencies not installed.
-Details: Neither PySide6 nor PyQt6 found.
+pyIrena could not load PySide6.
+
+PySide6 IS installed but could not be loaded — so reinstalling it will probably not help.
+    location : ...
+    error    : ImportError: DLL load failed while importing QtCore: ...
 ```
 
-But `pip show PySide6` reports it is installed. Confirm with:
+(Versions before 1.5.0 printed "Neither PySide6 nor PyQt6 found" here, even
+though `pip show PySide6` reported it installed.) Confirm with:
 
 ```bash
 python -c "from PySide6 import QtCore"

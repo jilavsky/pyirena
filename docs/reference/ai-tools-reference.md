@@ -993,12 +993,18 @@ uncertainty buttons and `pyirena.batch(..., with_uncertainty=True)`, so the
 three return the same numbers for the same setup and seed (`random_seed`).
 Two rules hold everywhere:
 
-- **No σ is assumed.** Without measured uncertainties the estimate is refused
-  (`available: false` with the reason) rather than run on an invented 5 % of
-  I. Size Distribution with fractional error on is the exception: there σ is
-  the user's choice. (The GUI and `pyirena.batch` use I × the Data
-  Selector's "Generated uncertainty fraction" for such data — a setting this
-  service does not have, so send uncertainties if you want error bars.)
+- **The σ behind the noise is reported.** Since 1.5.0, data without
+  uncertainties get σ estimated from their point-to-point scatter (see
+  [Data without uncertainties](../guides/uncertainty-estimate.md)), in this
+  service exactly as in the GUI and `pyirena.batch`. The refits then perturb
+  with that estimate instead of being refused. `sigma_source` in the result
+  says which σ was used: `"measured"` (the data's own), `"estimated"` (from
+  the data), or `"generated"` (I × the *Fallback uncertainty fraction*, used
+  for curves too short or too noise-free to estimate from). Quote error bars
+  from `"estimated"` or `"generated"` σ as such. Size Distribution with
+  `uncertainty_mode='fraction'` uses the fraction the user chose. When no
+  usable σ reaches the refits, the estimate is refused (`available: false`
+  with the reason).
 - **Failures are counted.** `n_ok` of `n_runs` refits succeeded (Modeling
   reports `n_ok: null`); fewer than two successes means no uncertainty.
 

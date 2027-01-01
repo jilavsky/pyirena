@@ -12,10 +12,14 @@ tool-specific and lives on the tool's core model
 own). What is shared lives here, so the GUI, batch and api/control paths can
 no longer drift apart (review of 09-11-2026, issue #38):
 
-* **No invented σ.** MC needs a measured uncertainty. When there is none the
-  estimate is refused with a reason rather than run on an assumed 5 % of I,
-  which would make the quoted error bar a product of that assumption. (Sizes
-  with "fractional error" is the exception: there the user chose σ.)
+* **No invented σ.** MC needs an uncertainty that is not just an assumed 5 %
+  of I, which would make the quoted error bar a product of that assumption.
+  Since 1.5.0 ``core.fit_data.prepare_fit_arrays`` estimates σ from the data
+  for inputs without one, so the fit paths arrive here with a σ;
+  ``core.fit_runner`` labels the result's ``sigma_source`` ``"estimated"`` or
+  ``"generated"`` (fallback fraction) rather than ``"measured"``. When no
+  usable σ reaches this module the estimate is refused with a reason. (Sizes
+  with ``uncertainty_mode='fraction'`` is the exception: there the user chose σ.)
 * **Reproducible.** All noise is drawn up front from
   ``numpy.random.default_rng(seed)``; ``seed=None`` keeps passes
   nondeterministic. Never the global ``np.random`` state.
